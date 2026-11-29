@@ -556,6 +556,29 @@ describe("Kanban changes started before a remote edit", () => {
     );
   });
 
+  it("drops a drag whose fence content changed under a remote edit and shows the stale notice", async () => {
+    const onRewriteNote = vi.fn();
+    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+    pointerDown(cardOf(board, "One"));
+    pointerMove(cardOf(board, "Four"));
+
+    const edited = "Intro\n\n```kanban\n## Todo\n- One\n## Doing\n- Four\n- Five\n```\n";
+    rerender(<Preview text={edited} onRewriteNote={onRewriteNote} />);
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    pointerUp(cardOf(board, "Four"));
+
+    expect(onRewriteNote).not.toHaveBeenCalled();
+    expect(within(board).getByRole("status")).toHaveTextContent(
+      "This board changed before your edit. Try again.",
+    );
+
+    // The notice clears once the source moves on again.
+    rerender(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    expect(within(board).getByRole("status")).toBeEmptyDOMElement();
+  });
+
   it("applies a drag to the current note when the remote edit left its fence in place", async () => {
     const onRewriteNote = vi.fn();
     const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);

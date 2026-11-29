@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { addCard, moveCard, parseKanban } from "../kanban";
 import type { FencePluginProps } from "./fencePlugins";
 import { KanbanBoard } from "./KanbanBoard";
@@ -21,6 +21,12 @@ export function KanbanBlock({ source, ordinal, rewrite }: FencePluginProps) {
   const parsed = useMemo(() => parseKanban(source), [source]);
   // The source a change was rejected for: the notice clears itself once the source moves on.
   const [staleSource, setStaleSource] = useState<string | null>(null);
+  // A drag's closure holds the source of the render it started in; a rejection is recorded against
+  // the source shown now, or a remote edit of this fence would hide the notice at once.
+  const currentSource = useRef(source);
+  useLayoutEffect(() => {
+    currentSource.current = source;
+  }, [source]);
   // Card ids are body lines, so a moved card is found again by its line in the source it moved to.
   const [moved, setMoved] = useState<{ source: string; cardId: string } | null>(null);
   if (!parsed.ok) {
@@ -35,7 +41,7 @@ export function KanbanBlock({ source, ordinal, rewrite }: FencePluginProps) {
   }
   const propose = (next: string | null): boolean => {
     if (next !== null && rewrite?.(next)) return true;
-    setStaleSource(source);
+    setStaleSource(currentSource.current);
     return false;
   };
   const cards = new Map(
