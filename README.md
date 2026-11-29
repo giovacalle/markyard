@@ -25,12 +25,12 @@ Your notes stay plain `.md` files in your own Google Drive folder—editable wit
 Browser (PWA: React 19 + Vite+ + Tailwind v4 + CodeMirror 6 + Dexie)
    │  same-origin cookies (__Host-s), strict CSP (default-src 'self')
    ▼
-BFF (TypeScript + Effect v4), on either host:
-   ├── Cloudflare Worker, deployed via Alchemy
-   └── Node 24 container (host-node/), run with Docker Compose
-        ├── Static assets (web/dist)
-        ├── /api/* → Google Drive v2/v3 & OAuth 2.0
-        └── Optional SQLite (Cloudflare D1, or a file on the Docker volume) → /api/state
+Host: Cloudflare Worker (deployed via Alchemy) or Node 24 container (host-node/, Docker Compose)
+   │  both serve the same routes:
+   ├── Static assets (web/dist)
+   ├── /api/* → BFF (TypeScript + Effect v4) → Google Drive v2/v3 & OAuth 2.0
+   └── /api/state → optional state store: Cloudflare D1 on the Worker,
+                    a SQLite file on the Docker volume on the Node host
 ```
 
 Architecture Decision Records live in [`docs/adr/`](docs/adr/):
@@ -87,11 +87,13 @@ The container runs the same BFF on Node 24 ([ADR 0005](docs/adr/0005-second-host
 
 ### Configure and start
 
+The container is published on `127.0.0.1` only, so it is reachable from the same machine. For the reverse-proxy setup below, run the proxy on the same host as the container, or set `MARKYARD_BIND` deliberately (see below the table).
+
 ```sh
 git clone https://github.com/giovacalle/markyard.git && cd markyard
 cp .env.docker.example .env.docker
 echo "1:$(openssl rand -hex 32)"   # paste as COOKIE_KEYS
-$EDITOR .env.docker
+${EDITOR:-vi} .env.docker
 docker compose up -d --build
 ```
 
@@ -104,7 +106,7 @@ docker compose up -d --build
 | `STATE_DB_FILE` | no | Set to `/data/markyard.db` to turn on state sync |
 | `PORT`, `HOST` | no | Listen address inside the container (default `8080`, `0.0.0.0`); leave them unless you change the image |
 
-`MARKYARD_PORT` (default `8080`) sets the published host port. Compose reads it from your shell or from a `.env` file next to `docker-compose.yml`, not from `.env.docker`. Set it to `127.0.0.1:8080` to publish on the loopback interface only.
+`MARKYARD_PORT` (default `8080`) sets the published host port and `MARKYARD_BIND` (default `127.0.0.1`) the host interface it is published on. Compose reads both from your shell or from a `.env` file next to `docker-compose.yml`, not from `.env.docker`. `MARKYARD_BIND=0.0.0.0` exposes the port on all interfaces; Docker's port publishing bypasses host firewalls such as ufw, so do this only when you mean it.
 
 `docker compose logs -f` shows one access-log line per request; `docker compose ps` shows the health check.
 
@@ -113,7 +115,7 @@ docker compose up -d --build
 Exactly two setups can sign in:
 
 1. **`http://localhost`**: Markyard on the machine you browse from. Set `PUBLIC_ORIGIN=http://localhost:8080` and open that URL.
-2. **HTTPS through a reverse proxy**: a VPS or homelab. The proxy terminates TLS and forwards to the container; `PUBLIC_ORIGIN` is the public HTTPS origin. Publish the container on loopback only (`MARKYARD_PORT=127.0.0.1:8080`) so plain HTTP never reaches the network.
+2. **HTTPS through a reverse proxy**: a VPS or homelab. The proxy terminates TLS and forwards to the container; `PUBLIC_ORIGIN` is the public HTTPS origin. Run the proxy on the same host: the container is published on loopback by default, so plain HTTP never reaches the network.
 
    **Caddy** (automatic Let's Encrypt; point a DNS record at the server and open ports 80 and 443), in `/etc/caddy/Caddyfile`:
 
