@@ -77,7 +77,7 @@ The container runs the same BFF on Node 24 ([ADR 0005](docs/adr/0005-second-host
 
 ### Configure and start
 
-The container is published on `127.0.0.1` only, so it is reachable from the same machine. For the reverse-proxy setup below, run the proxy on the same host as the container, or set `MARKYARD_BIND` deliberately (see below the table).
+The container is published on `127.0.0.1` only, so it is reachable from the same machine. For the reverse-proxy setup below, run the proxy on the same host as the container, or set `MARKYARD_BIND` deliberately (see [below](#docker-published-port)).
 
 ```sh
 git clone https://github.com/giovacalle/markyard.git && cd markyard
@@ -87,7 +87,7 @@ ${EDITOR:-vi} .env.docker
 docker compose up -d --build
 ```
 
-`COOKIE_KEYS` ships empty on purpose: until you set it, every request (including the health check) answers 500, so a copy left unfilled never runs with a known key.
+`COOKIE_KEYS` ships empty on purpose: until you set it, every `/api/*` request (including the `/api/health` check) answers 500 and `docker compose ps` shows the container unhealthy, so a copy left unfilled never runs with a known key.
 
 | Variable (`.env.docker`) | Required | Meaning |
 | --- | --- | --- |
@@ -98,9 +98,9 @@ docker compose up -d --build
 | `STATE_DB_FILE` | no | Set to `/data/markyard.db` to turn on state sync |
 | `PORT`, `HOST` | no | Listen address inside the container (default `8080`, `0.0.0.0`); leave them unless you change the image |
 
-`MARKYARD_PORT` (default `8080`) sets the published host port and `MARKYARD_BIND` (default `127.0.0.1`) the host interface it is published on. Compose reads both from your shell or from a `.env` file next to `docker-compose.yml`, not from `.env.docker`. `MARKYARD_BIND=0.0.0.0` exposes the port on all interfaces; Docker's port publishing bypasses host firewalls such as ufw, so do this only when you mean it.
+<a id="docker-published-port"></a>`MARKYARD_PORT` (default `8080`) sets the published host port and `MARKYARD_BIND` (default `127.0.0.1`) the host interface it is published on. Compose reads both from your shell or from a `.env` file next to `docker-compose.yml`, not from `.env.docker`. `MARKYARD_BIND=0.0.0.0` exposes the port on all interfaces; Docker's port publishing bypasses host firewalls such as ufw, so do this only when you mean it.
 
-`docker compose logs -f` shows one access-log line per request; `docker compose ps` shows the health check. `pnpm smoke --target http://localhost:8080` runs the host smoke checks against the running container (needs Node.js and pnpm).
+`docker compose logs -f` shows one access-log line per request; `docker compose ps` shows the health check. `pnpm smoke --target http://localhost:8080` runs the host smoke checks against the running container (needs Node.js 24, pnpm, and `pnpm install` in the clone).
 
 ### Supported setups
 
@@ -144,7 +144,7 @@ Sessions survive as long as `COOKIE_KEYS` stays the same, and the state volume i
 
 ## Self-host on Cloudflare Workers
 
-The Worker needs the **Workers Paid** plan: the Free plan allows 10 ms of CPU per request, and cold starts measured 9-15 ms ([ADR 0001](docs/adr/0001-bff-on-cloudflare-workers-with-workers-rs.md)). Deploys go through [Alchemy](https://alchemy.run), which keeps its state on your Cloudflare account.
+The design assumes the **Workers Paid** plan ([ADR 0001](docs/adr/0001-bff-on-cloudflare-workers-with-workers-rs.md)): the Free plan allows 10 ms of CPU per request, and cold starts of the earlier Rust Worker measured 9-15 ms. The current TypeScript Worker has not been measured against that limit yet ([ADR 0003](docs/adr/0003-bff-on-cloudflare-workers-with-effect-v4.md)). Deploys go through [Alchemy](https://alchemy.run), which keeps its state on your Cloudflare account.
 
 1. Clone, install, and sign Alchemy in to Cloudflare:
 
@@ -160,6 +160,8 @@ The Worker needs the **Workers Paid** plan: the Free plan allows 10 ms of CPU pe
    cp .env.example .env
    echo "1:$(openssl rand -hex 32)"   # paste as COOKIE_KEYS
    ```
+
+   Replace the all-zero `COOKIE_KEYS` placeholder from `.env.example`: it is a valid key, and it is public.
 
    | Variable (`.env`) | Required | Meaning |
    | --- | --- | --- |
@@ -186,7 +188,7 @@ The Worker needs the **Workers Paid** plan: the Free plan allows 10 ms of CPU pe
 `COOKIE_KEYS` takes several comma-separated versioned keys, for example `1:<old 64 hex>,2:<new 64 hex>`. The highest version seals new session cookies; a cookie sealed with any listed version still opens.
 
 1. Add a key with a higher version next to the current one, then restart (`docker compose up -d`) or redeploy.
-2. Leave both keys in place while signed-in devices pick up cookies sealed with the new key.
+2. Leave both keys in place while signed-in devices pick up the new key. A device's cookie is sealed again on its first request after its Google access token expires (about an hour), and an unused cookie expires after 30 days, so 30 days covers every device.
 3. Remove the old key and restart or redeploy again. A device whose cookie still uses the old key signs in again.
 
 ## Local development
