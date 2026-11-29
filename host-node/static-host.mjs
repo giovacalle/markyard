@@ -62,6 +62,8 @@ export const cacheControlFor = (pathname) =>
 /**
  * A browser navigation (address bar, link, reload). Requests without Fetch Metadata count as
  * navigations when they ask for HTML, so `curl -H 'Accept: text/html'` behaves like a browser.
+ * This deliberately diverges from Cloudflare, which serves the SPA fallback only for
+ * `Sec-Fetch-Mode: navigate` and never looks at `Accept`.
  */
 export const isNavigation = (request) => {
   const mode = request.headers.get("sec-fetch-mode");
@@ -162,9 +164,11 @@ export const createStaticHandler = ({ distDir }) => {
     const rel = relative(root, resolve(root, `.${target}`));
     if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return plain(403, "Forbidden");
 
-    const hidden = HIDDEN_FILES.has(rel);
+    // Lower-cased: on a case-insensitive filesystem `/_HEADERS` opens `_headers`.
+    const hidden = HIDDEN_FILES.has(rel.toLowerCase());
     const file = hidden ? undefined : await regularFileInside(root, rel);
-    if (file !== undefined) return serveFile(request, pathname, file);
+    // The cache rule follows the normalised path, so `/assets/..%2fsw.js` is not `immutable`.
+    if (file !== undefined) return serveFile(request, `/${rel.split(sep).join("/")}`, file);
 
     if (!isNavigation(request)) return undefined;
     const index = await regularFileInside(root, "index.html");

@@ -159,10 +159,25 @@ describe("static host", () => {
     }
   });
 
+  it("picks Cache-Control from the normalised path, so an encoded `..` cannot borrow the assets rule", async () => {
+    for (const path of ["/assets/..%2fsw.js", "/assets/..%2findex.html", "/assets/%2e%2e%2fsw.js"]) {
+      const res = await get(path);
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get("cache-control"), CACHE_REVALIDATE, path);
+    }
+  });
+
   it("never serves _headers", async () => {
     assert.equal(await get("/_headers"), undefined);
     const nav = await get("/_headers", NAV);
     assert.equal(await nav.text(), INDEX);
+  });
+
+  it("never serves _headers in another letter case (case-insensitive filesystems)", async () => {
+    for (const path of ["/_HEADERS", "/_Headers", "/_Redirects"]) {
+      assert.equal(await get(path), undefined, path);
+      assert.equal(await (await get(path, NAV)).text(), INDEX, path);
+    }
   });
 
   it("refuses traversal and symlinks", async () => {
