@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createMockServer, loadFixture } from "./mock-api.mjs";
+import { createMockServer, loadFixture, sendWebResponse } from "./mock-api.mjs";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(testDir, "..");
@@ -74,6 +74,43 @@ async function startServer(options) {
     close: () => new Promise((done) => server.close(() => done())),
   };
 }
+
+describe("sendWebResponse", () => {
+  it("cancels the source body when the client disconnects mid-response", async () => {
+    let cancelled;
+    const sourceCancelled = new Promise((done) => (cancelled = done));
+    const chunk = new Uint8Array(64 * 1024);
+    const body = new ReadableStream({
+      pull: (controller) => controller.enqueue(chunk),
+      cancel: () => cancelled(),
+    });
+    const server = createRawServer((_req, res) => {
+      void sendWebResponse(res, new Response(body), "GET").catch(() => {});
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      const { port } = server.address();
+      await new Promise((done, fail) => {
+        const req = httpRequest(`http://127.0.0.1:${port}/`, (res) => {
+          res.once("data", () => {
+            req.destroy();
+            done();
+          });
+        });
+        req.on("error", () => {});
+        req.once("error", fail);
+        req.end();
+      });
+      const notCancelled = new Promise((_done, fail) =>
+        setTimeout(() => fail(new Error("source body still open after disconnect")), 2000).unref(),
+      );
+      await Promise.race([sourceCancelled, notCancelled]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+  });
+});
 
 describe("static serving and CSP headers", () => {
   const { parent, dir: distDir } = makeTempDist();

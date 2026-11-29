@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import * as Effect from "effect/Effect";
 
@@ -101,6 +102,34 @@ describe("createHost routing", () => {
     writeFileSync(join(dir, "api", "health"), "shadow");
     const res = await send("/api/health");
     assert.equal(res.headers.get("content-type"), "application/json");
+  });
+});
+
+describe(".env.docker.example", () => {
+  const examplePath = resolve(dirname(fileURLToPath(import.meta.url)), "../.env.docker.example");
+  const exampleEnv = () => {
+    const env = {};
+    for (const line of readFileSync(examplePath, "utf8").split(/\r?\n/)) {
+      const match = /^([A-Z_]+)=(.*)$/.exec(line);
+      if (match) env[match[1]] = match[2];
+    }
+    return env;
+  };
+
+  it("ships no usable COOKIE_KEYS, so a copy left unfilled answers 500 misconfigured", async () => {
+    const env = exampleEnv();
+    assert.equal(env.COOKIE_KEYS, "");
+    const { parent, dir } = makeDist();
+    try {
+      const host = createHost({ distDir: dir, env: bffEnvFrom(env) });
+      const res = await host(new Request("http://host.test/api/health"));
+      assert.equal(res.status, 500);
+      assert.match(await res.text(), /missing COOKIE_KEYS/);
+      // createHost resolves distDir eagerly; settle that before removing it.
+      await (await host(new Request("http://host.test/"))).arrayBuffer();
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 
