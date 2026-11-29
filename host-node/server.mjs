@@ -14,7 +14,8 @@ import { openSqliteD1 } from "./sqlite-d1.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DIST_DIR = resolve(here, "../web/dist");
 const DEFAULT_PORT = 8080;
-const SHUTDOWN_GRACE_MS = 10_000;
+// Below Docker's default 10 s stop timeout, so in-flight requests are force-closed before SIGKILL.
+const SHUTDOWN_GRACE_MS = 8_000;
 
 const openState = (file) => {
   const path = resolve(file);

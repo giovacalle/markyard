@@ -3,6 +3,7 @@
 
 import { makeFetch } from "../bff/src/http/app.ts";
 import { systemEntropy } from "../bff/src/infrastructure/entropy.ts";
+import { createGuardedFetch } from "./ssrf-guard.mjs";
 import { createStaticHandler } from "./static-host.mjs";
 
 /** The variables the BFF reads, with the same names as the Cloudflare Worker bindings. */
@@ -41,7 +42,7 @@ const isApiPath = (pathname) => pathname === "/api" || pathname.startsWith("/api
  */
 export const createHost = ({ distDir, env, fetch: upstreamFetch, entropy, google }) => {
   const bff = makeFetch({
-    fetch: upstreamFetch ?? ((request) => fetch(request)),
+    fetch: upstreamFetch ?? createGuardedFetch(),
     entropy: entropy ?? systemEntropy,
     google,
   });
@@ -59,8 +60,10 @@ export const createHost = ({ distDir, env, fetch: upstreamFetch, entropy, google
 };
 
 /**
- * Wraps a handler with a one-line access log per request. Only the path is logged: query strings
- * can carry OAuth codes and Drive ids.
+ * Wraps a handler with a one-line access log per request. Only the path is logged, so query
+ * strings (OAuth `code` and `state`, Drive page tokens, link-preview URLs) stay out of the log.
+ * Drive file and folder ids that sit in the path, such as `/api/files/<id>/content`, are still
+ * logged.
  */
 export const withAccessLog = (handler, log) => async (request) => {
   const started = performance.now();

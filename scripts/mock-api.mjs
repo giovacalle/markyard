@@ -2,6 +2,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 import { createStaticHandler } from "../host-node/static-host.mjs";
@@ -29,7 +30,7 @@ function sendText(res, status, text, extraHeaders = {}) {
 }
 
 /** Writes a Web `Response` to a Node `ServerResponse`, streaming the body. */
-async function sendWebResponse(res, response, method) {
+export async function sendWebResponse(res, response, method) {
   const headers = {};
   for (const [name, value] of response.headers) headers[name] = value;
   res.writeHead(response.status, headers);
@@ -38,7 +39,8 @@ async function sendWebResponse(res, response, method) {
     res.end();
     return;
   }
-  Readable.fromWeb(response.body).pipe(res);
+  // `pipeline` destroys the source when the client disconnects, so the file is closed.
+  await pipeline(Readable.fromWeb(response.body), res);
 }
 
 async function serveStatic(req, res, staticHandler) {
