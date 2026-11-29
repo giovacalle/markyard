@@ -186,7 +186,13 @@
     @apply space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300;
   }
   .markdown-preview .kanban-board {
+    @apply space-y-2;
+  }
+  .markdown-preview .kanban-columns {
     @apply flex gap-3 overflow-x-auto pb-1;
+  }
+  .markdown-preview .kanban-status {
+    @apply m-0 text-xs text-amber-700 dark:text-amber-400;
   }
   .markdown-preview .kanban-column {
     @apply flex w-64 shrink-0 flex-col gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50;
@@ -201,7 +207,19 @@
     @apply m-0 flex list-none flex-col gap-2 p-0;
   }
   .markdown-preview .kanban-card {
-    @apply m-0 rounded-md border border-neutral-200 bg-white px-2.5 py-2 text-sm break-words text-neutral-800 shadow-xs dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-200;
+    @apply m-0 flex items-start gap-1 rounded-md border border-neutral-200 bg-white px-2.5 py-2 text-sm break-words text-neutral-800 shadow-xs dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-200;
+  }
+  .markdown-preview .kanban-card-text {
+    @apply min-w-0 flex-1;
+  }
+  .markdown-preview .kanban-card-actions {
+    @apply shrink-0 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .markdown-preview .kanban-add {
+    @apply flex items-center gap-1 rounded-md px-1 py-1 text-xs font-medium text-neutral-500 transition-colors enabled:hover:bg-neutral-200/70 enabled:hover:text-neutral-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-neutral-400 dark:enabled:hover:bg-neutral-800 dark:enabled:hover:text-neutral-100;
+  }
+  .markdown-preview .kanban-add-input {
+    @apply w-full rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm text-neutral-900 outline-none focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:focus:border-neutral-400;
   }
   .markdown-preview .kanban-card-done {
     @apply text-neutral-400 line-through dark:text-neutral-500;

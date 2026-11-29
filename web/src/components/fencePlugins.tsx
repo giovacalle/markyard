@@ -59,7 +59,7 @@ export const FENCE_PLUGINS: readonly FencePlugin[] = [
   {
     language: "kanban",
     surfaces: ["preview"],
-    capabilities: ["source"],
+    capabilities: ["source", "rewrite-own-fence"],
     // The first truly lazy renderer: its own chunk, fetched only for notes with a kanban fence.
     renderer: lazyModule(() => import("./KanbanBlock").then((module) => module.KanbanBlock)),
   },

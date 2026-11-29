@@ -58,7 +58,10 @@ describe("resolveFencePlugin", () => {
     expect(resolveFencePlugin("Mermaid", "preview")?.language).toBe("mermaid");
     expect(resolveFencePlugin("mermaid", "live-preview")).toBeUndefined();
     expect(resolveFencePlugin("QUERY", "live-preview")?.capabilities).toContain("vault-read");
-    expect(resolveFencePlugin("Kanban", "preview")?.capabilities).toEqual(["source"]);
+    expect(resolveFencePlugin("Kanban", "preview")?.capabilities).toEqual([
+      "source",
+      "rewrite-own-fence",
+    ]);
     expect(resolveFencePlugin("kanban", "live-preview")).toBeUndefined();
     expect(FENCE_PLUGINS.map((plugin) => plugin.language)).toEqual(["mermaid", "query", "kanban"]);
   });

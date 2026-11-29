@@ -23,4 +23,8 @@ export const MENU_ITEM_CLASS = `${MENU_ITEM_BASE_CLASS} text-neutral-700 data-hi
 
 export const MENU_ITEM_DESTRUCTIVE_CLASS = `${MENU_ITEM_BASE_CLASS} text-red-600 data-highlighted:bg-red-50 dark:text-red-400 dark:data-highlighted:bg-red-950/60`;
 
+/** The heading of a group of items. */
+export const MENU_GROUP_LABEL_CLASS =
+  "px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-neutral-500 uppercase select-none dark:text-neutral-400";
+
 export const MENU_SEPARATOR_CLASS = "my-1 border-t border-neutral-200 dark:border-neutral-800";
