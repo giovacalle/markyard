@@ -2,7 +2,7 @@
 
 **Your Markdown notes, stored in your Google Drive — fast, offline-first, and self-hosted on a Cloudflare Worker or in a Docker container.**
 
-[Website](https://markyard.giova.dev) · [Docs](https://markyard.giova.dev/docs) · [Features](#features) · [Quick Start](#quick-start-local-development) · [Self-Host with Docker](#self-host-with-docker) · [Self-Host on Cloudflare](#self-hosting-on-cloudflare-workers) · [License](#license)
+[Website](https://markyard.giova.dev) · [Docs](https://markyard.giova.dev/docs) · [Features](#features) · [Choose a host](#choose-a-host) · [Docker](#self-host-with-docker) · [Cloudflare](#self-host-on-cloudflare-workers) · [Development](#local-development) · [License](#license)
 
 Your notes stay plain `.md` files in your own Google Drive folder—editable with Google Drive for desktop, Obsidian, or any editor, with zero vendor lock-in. **Markyard** adds a clean web & mobile PWA on top with conflict-safe saves, offline editing, PKM tools (`[[wikilinks]]`, backlinks, tasks, templates), inline image attachments, Drive version history, rich link previews, and optional multi-device state sync.
 
@@ -39,51 +39,41 @@ Architecture Decision Records live in [`docs/adr/`](docs/adr/):
 - [ADR 0003](docs/adr/0003-bff-on-cloudflare-workers-with-effect-v4.md) — TypeScript + Effect v4 BFF on Cloudflare Workers
 - [ADR 0005](docs/adr/0005-second-host-node-24-in-docker.md) — A second host: Node 24 in Docker
 
-## Prerequisites
+User guides (writing, wikilinks, queries, templates, Custom CSS, shortcuts, sync) live at [markyard.giova.dev/docs](https://markyard.giova.dev/docs).
 
-- A **Google Cloud OAuth 2.0 Web Application** client with the **Google Drive API** enabled ([setup](#google-oauth-client))
-- For Docker: **Docker** with Compose v2 (nothing else)
-- For local development or Cloudflare: **Node.js 24+** and **pnpm**, plus a **Cloudflare account** to deploy the Worker and optional D1 database via [Alchemy](https://alchemy.run)
+## Choose a host
 
-## Quick Start (Local Development)
+Both hosts run the same BFF and web app, so the features are identical. Pick by where you want it to run.
 
-1. **Install dependencies**
+| | Docker | Cloudflare Workers |
+| --- | --- | --- |
+| You need | Docker with Compose v2 | Node.js 24+, pnpm, a Cloudflare account on the **Workers Paid** plan ([why](#self-host-on-cloudflare-workers)) |
+| Runs on | Your laptop, a VPS, or a homelab | Cloudflare's network |
+| HTTPS | Your reverse proxy (Caddy, Tailscale Serve), or `localhost` only | Provided, on `*.workers.dev` or your Cloudflare zone |
+| Optional state sync | A SQLite file on a Docker volume (`STATE_DB_FILE`) | Cloudflare D1 (`ENABLE_STATE_DB=1`) |
+| Config file | `.env.docker` | `.env` |
+| Upgrade | `git pull && docker compose up -d --build` | `git pull && pnpm install && pnpm build && pnpm exec alchemy deploy --stage prod` |
 
-   ```sh
-   pnpm install
-   ```
+Either way you first need a [Google OAuth client](#google-oauth-client).
 
-2. **Configure environment**
-
-   Copy `.env.example` to `.env` and fill in your values:
-
-   ```sh
-   cp .env.example .env
-   ```
-
-   Generate a cookie encryption key:
-
-   ```sh
-   echo "1:$(openssl rand -hex 32)"
-   ```
-
-   In Google Cloud Console, add `http://localhost:5173/api/auth/callback` to your OAuth client's **Authorized redirect URIs**.
-
-3. **Run dev servers** (Worker on `:8787`, Vite+ on `:5173` proxying `/api`)
-
-   ```sh
-   pnpm dev
-   ```
-
-## Self-Host with Docker
-
-The container runs the same BFF on Node 24 ([ADR 0005](docs/adr/0005-second-host-node-24-in-docker.md)). It is built from source; no image is published.
-
-### Google OAuth client
+## Google OAuth client
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick a project and enable the **Google Drive API** (APIs & Services → Library).
 2. Configure the **OAuth consent screen**: user type **External**, publishing status **Testing**, and add every Google account that will sign in as a **test user**. Testing mode avoids Google's verification for personal use (see [Privacy & Google API Notice](#privacy--google-api-notice)). Google expires refresh tokens of Testing-mode apps after 7 days, so expect to sign in again about once a week.
-3. Under **Credentials**, create an **OAuth client ID** of type **Web application**. Add `${PUBLIC_ORIGIN}/api/auth/callback` to **Authorized redirect URIs**, for example `http://localhost:8080/api/auth/callback` or `https://notes.example.com/api/auth/callback`. Copy the client ID and secret.
+3. Under **Credentials**, create an **OAuth client ID** of type **Web application** and copy the client ID and secret.
+4. Add `${PUBLIC_ORIGIN}/api/auth/callback` to **Authorized redirect URIs**, one entry per origin you will open Markyard on:
+
+   | Setup | Redirect URI |
+   | --- | --- |
+   | Docker on your machine | `http://localhost:8080/api/auth/callback` |
+   | Local development (`pnpm dev`) | `http://localhost:5173/api/auth/callback` |
+   | Docker behind HTTPS, or Cloudflare | `https://notes.example.com/api/auth/callback` (or your `*.workers.dev` / `*.ts.net` origin) |
+
+   Google rejects a sign-in whose redirect URI is not on this list exactly (`redirect_uri_mismatch`), port included.
+
+## Self-host with Docker
+
+The container runs the same BFF on Node 24 ([ADR 0005](docs/adr/0005-second-host-node-24-in-docker.md)). It is built from source; no image is published.
 
 ### Configure and start
 
@@ -97,18 +87,20 @@ ${EDITOR:-vi} .env.docker
 docker compose up -d --build
 ```
 
+`COOKIE_KEYS` ships empty on purpose: until you set it, every request (including the health check) answers 500, so a copy left unfilled never runs with a known key.
+
 | Variable (`.env.docker`) | Required | Meaning |
 | --- | --- | --- |
 | `PUBLIC_ORIGIN` | yes | The origin the browser uses, no trailing slash: `http://localhost:8080`, or your HTTPS origin behind a proxy |
 | `ALLOWED_EMAILS` | yes | Comma-separated Google accounts allowed to sign in; `*` allows any |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | The OAuth client above |
-| `COOKIE_KEYS` | yes | `<version>:<64 hex>` keys that seal the session cookie; keep them across upgrades or everyone is signed out |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | The [OAuth client](#google-oauth-client) |
+| `COOKIE_KEYS` | yes | `<version>:<64 hex>` keys that seal the session cookie; keep them across upgrades or everyone is signed out ([rotation](#cookie-key-rotation)) |
 | `STATE_DB_FILE` | no | Set to `/data/markyard.db` to turn on state sync |
 | `PORT`, `HOST` | no | Listen address inside the container (default `8080`, `0.0.0.0`); leave them unless you change the image |
 
 `MARKYARD_PORT` (default `8080`) sets the published host port and `MARKYARD_BIND` (default `127.0.0.1`) the host interface it is published on. Compose reads both from your shell or from a `.env` file next to `docker-compose.yml`, not from `.env.docker`. `MARKYARD_BIND=0.0.0.0` exposes the port on all interfaces; Docker's port publishing bypasses host firewalls such as ufw, so do this only when you mean it.
 
-`docker compose logs -f` shows one access-log line per request; `docker compose ps` shows the health check.
+`docker compose logs -f` shows one access-log line per request; `docker compose ps` shows the health check. `pnpm smoke --target http://localhost:8080` runs the host smoke checks against the running container (needs Node.js and pnpm).
 
 ### Supported setups
 
@@ -150,19 +142,35 @@ docker compose up -d --build
 
 Sessions survive as long as `COOKIE_KEYS` stays the same, and the state volume is kept.
 
-## Self-Hosting on Cloudflare Workers
+## Self-host on Cloudflare Workers
 
-1. Configure your Cloudflare credentials for Alchemy:
+The Worker needs the **Workers Paid** plan: the Free plan allows 10 ms of CPU per request, and cold starts measured 9-15 ms ([ADR 0001](docs/adr/0001-bff-on-cloudflare-workers-with-workers-rs.md)). Deploys go through [Alchemy](https://alchemy.run), which keeps its state on your Cloudflare account.
+
+1. Clone, install, and sign Alchemy in to Cloudflare:
 
    ```sh
+   git clone https://github.com/giovacalle/markyard.git && cd markyard
+   pnpm install
    pnpm exec alchemy login
    ```
 
-2. Update `.env` for production:
-   - Set `PUBLIC_ORIGIN=https://notes.example.com` (or your `*.workers.dev` URL)
-   - Optionally set `CUSTOM_DOMAIN=notes.example.com` to bind a Cloudflare zone custom domain
-   - Optionally set `ENABLE_STATE_DB=1` to provision and migrate the Cloudflare D1 SQLite database for multi-device UI state sync
-   - Add `${PUBLIC_ORIGIN}/api/auth/callback` to your Google OAuth client's **Authorized redirect URIs**
+2. Create `.env` from `.env.example` and fill it in:
+
+   ```sh
+   cp .env.example .env
+   echo "1:$(openssl rand -hex 32)"   # paste as COOKIE_KEYS
+   ```
+
+   | Variable (`.env`) | Required | Meaning |
+   | --- | --- | --- |
+   | `PUBLIC_ORIGIN` | yes | `https://notes.example.com`, or your `https://<worker>.<account>.workers.dev` URL, no trailing slash |
+   | `ALLOWED_EMAILS` | yes | Comma-separated Google accounts allowed to sign in; `*` allows any |
+   | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | The [OAuth client](#google-oauth-client); deployed as Worker secrets |
+   | `COOKIE_KEYS` | yes | `<version>:<64 hex>` keys that seal the session cookie; deployed as a Worker secret ([rotation](#cookie-key-rotation)) |
+   | `CUSTOM_DOMAIN` | no | A hostname in one of your Cloudflare zones, attached on `--stage prod` deploys; omit to serve on `*.workers.dev` |
+   | `ENABLE_STATE_DB` | no | `1` provisions and migrates a Cloudflare D1 database for state sync; omit to stay stateless |
+
+   Add `${PUBLIC_ORIGIN}/api/auth/callback` to the OAuth client's redirect URIs.
 
 3. Build and deploy:
 
@@ -171,7 +179,27 @@ Sessions survive as long as `COOKIE_KEYS` stays the same, and the state volume i
    pnpm exec alchemy deploy --stage prod
    ```
 
-## Scripts
+   The deploy prints the Worker URLs. To upgrade, `git pull && pnpm install`, then run step 3 again.
+
+## Cookie key rotation
+
+`COOKIE_KEYS` takes several comma-separated versioned keys, for example `1:<old 64 hex>,2:<new 64 hex>`. The highest version seals new session cookies; a cookie sealed with any listed version still opens.
+
+1. Add a key with a higher version next to the current one, then restart (`docker compose up -d`) or redeploy.
+2. Leave both keys in place while signed-in devices pick up cookies sealed with the new key.
+3. Remove the old key and restart or redeploy again. A device whose cookie still uses the old key signs in again.
+
+## Local development
+
+Development runs the Worker locally through Alchemy, so it needs Node.js 24+, pnpm, and the Alchemy sign-in from the Cloudflare steps above (`pnpm exec alchemy login`).
+
+1. `pnpm install`
+2. `cp .env.example .env`, fill it in (`PUBLIC_ORIGIN=http://localhost:5173`), and add `http://localhost:5173/api/auth/callback` to the OAuth client.
+3. `pnpm dev` starts the Worker on `:8787` and Vite+ on `:5173`, which proxies `/api`. Open `http://localhost:5173`.
+
+To check the signed-in UI without Google OAuth, run `pnpm build && pnpm preview:mock`. Contributor rules are in [`AGENTS.md`](AGENTS.md) and [`CODING_STANDARDS.md`](CODING_STANDARDS.md).
+
+### Scripts
 
 | Command | Description |
 | --- | --- |
