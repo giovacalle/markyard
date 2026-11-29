@@ -70,9 +70,16 @@ describe("the BFF D1 state store on node:sqlite", () => {
   });
 
   it("a raw DatabaseSync passes the duck type but fails, which is why the adapter exists", async () => {
-    const s = stateStoreFromEnv({ STATE_DB: new DatabaseSync(":memory:") });
+    const raw = new DatabaseSync(":memory:");
+    const s = stateStoreFromEnv({ STATE_DB: raw });
     assert.equal(s.enabled, true);
-    await assert.rejects(run(s.get("a@b.c")));
+    await assert.rejects(run(s.get("a@b.c")), { message: "Saved settings could not be reached. Try again." });
+    // The table check (`prepare().run()`) succeeded, so the failure is the missing `bind`.
+    assert.ok(raw.prepare("SELECT name FROM sqlite_master WHERE name = 'user_state'").get());
+    assert.throws(() => raw.prepare("SELECT 1 WHERE ?1").bind(1), {
+      name: "TypeError",
+      message: /bind is not a function/,
+    });
   });
 });
 
