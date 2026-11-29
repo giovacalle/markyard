@@ -125,6 +125,8 @@ describe(".env.docker.example", () => {
       const res = await host(new Request("http://host.test/api/health"));
       assert.equal(res.status, 500);
       assert.match(await res.text(), /missing COOKIE_KEYS/);
+      // createHost resolves distDir eagerly; settle that before removing it.
+      await (await host(new Request("http://host.test/"))).arrayBuffer();
     } finally {
       rmSync(parent, { recursive: true, force: true });
     }
