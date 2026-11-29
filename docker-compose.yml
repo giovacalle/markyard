@@ -5,7 +5,8 @@ services:
     image: markyard:local
     env_file: .env.docker
     ports:
-      - "${MARKYARD_PORT:-8080}:8080"
+      # Loopback only by default. MARKYARD_BIND=0.0.0.0 exposes it on all interfaces (Docker's port publishing bypasses ufw).
+      - "${MARKYARD_BIND:-127.0.0.1}:${MARKYARD_PORT:-8080}:8080"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

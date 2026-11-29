@@ -1,5 +1,5 @@
 // Entry point of the Node 24 host: `node host-node/server.mjs`. Config comes from environment
-// variables with the Cloudflare binding names (see `.env.example`), plus PORT, HOST and DIST_DIR.
+// variables with the Cloudflare binding names (see `.env.docker.example`), plus PORT, HOST and DIST_DIR.
 
 import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -12,7 +12,8 @@ import { bffEnvFrom, createHost, withAccessLog } from "./host.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DIST_DIR = resolve(here, "../web/dist");
 const DEFAULT_PORT = 8080;
-const SHUTDOWN_GRACE_MS = 10_000;
+// Below Docker's default 10 s stop timeout, so in-flight requests are force-closed before SIGKILL.
+const SHUTDOWN_GRACE_MS = 8_000;
 
 const parsePort = (raw) => {
   if (raw === undefined || raw === "") return DEFAULT_PORT;
