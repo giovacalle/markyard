@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Profiler, useState } from "react";
+import { type ComponentProps, Profiler, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { Preview } from "./components/Preview";
 import { type PkmApi, PkmContext } from "./pkm";
@@ -9,6 +9,21 @@ const kanbanImports = vi.hoisted(() => ({ count: 0 }));
 vi.mock("./components/KanbanBlock", async (importOriginal) => {
   kanbanImports.count += 1;
   return importOriginal();
+});
+
+// Render probe: every card renders its text through InlineMarkdown, so wrapping it (outside its
+// own memo) records each card render by its text.
+const cardTextRenders = vi.hoisted(() => [] as string[]);
+
+vi.mock("./components/InlineMarkdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/InlineMarkdown")>();
+  const { createElement } = await import("react");
+  return {
+    InlineMarkdown(props: ComponentProps<typeof actual.InlineMarkdown>) {
+      cardTextRenders.push(props.text);
+      return createElement(actual.InlineMarkdown, props);
+    },
+  };
 });
 
 function renderWithNotes(text: string) {
@@ -515,6 +530,21 @@ describe("Kanban fence drag and drop", () => {
     }
     expect(commits).toBe(afterTarget);
     pointerUp(four);
+  });
+
+  it("re-renders only the cards whose drop state changes when the drop target moves", async () => {
+    render(<Preview text={BOARD} onRewriteNote={vi.fn()} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    pointerDown(cardOf(board, "One"));
+    pointerMove(cardOf(board, "Three"));
+    expect(cardOf(board, "Three")).toHaveClass("kanban-drop-before");
+
+    cardTextRenders.length = 0;
+    pointerMove(cardOf(board, "Four"));
+    expect(cardOf(board, "Four")).toHaveClass("kanban-drop-before");
+    // Three loses the indicator, Four gains it; One (already dragging) and Two are untouched.
+    expect(cardTextRenders.toSorted()).toEqual(["Four", "Three"]);
+    pointerUp(document.body);
   });
 
   it("removes its document listeners when the board unmounts mid-drag", async () => {
