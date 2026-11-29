@@ -86,6 +86,14 @@ describe("startServer with STATE_DB_FILE", () => {
   const boot = (extra) =>
     startServer({ source: { ...testEnv(), DIST_DIR: dist, PORT: "0", HOST: "127.0.0.1", ...extra }, log: () => {} });
 
+  it("names the STATE_DB_FILE path when the file cannot be opened", async () => {
+    const file = join(parent, "missing-dir", "state.db");
+    await assert.rejects(boot({ STATE_DB_FILE: file }), (error) => {
+      assert.equal(error.message, `cannot open STATE_DB_FILE ${file}: unable to open database file`);
+      return true;
+    });
+  });
+
   it("persists state across restarts on the same file, and is off without it", async () => {
     const cookie = await signedInCookie();
     const file = join(parent, "data", "state.db");
