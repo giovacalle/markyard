@@ -6,6 +6,10 @@
 import { lookup as dnsLookup } from "node:dns";
 import { BlockList, isIP } from "node:net";
 
+// undici is a pinned dependency (host-node/package.json) because Node exposes no `Agent` or
+// `buildConnector` of its own. The `Agent` is handed as `dispatcher` to Node's global `fetch`,
+// which runs on the undici bundled in Node, so the pin must stay dispatcher-compatible with it:
+// same major and close to `node -p process.versions.undici` in `node:24-alpine`, which floats.
 import { Agent, buildConnector } from "undici";
 
 const blocked = new BlockList();
@@ -57,7 +61,11 @@ export const isBlockedAddress = (address) => {
   return blocked.check(bare, "ipv6");
 };
 
-/** The error a blocked connect fails with. It names no address: only the host log sees it. */
+/**
+ * The error a blocked connect fails with. Its message names the hostname, which is the refused
+ * address itself when the URL holds an IP literal; only the host log sees it, and the 502 the
+ * client gets carries no address.
+ */
 export class BlockedAddressError extends Error {
   code = "ERR_SSRF_BLOCKED";
   constructor(hostname) {
