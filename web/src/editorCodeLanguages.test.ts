@@ -89,6 +89,7 @@ describe("matchCodeLanguage", () => {
     "txt",
     "context",
     "mermaid",
+    "kanban",
     "constructor",
     "toString",
     "valueOf",

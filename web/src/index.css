@@ -181,8 +181,30 @@
     @apply overflow-x-auto rounded-lg border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-950;
   }
   .markdown-preview .mermaid-error,
-  .markdown-preview .fence-plugin-error {
+  .markdown-preview .fence-plugin-error,
+  .markdown-preview .kanban-error {
     @apply space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300;
+  }
+  .markdown-preview .kanban-board {
+    @apply flex gap-3 overflow-x-auto pb-1;
+  }
+  .markdown-preview .kanban-column {
+    @apply flex w-64 shrink-0 flex-col gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50;
+  }
+  .markdown-preview .kanban-column-title {
+    @apply px-1 text-xs font-semibold tracking-wide text-neutral-600 uppercase dark:text-neutral-400;
+  }
+  .markdown-preview .kanban-column-empty {
+    @apply m-0 px-1 text-sm text-neutral-400 dark:text-neutral-600;
+  }
+  .markdown-preview .kanban-cards {
+    @apply m-0 flex list-none flex-col gap-2 p-0;
+  }
+  .markdown-preview .kanban-card {
+    @apply m-0 rounded-md border border-neutral-200 bg-white px-2.5 py-2 text-sm break-words text-neutral-800 shadow-xs dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-200;
+  }
+  .markdown-preview .kanban-card-done {
+    @apply text-neutral-400 line-through dark:text-neutral-500;
   }
   .markdown-preview .query-block {
     @apply overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/50;

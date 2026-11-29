@@ -1,5 +1,5 @@
 import { type ComponentType, createContext, useContext } from "react";
-import { type LazyModule, loadedModule } from "../lazyModule";
+import { type LazyModule, lazyModule, loadedModule } from "../lazyModule";
 import { MermaidBlock } from "./MermaidBlock";
 import { QueryBlock } from "./QueryBlock";
 
@@ -55,6 +55,13 @@ export const FENCE_PLUGINS: readonly FencePlugin[] = [
     surfaces: ["preview", "live-preview"],
     capabilities: ["source", "vault-read"],
     renderer: loadedModule(PreviewQueryBlock),
+  },
+  {
+    language: "kanban",
+    surfaces: ["preview"],
+    capabilities: ["source"],
+    // The first truly lazy renderer: its own chunk, fetched only for notes with a kanban fence.
+    renderer: lazyModule(() => import("./KanbanBlock").then((module) => module.KanbanBlock)),
   },
 ];
 

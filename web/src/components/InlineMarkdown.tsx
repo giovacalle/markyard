@@ -20,14 +20,15 @@ const MARKUP = /[*_`~[\]<>\\!&]|:\/\/|www\.|\w@/;
 
 /**
  * A task's text rendered as inline Markdown, as Preview shows it after the checkbox: emphasis,
- * code, links and `[[wikilinks]]` resolved from `sourceId`'s note. Raw HTML is dropped.
+ * code, links and `[[wikilinks]]` resolved from `sourceId`'s note (the open note when omitted).
+ * Raw HTML is dropped.
  */
 export const InlineMarkdown = memo(function InlineMarkdown({
   text,
   sourceId,
 }: {
   text: string;
-  sourceId: string;
+  sourceId?: string;
 }) {
   if (!MARKUP.test(text)) {
     return text;
