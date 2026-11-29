@@ -206,9 +206,20 @@ function AddCard({
   onAddCard: KanbanBoardProps["onAddCard"];
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // Closing the input (a card added, or Escape) hands focus back to the button, not to <body>.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (draft !== null) opened.current = true;
+    else if (opened.current) {
+      opened.current = false;
+      buttonRef.current?.focus();
+    }
+  }, [draft]);
   if (draft === null) {
     return (
       <button
+        ref={buttonRef}
         type="button"
         className="kanban-add"
         aria-label={`Add card to ${column.title}`}

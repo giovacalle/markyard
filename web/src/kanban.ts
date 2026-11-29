@@ -16,7 +16,7 @@ export interface KanbanColumn {
 export type KanbanParse = { ok: true; columns: KanbanColumn[] } | { ok: false; error: string };
 
 const COLUMN = /^##[ \t]+(\S.*?)[ \t]*$/;
-const CARD = /^[-*+][ \t]+(?:\[([ xX])\][ \t]+)?(.*?)[ \t]*$/;
+const CARD = /^[-*+][ \t]+(?:\[([ xX])\](?:[ \t]+|$))?(.*?)[ \t]*$/;
 
 /**
  * Parses a kanban fence body: a `## ` heading starts a column and each top-level `-`, `*` or `+`

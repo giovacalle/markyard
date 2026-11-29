@@ -601,6 +601,29 @@ describe("Kanban focus after a move", () => {
     );
   });
 
+  it("returns focus to the column's Add card button after Enter adds a card or Escape cancels", async () => {
+    render(<EditablePreview initial={BOARD} />);
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+    addVia(board, "Doing", "Five");
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    expect(within(board).getByText("Five")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(board).getByRole("button", { name: "Add card to Doing" }),
+      ),
+    );
+
+    fireEvent.click(within(board).getByRole("button", { name: "Add card to Todo" }));
+    const input = within(board).getByRole("textbox", { name: "New card in Todo" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(board).getByRole("button", { name: "Add card to Todo" }),
+      ),
+    );
+  });
+
   it("focuses the moved card's actions button after a drop", async () => {
     render(<EditablePreview initial={BOARD} />);
     let board = await screen.findByRole("region", { name: "Kanban board" });

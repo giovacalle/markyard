@@ -75,6 +75,24 @@ describe("parseKanban", () => {
     });
   });
 
+  it("reads an empty checkbox card as an empty card, with or without trailing spaces", () => {
+    expect(parseKanban("## Todo\n- [ ]\n- [x]\n- [ ] \n- [x] ")).toEqual({
+      ok: true,
+      columns: [
+        {
+          line: 0,
+          title: "Todo",
+          cards: [
+            { line: 1, text: "", done: false },
+            { line: 2, text: "", done: true },
+            { line: 3, text: "", done: false },
+            { line: 4, text: "", done: true },
+          ],
+        },
+      ],
+    });
+  });
+
   it("parses two boards independently of each other", () => {
     const first = parseKanban("## A\n- one");
     const second = parseKanban("## B\n- two\n## C");

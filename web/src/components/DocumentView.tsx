@@ -1163,9 +1163,10 @@ function DocumentSession({
     [fileId, syncQueue],
   );
 
-  // Preview checkbox toggles sync non-destructively; toggles while editing (from an inline query
-  // preview) record an undoable editor edit so Cmd/Ctrl+Z reverts them cleanly.
-  const handleToggleTask = useCallback(
+  // Whole-note rewrites from Preview (checkbox toggles, fence plugin rewrites such as kanban moves
+  // and adds) sync non-destructively; toggles while editing (from an inline query preview) record an
+  // undoable editor edit so Cmd/Ctrl+Z reverts them cleanly.
+  const handleRewriteNote = useCallback(
     (nextText: string) => applyWholeNoteEdit(nextText, !isPreviewRef.current),
     [applyWholeNoteEdit],
   );
@@ -1698,7 +1699,7 @@ function DocumentSession({
                 />
               </Suspense>
             ) : isPreview ? (
-              <DocumentBody text={draft} onRewriteNote={readOnly ? undefined : handleToggleTask} />
+              <DocumentBody text={draft} onRewriteNote={readOnly ? undefined : handleRewriteNote} />
             ) : null}
             {editorWarm && (
               // Kept mounted (hidden) after the first edit so later switches skip CodeMirror setup.
@@ -1713,7 +1714,7 @@ function DocumentSession({
                   text={editorText}
                   active={!isPreview && mergeRemote === null}
                   onChange={handleEditorChange}
-                  onToggleTask={readOnly ? undefined : handleToggleTask}
+                  onToggleTask={readOnly ? undefined : handleRewriteNote}
                   getFullText={getFullText}
                   onUploadingChange={setUploadingImages}
                   editorRef={editorHandleRef}
