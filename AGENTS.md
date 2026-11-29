@@ -1,6 +1,6 @@
 # markyard
 
-Self-hosted Markdown notes PWA backed by Google Drive, served by a TypeScript + Effect v4 BFF on Cloudflare Workers (deployed with Alchemy). See `README.md` and `docs/adr/` for architecture and constraints.
+Self-hosted Markdown notes PWA backed by Google Drive, served by a TypeScript + Effect v4 BFF on Cloudflare Workers (deployed with Alchemy) or on a Node 24 Docker host (`host-node/`, ADR 0005). See `README.md` and `docs/adr/` for architecture and constraints.
 
 ## Architecture invariants
 
