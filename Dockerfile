@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # Markyard on Node 24 (#39): the unchanged BFF plus web/dist behind host-node/server.mjs.
-# Stateless; configured by env vars with the Cloudflare binding names (see .env.docker.example).
+# State sync is optional via STATE_DB_FILE (a SQLite file); configured by env vars with the
+# Cloudflare binding names (see .env.docker.example).
 
 ARG NODE_IMAGE=node:24-alpine
 ARG PNPM_VERSION=11.1.1
@@ -31,8 +32,10 @@ COPY --from=deps /app/host-node/node_modules host-node/node_modules
 COPY package.json ./
 COPY bff/package.json bff/
 COPY bff/src bff/src
-COPY host-node/package.json host-node/host.mjs host-node/server.mjs host-node/ssrf-guard.mjs host-node/static-host.mjs host-node/
+COPY host-node/package.json host-node/host.mjs host-node/server.mjs host-node/sqlite-d1.mjs host-node/ssrf-guard.mjs host-node/static-host.mjs host-node/
 COPY --from=build /app/web/dist web/dist
+# Optional state sync: set STATE_DB_FILE=/data/markyard.db and mount a volume on /data.
+RUN mkdir /data && chown node:node /data
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
