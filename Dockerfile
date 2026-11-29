@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # Markyard on Node 24 (#39): the unchanged BFF plus web/dist behind host-node/server.mjs.
-# Stateless; configured by env vars with the Cloudflare binding names (see .env.docker.example).
+# State sync is optional via STATE_DB_FILE (a SQLite file); configured by env vars with the
+# Cloudflare binding names (see .env.docker.example).
 
 ARG NODE_IMAGE=node:24-alpine
 ARG PNPM_VERSION=11.1.1

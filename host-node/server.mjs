@@ -16,6 +16,16 @@ const DEFAULT_DIST_DIR = resolve(here, "../web/dist");
 const DEFAULT_PORT = 8080;
 const SHUTDOWN_GRACE_MS = 10_000;
 
+const openState = (file) => {
+  const path = resolve(file);
+  try {
+    return openSqliteD1(path);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`cannot open STATE_DB_FILE ${path}: ${reason}`, { cause: error });
+  }
+};
+
 const parsePort = (raw) => {
   if (raw === undefined || raw === "") return DEFAULT_PORT;
   if (!/^\d+$/.test(raw) || Number(raw) > 65535) throw new Error(`Invalid PORT "${raw}"`);
@@ -31,7 +41,7 @@ export const startServer = async ({ source = process.env, log = console.log, ...
   if (!statSync(resolve(distDir, "index.html"), { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`${distDir}/index.html is missing; run "pnpm build" first`);
   }
-  const state = source.STATE_DB_FILE ? openSqliteD1(resolve(source.STATE_DB_FILE)) : undefined;
+  const state = source.STATE_DB_FILE ? openState(source.STATE_DB_FILE) : undefined;
   const env = bffEnvFrom(source, state ? { STATE_DB: state.d1 } : {});
   const handler = createHost({ distDir, env, ...deps });
   const server = serve({
