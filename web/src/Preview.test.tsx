@@ -54,6 +54,12 @@ describe("Preview lazy modules", () => {
     expect(lazyModules.mermaid).toBe(1);
   });
 
+  it("resolves the fence language case-insensitively", async () => {
+    render(<Preview text={"```MERMAID\ngraph TD\n```\n"} />);
+    const diagram = await screen.findByRole("img", { name: "Mermaid diagram" });
+    await waitFor(() => expect(diagram).toHaveAttribute("data-rendered", "graph TD"));
+  });
+
   it("falls back to the diagram source when Mermaid fails to render", async () => {
     renderMermaidInto.mockRejectedValueOnce(new Error("Parse error on line 1"));
     render(<Preview text={"```mermaid\nnot a diagram\n```\n"} />);
@@ -80,25 +86,27 @@ describe("Preview task checkboxes", () => {
   ].join("\r\n");
 
   it("toggles the exact source checkbox and leaves every other byte untouched", () => {
-    const onToggleTask = vi.fn();
-    render(<Preview text={text} onToggleTask={onToggleTask} />);
+    const onRewriteNote = vi.fn();
+    render(<Preview text={text} onRewriteNote={onRewriteNote} />);
     expect(screen.getAllByRole("checkbox")).toHaveLength(3);
 
     fireEvent.click(screen.getByRole("checkbox", { name: "nested done" }));
-    expect(onToggleTask).toHaveBeenLastCalledWith(
+    expect(onRewriteNote).toHaveBeenLastCalledWith(
       text.replace("  - [x] nested done", "  - [ ] nested done"),
     );
 
     fireEvent.click(screen.getByRole("checkbox", { name: "ordered" }));
-    expect(onToggleTask).toHaveBeenLastCalledWith(text.replace("1. [ ] ordered", "1. [x] ordered"));
-    expect(onToggleTask).toHaveBeenCalledTimes(2);
+    expect(onRewriteNote).toHaveBeenLastCalledWith(
+      text.replace("1. [ ] ordered", "1. [x] ordered"),
+    );
+    expect(onRewriteNote).toHaveBeenCalledTimes(2);
   });
 
   it("accounts for a leading BOM, which the Markdown parser drops from source offsets", () => {
-    const onToggleTask = vi.fn();
-    render(<Preview text={"\uFEFF- [ ] a\n- [ ] b"} onToggleTask={onToggleTask} />);
+    const onRewriteNote = vi.fn();
+    render(<Preview text={"\uFEFF- [ ] a\n- [ ] b"} onRewriteNote={onRewriteNote} />);
     fireEvent.click(screen.getByRole("checkbox", { name: "b" }));
-    expect(onToggleTask).toHaveBeenCalledWith("\uFEFF- [ ] a\n- [x] b");
+    expect(onRewriteNote).toHaveBeenCalledWith("\uFEFF- [ ] a\n- [x] b");
   });
 
   it("stops click propagation so the surrounding click-to-edit does not fire", () => {
@@ -106,7 +114,7 @@ describe("Preview task checkboxes", () => {
     render(
       // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
       <div onClick={onContainerClick}>
-        <Preview text={"- [ ] task"} onToggleTask={vi.fn()} />
+        <Preview text={"- [ ] task"} onRewriteNote={vi.fn()} />
       </div>,
     );
     fireEvent.click(screen.getByRole("checkbox", { name: "task" }));
@@ -120,14 +128,14 @@ describe("Preview task checkboxes", () => {
 
   it("hides `...`-closed YAML frontmatter and preserves it byte-for-byte on task toggle", () => {
     const dotClosed = "---\ntitle: Secret\ntags:\n  - #work\n...\n\n# Visible\n\n- [ ] Ship it\n";
-    const onToggleTask = vi.fn();
-    render(<Preview text={dotClosed} onToggleTask={onToggleTask} />);
+    const onRewriteNote = vi.fn();
+    render(<Preview text={dotClosed} onRewriteNote={onRewriteNote} />);
 
     expect(screen.getByRole("heading", { name: "Visible" })).toBeInTheDocument();
     expect(screen.queryByText(/Secret/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Ship it" }));
-    expect(onToggleTask).toHaveBeenCalledWith(dotClosed.replace("- [ ] Ship it", "- [x] Ship it"));
+    expect(onRewriteNote).toHaveBeenCalledWith(dotClosed.replace("- [ ] Ship it", "- [x] Ship it"));
   });
 });
 

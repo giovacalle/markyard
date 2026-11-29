@@ -12,7 +12,7 @@ Your notes stay plain `.md` files in your own Google Drive folder—editable wit
 - **Conflict-safe saves (Compare-and-Swap)** — saves use Drive v2 `If-Match` ETags ([ADR 0002](docs/adr/0002-save-is-a-drive-v2-if-match-compare-and-swap.md)) so edits from another device, Drive for desktop or Drive's own editor are caught instead of silently overwritten (a writer that preserves the modification time, such as rclone, can still slip through; see the ADR); includes an interactive side-by-side merge view when conflicts occur.
 - **Offline-first & Live Drive Sync** — IndexedDB local cache + offline edit queue, optional full-vault offline pinning, and incremental `changes.list` background sync.
 - **Markdown Editor & Rich Preview** — warm CodeMirror 6 editor with instant Preview switching, GFM tables & checkboxes, syntax highlighting, KaTeX math, Mermaid diagrams, callouts, frontmatter properties, focus/typewriter/read-only modes, and a mirror right Document Info sidebar (Outline, Backlinks, Attachments, Stats).
-- **PKM & Productivity** — `[[Wikilinks]]` with autocomplete & backlinks, global **Tasks** dashboard (with tag/folder/status filters and inline checkbox toggling), slash commands (`/`) & `Templates/`, live declarative `` ```query `` blocks ([Templates & Queries guide](docs/templates-and-queries.md)), and a `Cmd+K` command palette with full-text search.
+- **PKM & Productivity** — `[[Wikilinks]]` with autocomplete & backlinks, global **Tasks** dashboard (with tag/folder/status filters and inline checkbox toggling), slash commands (`/`) & `Templates/`, live declarative `` ```query `` blocks ([Templates & Queries guide](docs/templates-and-queries.md)), `` ```kanban `` boards ([Kanban guide](docs/kanban.md)), and a `Cmd+K` command palette with full-text search.
 - **Inline Image Attachments & Drive Version History** — paste, drop, or pick images uploaded to `_attachments/` and served same-origin (Drive thumbnails for previews, kept on the device for offline viewing), manage/delete unused attachments from the **Attachments** view or per-note sidebar, and browse/diff/restore previous Google Drive revisions.
 - **SSRF-Safe URL Link Previews** — hover preview cards on external links and inline Notion/Bear-style bookmark cards for standalone URLs in Preview mode, proxied through the BFF to preserve strict CSP.
 - **Multi-Account & Vault Picker** — every signed-in Google account picks or creates its own isolated Drive vault folder on first sign-in (set `ALLOWED_EMAILS=*` to allow any Google account), switchable anytime from **Settings**.
@@ -38,6 +38,7 @@ Architecture Decision Records live in [`docs/adr/`](docs/adr/):
 - [ADR 0002](docs/adr/0002-save-is-a-drive-v2-if-match-compare-and-swap.md) — Conflict-safe saves via Drive v2 `If-Match` compare-and-swap
 - [ADR 0003](docs/adr/0003-bff-on-cloudflare-workers-with-effect-v4.md) — TypeScript + Effect v4 BFF on Cloudflare Workers
 - [ADR 0005](docs/adr/0005-second-host-node-24-in-docker.md) — A second host: Node 24 in Docker
+- [ADR 0006](docs/adr/0006-fence-plugins-and-user-plugin-sandbox.md) — Fence plugins from an internal registry; user plugins only in a sandboxed iframe
 
 User guides (writing, wikilinks, queries, templates, Custom CSS, shortcuts, sync) live at [markyard.giova.dev/docs](https://markyard.giova.dev/docs).
 

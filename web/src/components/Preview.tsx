@@ -6,10 +6,10 @@ import {
   type SVGProps,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkFrontmatter from "remark-frontmatter";
@@ -30,8 +30,17 @@ import {
 } from "./icons";
 import { BareUrlBookmark } from "./LinkPreview";
 import { MarkdownLink, WikilinkElement } from "./MarkdownLinks";
-import { hasQueryFence } from "../queryFormat";
-import { QueryBlock, QueryVaultDocumentsProvider } from "./QueryBlock";
+import { fenceBodyRange, type FenceSnapshot, spliceFence } from "../fenceRewrite";
+import { lazyModule, useLazyModule } from "../lazyModule";
+import {
+  type FencePlugin,
+  type FencePluginProps,
+  fencePluginLanguages,
+  hasFenceWithCapability,
+  PreviewNoteContext,
+  resolveFencePlugin,
+} from "./fencePlugins";
+import { QueryVaultDocumentsProvider } from "./QueryBlock";
 
 type PluginList = NonNullable<ComponentPropsWithoutRef<typeof Markdown>["remarkPlugins"]>;
 
@@ -40,57 +49,13 @@ interface HastNode {
   tagName?: string;
   value?: string;
   properties?: Record<string, unknown>;
-  position?: { start: { offset?: number } };
+  position?: { start: { offset?: number }; end?: { offset?: number } };
   children?: HastNode[];
-}
-
-interface LazyModule<T> {
-  loaded: T | null;
-  load: () => Promise<T>;
-}
-
-function lazyModule<T>(importer: () => Promise<T>): LazyModule<T> {
-  let pending: Promise<T> | null = null;
-  const module: LazyModule<T> = {
-    loaded: null,
-    load: () => {
-      pending ??= importer().then(
-        (value) => {
-          module.loaded = value;
-          return value;
-        },
-        (error: unknown) => {
-          pending = null;
-          throw error;
-        },
-      );
-      return pending;
-    },
-  };
-  return module;
+  data?: { fenceOrdinal?: number };
 }
 
 const MATH = lazyModule(() => import("../mathPlugins"));
 const HIGHLIGHT = lazyModule(() => import("../highlightPlugin"));
-
-/** Loads `module` the first time `needed` turns true; renders without it until then. */
-function useLazyModule<T>(needed: boolean, module: LazyModule<T>): T | null {
-  const [value, setValue] = useState<T | null>(module.loaded);
-  useEffect(() => {
-    if (!needed || value !== null) {
-      return;
-    }
-    let active = true;
-    module.load().then(
-      (loaded) => active && setValue(loaded),
-      () => undefined,
-    );
-    return () => {
-      active = false;
-    };
-  }, [needed, value, module]);
-  return needed ? value : null;
-}
 
 const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 
@@ -114,9 +79,18 @@ function hasFence(text: string): boolean {
   return /^[ \t]{0,3}(`{3,}|~{3,})/m.test(text);
 }
 
-function PreviewQueryBlock({ source }: { source: string }) {
-  const { text, onToggleTask } = useContext(PreviewContext);
-  return <QueryBlock source={source} currentNoteText={text} onToggleTask={onToggleTask} />;
+// The info string of a fence, also indented, blockquoted or list-nested.
+const FENCE_INFO = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*(?:`{3,}|~{3,})[ \t]*([^\s`]+)/gm;
+
+/**
+ * Starts importing the lazy renderer of each plugin fence in `text`, so its chunk is on its way
+ * while the note is parsed instead of after its code blocks are on screen. `load()` is cached.
+ */
+function prefetchFenceRenderers(text: string) {
+  for (const [, language] of text.matchAll(FENCE_INFO)) {
+    const renderer = resolveFencePlugin(language, "preview")?.renderer;
+    if (renderer?.loaded === null) renderer.load().catch(() => undefined);
+  }
 }
 
 function hasMath(text: string): boolean {
@@ -129,11 +103,6 @@ function hastText(node: HastNode, skipLists = false): string {
   return (node.children ?? []).map((child) => hastText(child, skipLists)).join("");
 }
 
-const PreviewContext = createContext<{
-  text: string;
-  onToggleTask?: (nextText: string) => void;
-}>({ text: "" });
-
 const TaskItemContext = createContext<{ label: string; offset?: number } | undefined>(undefined);
 
 function TaskInput({
@@ -141,12 +110,12 @@ function TaskInput({
   ...props
 }: ComponentPropsWithoutRef<"input"> & { node?: unknown }) {
   const task = useContext(TaskItemContext);
-  const { text, onToggleTask } = useContext(PreviewContext);
+  const { text, onRewriteNote } = useContext(PreviewNoteContext);
   if (props.type !== "checkbox") {
     return <input {...props} />;
   }
   const offset = task?.offset;
-  const interactive = onToggleTask !== undefined && offset !== undefined;
+  const interactive = onRewriteNote !== undefined && offset !== undefined;
   return (
     <input
       {...props}
@@ -158,7 +127,7 @@ function TaskInput({
         const bom = text.startsWith("\uFEFF") ? 1 : 0;
         const next = interactive ? toggleTaskAt(text, offset + bom) : null;
         if (next !== null) {
-          onToggleTask?.(next);
+          onRewriteNote?.(next);
         }
       }}
     />
@@ -292,55 +261,78 @@ function CodeBlock({
   );
 }
 
-function subscribeToTheme(onChange: () => void): () => void {
-  const observer = new MutationObserver(onChange);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-  return () => observer.disconnect();
-}
-
-function useIsDark(): boolean {
-  return useSyncExternalStore(subscribeToTheme, () =>
-    document.documentElement.classList.contains("dark"),
-  );
-}
-
-function MermaidBlock({ source }: { source: string }) {
-  const hostRef = useRef<HTMLDivElement>(null);
-  const dark = useIsDark();
+/**
+ * Renders one fence through its plugin. The plain code block shows while the renderer loads, and
+ * with an alert if it fails to load. A `rewrite-own-fence` plugin gets `rewrite` only when the note
+ * is editable and the fence can be spliced byte-exactly; the host applies each proposal.
+ */
+function FenceHost({
+  plugin,
+  node,
+  raw,
+  codeBlock,
+}: {
+  plugin: FencePlugin;
+  node: HastNode | undefined;
+  raw: string;
+  codeBlock: ReactNode;
+}) {
+  const { text, onRewriteNote, latest } = useContext(PreviewNoteContext);
+  const [Renderer, setRenderer] = useState(() => plugin.renderer.loaded);
   const [failed, setFailed] = useState(false);
-
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
+    if (Renderer !== null) return;
     let active = true;
-    setFailed(false);
-    import("../mermaidRender")
-      .then((m) => m.renderMermaidInto(host, source, dark))
-      .catch(() => active && setFailed(true));
+    plugin.renderer.load().then(
+      (loaded) => active && setRenderer(() => loaded),
+      () => active && setFailed(true),
+    );
     return () => {
       active = false;
     };
-  }, [source, dark]);
+  }, [plugin, Renderer]);
 
-  return (
-    <>
-      <div
-        ref={hostRef}
-        role="img"
-        aria-label="Mermaid diagram"
-        hidden={failed}
-        className="mermaid-diagram"
-      />
-      {failed && (
-        <div role="alert" className="mermaid-error">
-          <p>Unable to render this diagram.</p>
-          <pre>
-            <code>{source}</code>
-          </pre>
-        </div>
-      )}
-    </>
-  );
+  if (Renderer === null) {
+    return (
+      <>
+        {failed && (
+          <div role="alert" className="fence-plugin-error">
+            <p>Unable to load this {plugin.language} block.</p>
+          </div>
+        )}
+        {codeBlock}
+      </>
+    );
+  }
+  const props: FencePluginProps = { source: raw, ordinal: node?.data?.fenceOrdinal ?? 1 };
+  const start = node?.position?.start.offset;
+  const end = node?.position?.end?.offset;
+  if (
+    plugin.capabilities.includes("rewrite-own-fence") &&
+    onRewriteNote !== undefined &&
+    start !== undefined &&
+    end !== undefined
+  ) {
+    // micromark drops a leading BOM, so its offsets are one short of the raw text.
+    const bom = text.startsWith("\uFEFF") ? 1 : 0;
+    const fence: FenceSnapshot = {
+      start: start + bom,
+      end: end + bom,
+      text: text.slice(start + bom, end + bom),
+    };
+    const body = fenceBodyRange(text, fence.start, fence.end);
+    if (body !== null) {
+      props.source = text.slice(body.start, body.end);
+      props.rewrite = (nextSource) => {
+        const next = spliceFence(latest.text, fence, nextSource);
+        if (next === null) return false;
+        latest.text = next;
+        onRewriteNote(next);
+        return true;
+      };
+    }
+  }
+  return <Renderer {...props} />;
 }
 
 function codeLanguage(code: HastNode): string | undefined {
@@ -350,6 +342,27 @@ function codeLanguage(code: HastNode): string | undefined {
     (name): name is string => typeof name === "string" && name.startsWith("language-"),
   );
   return language?.slice("language-".length);
+}
+
+/** Numbers each plugin's fences in document order (`data.fenceOrdinal` on their `pre`). */
+function rehypeFenceOrdinals() {
+  return (tree: HastNode) => {
+    const counts = new Map<string, number>();
+    const visit = (node: HastNode) => {
+      const code =
+        node.tagName === "pre"
+          ? node.children?.find((child) => child.tagName === "code")
+          : undefined;
+      const plugin = code && resolveFencePlugin(codeLanguage(code), "preview");
+      if (plugin) {
+        const ordinal = (counts.get(plugin.language) ?? 0) + 1;
+        counts.set(plugin.language, ordinal);
+        node.data = { ...node.data, fenceOrdinal: ordinal };
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
 }
 
 const MARKDOWN_COMPONENTS = {
@@ -407,40 +420,59 @@ const MARKDOWN_COMPONENTS = {
     }
     const language = codeLanguage(code);
     const raw = hastText(code).replace(/\r?\n$/, "");
-    if (language === "mermaid") {
-      return <MermaidBlock source={raw} />;
-    }
-    if (language?.toLowerCase() === "query") {
-      return <PreviewQueryBlock source={raw} />;
-    }
-    return (
+    const codeBlock = (
       <CodeBlock language={language} code={raw}>
         <pre {...props}>{children}</pre>
       </CodeBlock>
+    );
+    const plugin = resolveFencePlugin(language, "preview");
+    if (plugin === undefined) {
+      return codeBlock;
+    }
+    return (
+      <FenceHost
+        key={plugin.language}
+        plugin={plugin}
+        node={node as HastNode | undefined}
+        raw={raw}
+        codeBlock={codeBlock}
+      />
     );
   },
 } as Components;
 
 const HIGHLIGHT_OPTIONS = {
   detect: false,
-  plainText: ["mermaid", "query", "math", "text", "txt"],
+  plainText: ["math", "text", "txt", ...fencePluginLanguages()],
 };
 
 export function Preview({
   text,
-  onToggleTask,
+  onRewriteNote,
 }: {
   text: string;
-  /** Receives the whole note with one task checkbox flipped; omit to keep checkboxes disabled. */
-  onToggleTask?: (nextText: string) => void;
+  /**
+   * Receives the whole rewritten note (a task checkbox flipped, or a plugin's fence rewritten);
+   * omit to keep the note read-only.
+   */
+  onRewriteNote?: (nextText: string) => void;
 }) {
   const markdown = useMemo(() => normalizeFrontmatterFence(text), [text]);
+  // Render-time on purpose: an effect would run only after the parse and the code blocks' commit.
+  useMemo(() => prefetchFenceRenderers(markdown), [markdown]);
   const math = useLazyModule(
     useMemo(() => hasMath(markdown), [markdown]),
     MATH,
   );
   const highlight = useLazyModule(hasFence(markdown), HIGHLIGHT);
-  const context = useMemo(() => ({ text, onToggleTask }), [text, onToggleTask]);
+  // One box per Preview: every rewrite, including one from an earlier render's closure (a drag
+  // started before a remote edit), is checked against the current note. It takes each new `text`
+  // before any event can fire, and a re-render with the same text keeps an accepted rewrite.
+  const latest = useRef({ text }).current;
+  useLayoutEffect(() => {
+    latest.text = text;
+  }, [latest, text]);
+  const context = useMemo(() => ({ text, onRewriteNote, latest }), [text, onRewriteNote, latest]);
 
   const remarkPlugins = useMemo<PluginList>(
     () => [
@@ -455,13 +487,14 @@ export function Preview({
   const rehypePlugins = useMemo<PluginList>(
     () =>
       [
+        rehypeFenceOrdinals,
         ...(math ? [math.rehypeKatex] : []),
         ...(highlight ? [[highlight.rehypeHighlight, HIGHLIGHT_OPTIONS] as const] : []),
       ] as PluginList,
     [math, highlight],
   );
 
-  const hasQueries = useMemo(() => hasQueryFence(markdown), [markdown]);
+  const hasQueries = useMemo(() => hasFenceWithCapability(markdown, "vault-read"), [markdown]);
   const rendered = (
     <div className="markdown-preview">
       <Markdown
@@ -476,12 +509,12 @@ export function Preview({
   );
 
   return (
-    <PreviewContext.Provider value={context}>
+    <PreviewNoteContext.Provider value={context}>
       {hasQueries ? (
         <QueryVaultDocumentsProvider>{rendered}</QueryVaultDocumentsProvider>
       ) : (
         rendered
       )}
-    </PreviewContext.Provider>
+    </PreviewNoteContext.Provider>
   );
 }

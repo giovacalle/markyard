@@ -4,6 +4,7 @@
     "name": "Fixture User"
   },
   "files": {
+    "Kanban.md": "# Kanban\n\nTwo boards and one malformed block, for checking the kanban fence.\n\n```kanban\nSprint planning, not shown on the board.\n\n## Todo\n- Draft the **release notes**\n- Review [[Welcome]] #docs\n\n## Doing\n- [ ] Wire the `kanban` fence\n\n## Done\n- [x] Ship the registry\n```\n\n```kanban\n## Ideas\n\n## Later\n- [Read the spec](https://example.com/spec)\n```\n\n```kanban\n- A card without a column\n```\n",
     "Welcome.md": "# Welcome to Markyard\n\nThis note is served by the local `mock-api` fixture server under the production Content Security Policy.\n\n- Edit this note and save to exercise `PUT /api/files/:id/content` with `If-Match` ETags.\n- Open **Settings → Appearance** to confirm custom CSS from [[look]] is loaded.\n",
     "_styles/look.md": "# Fixture Theme\n\nApplies a warm amber accent so custom CSS loading is easy to verify under strict CSP.\n\n```css\n:root {\n  --markyard-accent: #b45309;\n}\n\n:root.dark {\n  --markyard-accent: #f59e0b;\n}\n```\n"
   }

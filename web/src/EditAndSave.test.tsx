@@ -178,6 +178,43 @@ describe("edit and save", () => {
     expect(Array.from(puts[0].body)).toEqual(utf8Bytes(expected));
   });
 
+  it("moves a Preview kanban card and syncs only that fence's lines with the revision tag", async () => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+
+    const original =
+      "\uFEFF---\r\ntags: [x]\r\n---\r\n- [ ] task\r\n\r\n```kanban\r\n## Todo\r\n- Ship\r\n## Done\r\n```\r\n";
+    const expected =
+      "\uFEFF---\r\ntags: [x]\r\n---\r\n- [ ] task\r\n\r\n```kanban\r\n## Todo\r\n## Done\r\n- Ship\r\n```\r\n";
+    const puts: { ifMatch: string | null; body: Uint8Array }[] = [];
+    server.use(
+      http.get("/api/files/:id/content", () =>
+        contentResponse(new TextEncoder().encode(original), '"etag-1"'),
+      ),
+      http.put("/api/files/:id/content", async ({ request }) => {
+        puts.push({
+          ifMatch: request.headers.get("If-Match"),
+          body: new Uint8Array(await request.arrayBuffer()),
+        });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
+
+    render(<App />);
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    const board = await within(preview).findByRole("region", { name: "Kanban board" });
+    fireEvent.click(within(board).getByRole("button", { name: "Actions for Ship" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Done" }));
+
+    const done = await within(preview).findByRole("region", { name: "Done" });
+    await vi.waitFor(() => expect(within(done).getByRole("listitem")).toHaveTextContent("Ship"));
+    expect(await within(preview).findByText("Saved")).toHaveAttribute("role", "status");
+    expect(screen.getByRole("region", { name: "Preview" })).toBe(preview);
+    expect(puts).toHaveLength(1);
+    expect(puts[0].ifMatch).toBe('"etag-1"');
+    expect(Array.from(puts[0].body)).toEqual(utf8Bytes(expected));
+  });
+
   it("opens in Markdown preview, enters Editor on click, and returns to Preview on outside click or Escape", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     signedInWithRoot();

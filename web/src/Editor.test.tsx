@@ -110,6 +110,15 @@ describe("Editor", () => {
     expect(onChange).toHaveBeenLastCalledWith("see [docs](https://example.com)\r\n");
   });
 
+  it("shows a kanban fence as source with no board widget", () => {
+    const { view } = mountEditor("# Board\n\n```kanban\n## Todo\n- Card\n```\n");
+    expect(view.contentDOM).toHaveClass("cm-content");
+    expect(view.contentDOM.textContent).toContain("## Todo");
+    const shadow = screen.getByTestId("editor-host").shadowRoot;
+    expect(shadow?.querySelector('[aria-label="Kanban board"]')).toBeNull();
+    expect(screen.queryByRole("region", { name: "Kanban board" })).toBeNull();
+  });
+
   it("pastes spreadsheet rows as a GFM table", () => {
     const { view, onChange } = mountEditor("");
     paste(view, "a\tb\n1\t2");
