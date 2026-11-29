@@ -127,14 +127,17 @@ function addVia(board: HTMLElement, column: string, text: string) {
 }
 
 describe("Kanban board accessibility", () => {
-  it("names column regions by their headings", async () => {
+  it("names column regions by their source titles and keeps the titles as headings", async () => {
     render(<Preview text={"```kanban\n## Todo\n- One\n## Done\n```\n"} />);
     const board = await screen.findByRole("region", { name: "Kanban board" });
     const headings = within(board).getAllByRole("heading", { level: 6 });
     expect(headings.map((heading) => heading.textContent)).toEqual(["Todo", "Done"]);
-    for (const heading of headings) {
-      const column = within(board).getByRole("region", { name: heading.textContent ?? "" });
-      expect(column).toHaveAttribute("aria-labelledby", heading.id);
+    for (const title of ["Todo", "Done"]) {
+      const column = within(board).getByRole("region", { name: title });
+      // Not named through the heading: Chrome would take its CSS uppercase ("TODO").
+      expect(column).toHaveAttribute("aria-label", title);
+      expect(column).not.toHaveAttribute("aria-labelledby");
+      expect(within(column).getByRole("heading", { level: 6 })).toHaveTextContent(title);
     }
   });
 

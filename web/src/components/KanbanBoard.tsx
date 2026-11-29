@@ -374,7 +374,6 @@ export function KanbanBoard({
   focusCardId,
 }: KanbanBoardProps) {
   const boardRef = useRef<HTMLElement>(null);
-  const id = useId();
   const { draggingId, target, onPointerDown } = useCardDrag(boardRef, onMoveCard);
   return (
     <section
@@ -390,7 +389,8 @@ export function KanbanBoard({
         {columns.map((column) => (
           <section
             key={column.id}
-            aria-labelledby={`${id}-column-${column.id}`}
+            // Named by the source title: a name taken from the heading follows its CSS uppercase.
+            aria-label={column.title}
             data-kanban-column={column.id}
             className={
               target?.columnId === column.id && target.beforeCardId === undefined
@@ -399,9 +399,7 @@ export function KanbanBoard({
             }
           >
             {/* h6: note headings render as h3-h6, so a column never outranks one. */}
-            <h6 id={`${id}-column-${column.id}`} className="kanban-column-title">
-              {column.title}
-            </h6>
+            <h6 className="kanban-column-title">{column.title}</h6>
             {column.cards.length === 0 ? (
               <p className="kanban-column-empty">No cards</p>
             ) : (
