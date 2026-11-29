@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { Preview } from "./components/Preview";
 import { type PkmApi, PkmContext } from "./pkm";
@@ -230,5 +231,306 @@ describe("Kanban fence write-back", () => {
     fireEvent.click(within(board).getByRole("button", { name: "Add card to Todo" }));
     fireEvent.click(within(board).getByRole("textbox", { name: "New card in Todo" }));
     expect(onContainerClick).not.toHaveBeenCalled();
+  });
+});
+
+const BOARD = "```kanban\n## Todo\n- One\n- Two\n- Three\n\n## Doing\n- Four\n```\n";
+
+function cardOf(board: HTMLElement, text: string): HTMLElement {
+  const card = within(board)
+    .getAllByRole("listitem")
+    .find((item) => item.textContent === text);
+  if (card === undefined) throw new Error(`no card ${text}`);
+  return card;
+}
+
+const MOUSE = { pointerId: 1, pointerType: "mouse", button: 0, isPrimary: true };
+
+function pointerDown(element: Element) {
+  fireEvent.pointerDown(element, { ...MOUSE, clientX: 10, clientY: 10 });
+}
+
+function pointerMove(element: Element) {
+  fireEvent.pointerMove(element, { ...MOUSE, clientX: 40, clientY: 70 });
+}
+
+function pointerUp(element: Element) {
+  fireEvent.pointerUp(element, { ...MOUSE, clientX: 40, clientY: 70 });
+}
+
+function drop(card: Element, target: Element) {
+  pointerDown(card);
+  pointerMove(target);
+  pointerUp(target);
+}
+
+describe("Kanban fence drag and drop", () => {
+  it("dragging a card onto another column's card inserts it before that card in the source", async () => {
+    const onRewriteNote = vi.fn();
+    render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+
+    drop(cardOf(board, "One"), within(cardOf(board, "Four")).getByText("Four"));
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith(
+      "```kanban\n## Todo\n- Two\n- Three\n\n## Doing\n- One\n- Four\n```\n",
+    );
+  });
+
+  it("dropping on a column's empty area appends there and keeps CRLF and every other byte", async () => {
+    const onRewriteNote = vi.fn();
+    render(<Preview text={NOTE} onRewriteNote={onRewriteNote} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+
+    drop(cardOf(board, "One"), within(board).getByText("No cards"));
+    expect(onRewriteNote).toHaveBeenCalledWith(
+      "﻿---\r\ntitle: Board\r\n---\r\n- [ ] task\r\n\r\n```js\r\nlet a = 1;\r\n```\r\n\r\n" +
+        "```kanban\r\n## Todo\r\n- Two\r\n\r\n## Done\r\n- One\r\n```\r\n\r\nAfter  \r\n",
+    );
+  });
+
+  it("reorders within a column: before a card, or at the end of the column", async () => {
+    const onRewriteNote = vi.fn();
+    render(<EditablePreview initial={BOARD} onRewriteNote={onRewriteNote} />);
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+
+    drop(cardOf(board, "Three"), cardOf(board, "One"));
+    expect(onRewriteNote).toHaveBeenLastCalledWith(
+      "```kanban\n## Todo\n- Three\n- One\n- Two\n\n## Doing\n- Four\n```\n",
+    );
+
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    drop(cardOf(board, "One"), within(board).getByText("Todo"));
+    expect(onRewriteNote).toHaveBeenCalledTimes(2);
+    expect(onRewriteNote).toHaveBeenLastCalledWith(
+      "```kanban\n## Todo\n- Three\n- Two\n- One\n\n## Doing\n- Four\n```\n",
+    );
+  });
+
+  it("shows the dragged card and a drop indicator, positioned only through CSSOM, and clears them after the drop", async () => {
+    const { container } = render(<Preview text={BOARD} onRewriteNote={vi.fn()} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const one = cardOf(board, "One");
+
+    pointerDown(one);
+    pointerMove(cardOf(board, "Four"));
+    expect(one).toHaveClass("kanban-card-dragging");
+    expect(one.style.getPropertyValue("--kanban-drag-x")).toBe("30px");
+    expect(one.style.getPropertyValue("--kanban-drag-y")).toBe("60px");
+    expect(cardOf(board, "Four")).toHaveClass("kanban-drop-before");
+
+    pointerMove(within(board).getByRole("region", { name: "Doing" }));
+    expect(cardOf(board, "Four")).not.toHaveClass("kanban-drop-before");
+    expect(within(board).getByRole("region", { name: "Doing" })).toHaveClass("kanban-drop-end");
+
+    pointerUp(within(board).getByRole("region", { name: "Doing" }));
+    expect(
+      container.querySelector(".kanban-card-dragging, .kanban-drop-before, .kanban-drop-end"),
+    ).toBeNull();
+    expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("cancels with no write on Escape, pointercancel, or a drop outside any column", async () => {
+    const onRewriteNote = vi.fn();
+    const { container } = render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const four = cardOf(board, "Four");
+
+    pointerDown(cardOf(board, "One"));
+    pointerMove(four);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(four).not.toHaveClass("kanban-drop-before");
+    pointerUp(four);
+
+    pointerDown(cardOf(board, "One"));
+    pointerMove(four);
+    fireEvent.pointerCancel(four, MOUSE);
+    pointerUp(four);
+
+    pointerDown(cardOf(board, "One"));
+    pointerMove(four);
+    pointerUp(document.body);
+
+    expect(onRewriteNote).not.toHaveBeenCalled();
+    expect(
+      container.querySelector(".kanban-card-dragging, .kanban-drop-before, .kanban-drop-end"),
+    ).toBeNull();
+    expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("does not drag in read-only mode", async () => {
+    const { container } = render(<Preview text={BOARD} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const one = cardOf(board, "One");
+
+    pointerDown(one);
+    pointerMove(cardOf(board, "Four"));
+    expect(one).not.toHaveClass("kanban-card-dragging");
+    expect(cardOf(board, "Four")).not.toHaveClass("kanban-drop-before");
+    pointerUp(cardOf(board, "Four"));
+    expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("ignores touch pointers, so the menu stays the touch path", async () => {
+    const onRewriteNote = vi.fn();
+    render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const touch = { ...MOUSE, pointerType: "touch" };
+    fireEvent.pointerDown(cardOf(board, "One"), { ...touch, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(cardOf(board, "Four"), { ...touch, clientX: 40, clientY: 70 });
+    fireEvent.pointerUp(cardOf(board, "Four"), { ...touch, clientX: 40, clientY: 70 });
+    expect(onRewriteNote).not.toHaveBeenCalled();
+  });
+
+  it("leaves plain clicks on cards and links alone, and writes nothing for a drop back in place", async () => {
+    const onRewriteNote = vi.fn();
+    const onContainerClick = vi.fn();
+    const pkm: PkmApi = {
+      notes: [{ id: "plan", name: "Plan.md", path: [], folderId: "root" }],
+      currentFileId: "cur",
+      vaultPinned: false,
+      openNote: vi.fn(),
+      createNote: vi.fn(),
+      loadTemplates: vi.fn(async () => []),
+    };
+    render(
+      <PkmContext.Provider value={pkm}>
+        {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
+        <div onClick={onContainerClick}>
+          <Preview
+            text={"```kanban\n## Todo\n- See [[Plan]]\n- Two\n## Done\n```\n"}
+            onRewriteNote={onRewriteNote}
+          />
+        </div>
+      </PkmContext.Provider>,
+    );
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const two = within(board).getByText("Two");
+    pointerDown(two);
+    fireEvent.pointerUp(two, { ...MOUSE, clientX: 11, clientY: 10 });
+    fireEvent.click(two);
+    expect(onContainerClick).toHaveBeenCalledTimes(1);
+
+    const link = within(board).getByRole("link", { name: "Plan" });
+    pointerDown(link);
+    fireEvent.pointerUp(link, { ...MOUSE, clientX: 11, clientY: 10 });
+    fireEvent.click(link);
+    expect(pkm.openNote).toHaveBeenCalledWith("plan", { heading: undefined });
+
+    // Dragging the first card onto itself, or over the second's slot, leaves it where it was.
+    const first = within(board).getAllByRole("listitem")[0];
+    drop(first, first);
+    drop(first, cardOf(board, "Two"));
+    expect(onRewriteNote).not.toHaveBeenCalled();
+  });
+
+  it("swallows the click that follows the release of a drag cancelled with Escape", async () => {
+    const onContainerClick = vi.fn();
+    render(
+      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
+      <div onClick={onContainerClick}>
+        <Preview text={BOARD} onRewriteNote={vi.fn()} />
+      </div>,
+    );
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const one = cardOf(board, "One");
+    pointerDown(one);
+    pointerMove(cardOf(board, "Four"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    // The button is released well after Escape.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    pointerUp(one);
+    fireEvent.click(one);
+    expect(onContainerClick).not.toHaveBeenCalled();
+  });
+
+  it("swallows the click that follows a drop, so it does not start click-to-edit", async () => {
+    const onContainerClick = vi.fn();
+    render(
+      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
+      <div onClick={onContainerClick}>
+        <Preview text={BOARD} onRewriteNote={vi.fn()} />
+      </div>,
+    );
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    drop(cardOf(board, "One"), cardOf(board, "Four"));
+    fireEvent.click(board);
+    expect(onContainerClick).not.toHaveBeenCalled();
+  });
+
+  it("removes its document listeners when the board unmounts mid-drag", async () => {
+    const onRewriteNote = vi.fn();
+    const { unmount } = render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const remove = vi.spyOn(document, "removeEventListener");
+    pointerDown(cardOf(board, "One"));
+    pointerMove(cardOf(board, "Four"));
+    unmount();
+    expect(remove.mock.calls.map(([type]) => type)).toEqual(
+      expect.arrayContaining(["pointermove", "pointerup", "pointercancel", "keydown"]),
+    );
+    remove.mockRestore();
+  });
+});
+
+/** A Preview whose note takes every accepted rewrite, as the app's does. */
+function EditablePreview({
+  initial,
+  onRewriteNote,
+}: {
+  initial: string;
+  onRewriteNote?: (next: string) => void;
+}) {
+  const [text, setText] = useState(initial);
+  return (
+    <Preview
+      text={text}
+      onRewriteNote={(next) => {
+        onRewriteNote?.(next);
+        setText(next);
+      }}
+    />
+  );
+}
+
+describe("Kanban focus after a move", () => {
+  it("returns focus to the moved card's actions button after a keyboard menu move", async () => {
+    render(
+      <EditablePreview initial={"```kanban\n## Todo\n- One\n- Two\n## Done\n- Three\n```\n"} />,
+    );
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const trigger = within(board).getByRole("button", { name: "Actions for One" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const item = await screen.findByRole("menuitem", { name: "Done" });
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    fireEvent.keyDown(item, { key: "Enter" });
+
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    const done = within(board).getByRole("region", { name: "Done" });
+    expect(
+      within(done)
+        .getAllByRole("listitem")
+        .map((card) => card.textContent),
+    ).toEqual(["Three", "One"]);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(done).getByRole("button", { name: "Actions for One" }),
+      ),
+    );
+  });
+
+  it("focuses the moved card's actions button after a drop", async () => {
+    render(<EditablePreview initial={BOARD} />);
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+    drop(cardOf(board, "One"), cardOf(board, "Four"));
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(board).getByRole("button", { name: "Actions for One" }),
+      ),
+    );
   });
 });

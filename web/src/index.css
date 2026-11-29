@@ -224,6 +224,24 @@
   .markdown-preview .kanban-card-done {
     @apply text-neutral-400 line-through dark:text-neutral-500;
   }
+  .markdown-preview .kanban-card-movable {
+    @apply cursor-grab;
+  }
+  .markdown-preview .kanban-board-dragging {
+    @apply cursor-grabbing select-none;
+  }
+  /* The dragged card follows the pointer (custom properties set through CSSOM) and lets the
+     pointer reach the drop target under it. */
+  .markdown-preview .kanban-card-dragging {
+    @apply pointer-events-none relative z-10 opacity-80 shadow-md;
+    translate: var(--kanban-drag-x, 0) var(--kanban-drag-y, 0);
+  }
+  .markdown-preview .kanban-drop-before {
+    @apply shadow-[0_-3px_0_0_var(--color-blue-500)];
+  }
+  .markdown-preview .kanban-drop-end {
+    @apply border-blue-500 bg-blue-50/60 dark:border-blue-400 dark:bg-blue-950/30;
+  }
   .markdown-preview .query-block {
     @apply overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/50;
   }

@@ -6,7 +6,16 @@ import {
   MenuItem,
   MenuTrigger,
 } from "@ui-sdk/react/menu";
-import { type KeyboardEvent, type SyntheticEvent, useId, useState } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  type SyntheticEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { MoreHorizontalIcon, PlusIcon } from "./icons";
 import { InlineMarkdown } from "./InlineMarkdown";
 import {
@@ -31,18 +40,162 @@ export interface KanbanBoardColumn {
 
 export interface KanbanBoardProps {
   columns: readonly KanbanBoardColumn[];
-  /** Moves a card to the end of another column; omit (with `onAddCard`) for a read-only board. */
-  onMoveCard?: (cardId: string, toColumnId: string) => boolean;
+  /**
+   * Moves a card to a column (its own included), before its `toIndex`-th card (counted without the moved card;
+   * at the end by default). Omit it (with `onAddCard`) for a read-only board.
+   */
+  onMoveCard?: (cardId: string, toColumnId: string, toIndex?: number) => boolean;
   /** Adds a card with `text` to a column; returns false when the change was rejected. */
   onAddCard?: (columnId: string, text: string) => boolean;
   /** A short status line, e.g. why the last change was rejected. */
   status?: string;
+  /** A card whose actions button takes focus, e.g. the card just moved. */
+  focusCardId?: string;
 }
 
 // Board controls sit inside Preview, whose click starts editing; their clicks (and the clicks a
 // ui-sdk popup bubbles to its surroundings) stay on the board.
 function stopPropagation(event: SyntheticEvent) {
   event.stopPropagation();
+}
+
+/** Where a dragged card would land: before `beforeCardId`, or at the end of the column. */
+interface DropTarget {
+  columnId: string;
+  beforeCardId?: string;
+  toIndex: number;
+}
+
+const DRAG_THRESHOLD_PX = 4;
+const DRAG_X = "--kanban-drag-x";
+const DRAG_Y = "--kanban-drag-y";
+
+/**
+ * The drop target under `element`, read from the board's `data-kanban-column` and
+ * `data-kanban-card` markers; null outside the board's columns or at the card's own place.
+ */
+function dropTargetAt(
+  board: HTMLElement,
+  cardId: string,
+  element: EventTarget | null,
+): DropTarget | null {
+  if (!(element instanceof Element)) return null;
+  const column = element.closest<HTMLElement>("[data-kanban-column]");
+  if (column === null || !board.contains(column)) return null;
+  const before = element.closest<HTMLElement>("[data-kanban-card]")?.dataset.kanbanCard;
+  if (before === cardId) return null;
+  const ids = Array.from(
+    column.querySelectorAll<HTMLElement>("[data-kanban-card]"),
+    (card) => card.dataset.kanbanCard,
+  );
+  const others = ids.filter((id) => id !== cardId);
+  const toIndex = before === undefined ? others.length : others.indexOf(before);
+  if (ids.indexOf(cardId) === toIndex) return null;
+  return { columnId: column.dataset.kanbanColumn ?? "", beforeCardId: before, toIndex };
+}
+
+// After a drag the browser still clicks where the pointer was released; that click must not
+// reach a card link or Preview's click-to-edit. It comes right after pointerup, if at all.
+function swallowNextClick() {
+  const swallow = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  window.addEventListener("click", swallow, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+}
+
+/**
+ * Mouse and pen drag and drop of cards (touch keeps scrolling; its move path is the card menu).
+ * Targets come from the element under the pointer, so the dragged card ignores the pointer by
+ * class; it follows the pointer through CSS custom properties set with CSSOM (strict CSP).
+ */
+function useCardDrag(
+  boardRef: RefObject<HTMLElement | null>,
+  onMoveCard: KanbanBoardProps["onMoveCard"],
+) {
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [target, setTarget] = useState<DropTarget | null>(null);
+  const endRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => endRef.current?.(), []);
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLElement>, cardId: string) => {
+    const board = boardRef.current;
+    if (
+      onMoveCard === undefined ||
+      board === null ||
+      event.pointerType === "touch" ||
+      event.button !== 0 ||
+      !event.isPrimary ||
+      (event.target instanceof Element && event.target.closest("button, input") !== null)
+    ) {
+      return;
+    }
+    endRef.current?.();
+    const card = event.currentTarget;
+    const { pointerId, clientX: startX, clientY: startY } = event;
+    // pending until the pointer travels past the threshold; cancelled (Escape) until released.
+    let phase: "pending" | "dragging" | "cancelled" = "pending";
+
+    const clearFeedback = () => {
+      card.style.removeProperty(DRAG_X);
+      card.style.removeProperty(DRAG_Y);
+      // Chrome writes CSSOM changes back to the attribute lazily; reading it first makes the
+      // removal stick instead of leaving an empty style attribute behind.
+      if (card.getAttribute("style") === "") card.removeAttribute("style");
+      setDraggingId(null);
+      setTarget(null);
+    };
+    const end = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onCancel);
+      document.removeEventListener("keydown", onKeyDown, true);
+      endRef.current = null;
+      if (phase === "dragging") clearFeedback();
+    };
+    function onMove(move: PointerEvent) {
+      if (move.pointerId !== pointerId || phase === "cancelled") return;
+      const dx = move.clientX - startX;
+      const dy = move.clientY - startY;
+      if (phase === "pending") {
+        if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+        phase = "dragging";
+        setDraggingId(cardId);
+        window.getSelection()?.removeAllRanges();
+      }
+      card.style.setProperty(DRAG_X, `${dx}px`);
+      card.style.setProperty(DRAG_Y, `${dy}px`);
+      setTarget(dropTargetAt(board as HTMLElement, cardId, move.target));
+    }
+    function onUp(up: PointerEvent) {
+      if (up.pointerId !== pointerId) return;
+      const dragged = phase !== "pending";
+      const drop =
+        phase === "dragging" ? dropTargetAt(board as HTMLElement, cardId, up.target) : null;
+      end();
+      if (dragged) swallowNextClick();
+      if (drop !== null) onMoveCard?.(cardId, drop.columnId, drop.toIndex);
+    }
+    function onCancel(cancel: PointerEvent) {
+      if (cancel.pointerId === pointerId) end();
+    }
+    function onKeyDown(key: globalThis.KeyboardEvent) {
+      if (key.key !== "Escape" || phase !== "dragging") return;
+      // Keep the page-level Escape handlers out of it. The gesture lasts until the release.
+      key.preventDefault();
+      key.stopPropagation();
+      clearFeedback();
+      phase = "cancelled";
+    }
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onCancel);
+    document.addEventListener("keydown", onKeyDown, true);
+    endRef.current = end;
+  };
+
+  return { draggingId, target, onPointerDown };
 }
 
 function AddCard({
@@ -101,22 +254,50 @@ function Card({
   column,
   columns,
   onMoveCard,
+  focusActions,
+  dragging,
+  dropBefore,
+  onPointerDown,
 }: {
   card: KanbanBoardCard;
   column: KanbanBoardColumn;
   columns: readonly KanbanBoardColumn[];
   onMoveCard: KanbanBoardProps["onMoveCard"];
+  focusActions: boolean;
+  dragging: boolean;
+  dropBefore: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>, cardId: string) => void;
 }) {
   const id = useId();
+  const actionsRef = useRef<HTMLButtonElement>(null);
   const targets = columns.filter((other) => other.id !== column.id);
+  useEffect(() => {
+    if (focusActions) actionsRef.current?.focus();
+  }, [focusActions]);
+  const className = [
+    "kanban-card",
+    card.done && "kanban-card-done",
+    onMoveCard !== undefined && "kanban-card-movable",
+    dragging && "kanban-card-dragging",
+    dropBefore && "kanban-drop-before",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <li className={card.done ? "kanban-card kanban-card-done" : "kanban-card"}>
+    <li
+      className={className}
+      data-kanban-card={card.id}
+      onPointerDown={(event) => onPointerDown(event, card.id)}
+      // A card link would otherwise start the browser's own link drag.
+      onDragStart={onMoveCard === undefined ? undefined : (event) => event.preventDefault()}
+    >
       {/* The trigger is named by the rendered card text, not its Markdown source. */}
       <span id={`${id}-text`} className="kanban-card-text">
         <InlineMarkdown text={card.text} />
       </span>
       <Menu>
         <MenuTrigger
+          ref={actionsRef}
           id={`${id}-actions`}
           aria-label="Actions for"
           aria-labelledby={`${id}-actions ${id}-text`}
@@ -155,9 +336,21 @@ function Card({
  * A board of columns and cards. It knows nothing about where they come from (a kanban fence
  * today), so another data source can reuse it. Without callbacks its controls are disabled.
  */
-export function KanbanBoard({ columns, onMoveCard, onAddCard, status }: KanbanBoardProps) {
+export function KanbanBoard({
+  columns,
+  onMoveCard,
+  onAddCard,
+  status,
+  focusCardId,
+}: KanbanBoardProps) {
+  const boardRef = useRef<HTMLElement>(null);
+  const { draggingId, target, onPointerDown } = useCardDrag(boardRef, onMoveCard);
   return (
-    <section aria-label="Kanban board" className="kanban-board">
+    <section
+      ref={boardRef}
+      aria-label="Kanban board"
+      className={draggingId === null ? "kanban-board" : "kanban-board kanban-board-dragging"}
+    >
       {status !== undefined && (
         <p role="status" className="kanban-status">
           {status}
@@ -165,7 +358,16 @@ export function KanbanBoard({ columns, onMoveCard, onAddCard, status }: KanbanBo
       )}
       <div className="kanban-columns">
         {columns.map((column) => (
-          <section key={column.id} aria-label={column.title} className="kanban-column">
+          <section
+            key={column.id}
+            aria-label={column.title}
+            data-kanban-column={column.id}
+            className={
+              target?.columnId === column.id && target.beforeCardId === undefined
+                ? "kanban-column kanban-drop-end"
+                : "kanban-column"
+            }
+          >
             <div className="kanban-column-title">{column.title}</div>
             {column.cards.length === 0 ? (
               <p className="kanban-column-empty">No cards</p>
@@ -178,6 +380,10 @@ export function KanbanBoard({ columns, onMoveCard, onAddCard, status }: KanbanBo
                     column={column}
                     columns={columns}
                     onMoveCard={onMoveCard}
+                    focusActions={card.id === focusCardId}
+                    dragging={card.id === draggingId}
+                    dropBefore={target?.beforeCardId === card.id}
+                    onPointerDown={onPointerDown}
                   />
                 ))}
               </ul>
