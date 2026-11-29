@@ -475,6 +475,85 @@ describe("Kanban fence drag and drop", () => {
   });
 });
 
+describe("Kanban changes started before a remote edit", () => {
+  const BEFORE = "Intro\n\n```kanban\n## Todo\n- One\n## Doing\n- Four\n```\n";
+  const EDITED_ABOVE =
+    "Intro edited remotely\n\n```kanban\n## Todo\n- One\n## Doing\n- Four\n```\n";
+  const EDITED_BELOW =
+    "Intro\n\n```kanban\n## Todo\n- One\n## Doing\n- Four\n```\nOutro added remotely\n";
+
+  it("drops a drag whose fence moved under a remote edit, writing nothing", async () => {
+    const onRewriteNote = vi.fn();
+    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+    pointerDown(cardOf(board, "One"));
+    pointerMove(cardOf(board, "Four"));
+
+    rerender(<Preview text={EDITED_ABOVE} onRewriteNote={onRewriteNote} />);
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    pointerUp(cardOf(board, "Four"));
+
+    expect(onRewriteNote).not.toHaveBeenCalled();
+    expect(within(board).getByRole("status")).toHaveTextContent(
+      "This board changed before your edit. Try again.",
+    );
+  });
+
+  it("applies a drag to the current note when the remote edit left its fence in place", async () => {
+    const onRewriteNote = vi.fn();
+    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+    pointerDown(cardOf(board, "One"));
+    pointerMove(cardOf(board, "Four"));
+
+    rerender(<Preview text={EDITED_BELOW} onRewriteNote={onRewriteNote} />);
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    pointerUp(cardOf(board, "Four"));
+
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith(
+      "Intro\n\n```kanban\n## Todo\n## Doing\n- One\n- Four\n```\nOutro added remotely\n",
+    );
+  });
+
+  it("moves through a menu opened before a remote edit without losing that edit", async () => {
+    const onRewriteNote = vi.fn();
+    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
+    const board = await screen.findByRole("region", { name: "Kanban board" });
+    fireEvent.click(within(board).getByRole("button", { name: "Actions for One" }));
+    await screen.findByRole("menuitem", { name: "Doing" });
+
+    rerender(<Preview text={EDITED_ABOVE} onRewriteNote={onRewriteNote} />);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Doing" }));
+
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith(
+      "Intro edited remotely\n\n```kanban\n## Todo\n## Doing\n- Four\n- One\n```\n",
+    );
+  });
+
+  it("adds through an input opened before a remote edit without losing that edit", async () => {
+    const onRewriteNote = vi.fn();
+    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
+    let board = await screen.findByRole("region", { name: "Kanban board" });
+    fireEvent.click(within(board).getByRole("button", { name: "Add card to Todo" }));
+    fireEvent.change(within(board).getByRole("textbox", { name: "New card in Todo" }), {
+      target: { value: "Two" },
+    });
+
+    rerender(<Preview text={EDITED_ABOVE} onRewriteNote={onRewriteNote} />);
+    board = await screen.findByRole("region", { name: "Kanban board" });
+    fireEvent.keyDown(within(board).getByRole("textbox", { name: "New card in Todo" }), {
+      key: "Enter",
+    });
+
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith(
+      "Intro edited remotely\n\n```kanban\n## Todo\n- One\n- Two\n## Doing\n- Four\n```\n",
+    );
+  });
+});
+
 /** A Preview whose note takes every accepted rewrite, as the app's does. */
 function EditablePreview({
   initial,

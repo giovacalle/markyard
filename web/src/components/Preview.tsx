@@ -6,7 +6,9 @@ import {
   type SVGProps,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import Markdown, { type Components } from "react-markdown";
@@ -425,8 +427,13 @@ export function Preview({
     MATH,
   );
   const highlight = useLazyModule(hasFence(markdown), HIGHLIGHT);
-  // A fresh box per `text` value, so a re-render with the same text keeps accepted rewrites.
-  const latest = useMemo(() => ({ text }), [text]);
+  // One box per Preview: every rewrite, including one from an earlier render's closure (a drag
+  // started before a remote edit), is checked against the current note. It takes each new `text`
+  // before any event can fire, and a re-render with the same text keeps an accepted rewrite.
+  const latest = useRef({ text }).current;
+  useLayoutEffect(() => {
+    latest.text = text;
+  }, [latest, text]);
   const context = useMemo(() => ({ text, onRewriteNote, latest }), [text, onRewriteNote, latest]);
 
   const remarkPlugins = useMemo<PluginList>(
