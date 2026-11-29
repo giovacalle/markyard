@@ -1,8 +1,13 @@
 /** Tailwind classes shared by the app's ui-sdk Menus, matching the Popover panels (light and dark). */
 
+const ACTIONS_MENU_TRIGGER_STATES_CLASS =
+  "rounded p-0.5 transition-colors hover:bg-neutral-300/70 hover:text-neutral-900 data-open:bg-neutral-300/70 data-open:text-neutral-900 dark:hover:bg-neutral-700 dark:hover:text-neutral-100 dark:data-open:bg-neutral-700 dark:data-open:text-neutral-100";
+
 /** The "…" trigger of a file tree row. */
-export const ACTIONS_MENU_TRIGGER_CLASS =
-  "rounded p-0.5 text-neutral-400 transition-colors hover:bg-neutral-300/70 hover:text-neutral-900 data-open:bg-neutral-300/70 data-open:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-700 dark:hover:text-neutral-100 dark:data-open:bg-neutral-700 dark:data-open:text-neutral-100";
+export const ACTIONS_MENU_TRIGGER_CLASS = `text-neutral-400 dark:text-neutral-500 ${ACTIONS_MENU_TRIGGER_STATES_CLASS}`;
+
+/** The "…" trigger of a kanban card: darker at rest, as it sits on a white card (WCAG 1.4.11). */
+export const KANBAN_CARD_ACTIONS_TRIGGER_CLASS = `text-neutral-500 dark:text-neutral-400 ${ACTIONS_MENU_TRIGGER_STATES_CLASS}`;
 
 const MENU_PANEL_CLASS =
   "z-50 rounded-xl border border-neutral-200 bg-white p-1 text-neutral-900 shadow-lg outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100";

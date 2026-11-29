@@ -14,6 +14,8 @@ export type FenceCapability = "source" | "vault-read" | "rewrite-own-fence";
 
 export interface FencePluginProps {
   source: string;
+  /** 1-based position among the note's fences of this plugin, e.g. to name each board uniquely. */
+  ordinal: number;
   /**
    * Present only for `rewrite-own-fence` plugins in an editable note whose fence can be spliced
    * byte-exactly; `source` is then the exact raw body. Returns false when the proposal is stale.

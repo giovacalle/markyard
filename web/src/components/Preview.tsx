@@ -51,6 +51,7 @@ interface HastNode {
   properties?: Record<string, unknown>;
   position?: { start: { offset?: number }; end?: { offset?: number } };
   children?: HastNode[];
+  data?: { fenceOrdinal?: number };
 }
 
 const MATH = lazyModule(() => import("../mathPlugins"));
@@ -76,6 +77,20 @@ function stripCode(text: string): string {
 
 function hasFence(text: string): boolean {
   return /^[ \t]{0,3}(`{3,}|~{3,})/m.test(text);
+}
+
+// The info string of a fence, also indented, blockquoted or list-nested.
+const FENCE_INFO = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*(?:`{3,}|~{3,})[ \t]*([^\s`]+)/gm;
+
+/**
+ * Starts importing the lazy renderer of each plugin fence in `text`, so its chunk is on its way
+ * while the note is parsed instead of after its code blocks are on screen. `load()` is cached.
+ */
+function prefetchFenceRenderers(text: string) {
+  for (const [, language] of text.matchAll(FENCE_INFO)) {
+    const renderer = resolveFencePlugin(language, "preview")?.renderer;
+    if (renderer?.loaded === null) renderer.load().catch(() => undefined);
+  }
 }
 
 function hasMath(text: string): boolean {
@@ -289,7 +304,7 @@ function FenceHost({
       </>
     );
   }
-  const props: FencePluginProps = { source: raw };
+  const props: FencePluginProps = { source: raw, ordinal: node?.data?.fenceOrdinal ?? 1 };
   const start = node?.position?.start.offset;
   const end = node?.position?.end?.offset;
   if (
@@ -327,6 +342,27 @@ function codeLanguage(code: HastNode): string | undefined {
     (name): name is string => typeof name === "string" && name.startsWith("language-"),
   );
   return language?.slice("language-".length);
+}
+
+/** Numbers each plugin's fences in document order (`data.fenceOrdinal` on their `pre`). */
+function rehypeFenceOrdinals() {
+  return (tree: HastNode) => {
+    const counts = new Map<string, number>();
+    const visit = (node: HastNode) => {
+      const code =
+        node.tagName === "pre"
+          ? node.children?.find((child) => child.tagName === "code")
+          : undefined;
+      const plugin = code && resolveFencePlugin(codeLanguage(code), "preview");
+      if (plugin) {
+        const ordinal = (counts.get(plugin.language) ?? 0) + 1;
+        counts.set(plugin.language, ordinal);
+        node.data = { ...node.data, fenceOrdinal: ordinal };
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
 }
 
 const MARKDOWN_COMPONENTS = {
@@ -422,6 +458,8 @@ export function Preview({
   onRewriteNote?: (nextText: string) => void;
 }) {
   const markdown = useMemo(() => normalizeFrontmatterFence(text), [text]);
+  // Render-time on purpose: an effect would run only after the parse and the code blocks' commit.
+  useMemo(() => prefetchFenceRenderers(markdown), [markdown]);
   const math = useLazyModule(
     useMemo(() => hasMath(markdown), [markdown]),
     MATH,
@@ -449,6 +487,7 @@ export function Preview({
   const rehypePlugins = useMemo<PluginList>(
     () =>
       [
+        rehypeFenceOrdinals,
         ...(math ? [math.rehypeKatex] : []),
         ...(highlight ? [[highlight.rehypeHighlight, HIGHLIGHT_OPTIONS] as const] : []),
       ] as PluginList,

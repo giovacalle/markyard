@@ -11,6 +11,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   type SyntheticEvent,
+  memo,
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -20,7 +22,7 @@ import { MoreHorizontalIcon, PlusIcon } from "./icons";
 import { InlineMarkdown } from "./InlineMarkdown";
 import {
   ACTIONS_MENU_CONTENT_CLASS,
-  ACTIONS_MENU_TRIGGER_CLASS,
+  KANBAN_CARD_ACTIONS_TRIGGER_CLASS,
   MENU_GROUP_LABEL_CLASS,
   MENU_ITEM_CLASS,
 } from "./menuStyles";
@@ -39,6 +41,8 @@ export interface KanbanBoardColumn {
 }
 
 export interface KanbanBoardProps {
+  /** The board landmark's name; unique per page, e.g. "Kanban board 2". */
+  label?: string;
   columns: readonly KanbanBoardColumn[];
   /**
    * Moves a card to a column (its own included), before its `toIndex`-th card (counted without the moved card;
@@ -119,81 +123,93 @@ function useCardDrag(
   const endRef = useRef<(() => void) | null>(null);
   useEffect(() => () => endRef.current?.(), []);
 
-  const onPointerDown = (event: ReactPointerEvent<HTMLElement>, cardId: string) => {
-    const board = boardRef.current;
-    if (
-      onMoveCard === undefined ||
-      board === null ||
-      event.pointerType === "touch" ||
-      event.button !== 0 ||
-      !event.isPrimary ||
-      (event.target instanceof Element && event.target.closest("button, input") !== null)
-    ) {
-      return;
-    }
-    endRef.current?.();
-    const card = event.currentTarget;
-    const { pointerId, clientX: startX, clientY: startY } = event;
-    // pending until the pointer travels past the threshold; cancelled (Escape) until released.
-    let phase: "pending" | "dragging" | "cancelled" = "pending";
-
-    const clearFeedback = () => {
-      card.style.removeProperty(DRAG_X);
-      card.style.removeProperty(DRAG_Y);
-      // Chrome writes CSSOM changes back to the attribute lazily; reading it first makes the
-      // removal stick instead of leaving an empty style attribute behind.
-      if (card.getAttribute("style") === "") card.removeAttribute("style");
-      setDraggingId(null);
-      setTarget(null);
-    };
-    const end = () => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      document.removeEventListener("pointercancel", onCancel);
-      document.removeEventListener("keydown", onKeyDown, true);
-      endRef.current = null;
-      if (phase === "dragging") clearFeedback();
-    };
-    function onMove(move: PointerEvent) {
-      if (move.pointerId !== pointerId || phase === "cancelled") return;
-      const dx = move.clientX - startX;
-      const dy = move.clientY - startY;
-      if (phase === "pending") {
-        if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
-        phase = "dragging";
-        setDraggingId(cardId);
-        window.getSelection()?.removeAllRanges();
+  // Stable while the board's callbacks are, so memoized cards skip a drag's re-renders.
+  const onPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLElement>, cardId: string) => {
+      const board = boardRef.current;
+      if (
+        onMoveCard === undefined ||
+        board === null ||
+        event.pointerType === "touch" ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        (event.target instanceof Element && event.target.closest("button, input") !== null)
+      ) {
+        return;
       }
-      card.style.setProperty(DRAG_X, `${dx}px`);
-      card.style.setProperty(DRAG_Y, `${dy}px`);
-      setTarget(dropTargetAt(board as HTMLElement, cardId, move.target));
-    }
-    function onUp(up: PointerEvent) {
-      if (up.pointerId !== pointerId) return;
-      const dragged = phase !== "pending";
-      const drop =
-        phase === "dragging" ? dropTargetAt(board as HTMLElement, cardId, up.target) : null;
-      end();
-      if (dragged) swallowNextClick();
-      if (drop !== null) onMoveCard?.(cardId, drop.columnId, drop.toIndex);
-    }
-    function onCancel(cancel: PointerEvent) {
-      if (cancel.pointerId === pointerId) end();
-    }
-    function onKeyDown(key: globalThis.KeyboardEvent) {
-      if (key.key !== "Escape" || phase !== "dragging") return;
-      // Keep the page-level Escape handlers out of it. The gesture lasts until the release.
-      key.preventDefault();
-      key.stopPropagation();
-      clearFeedback();
-      phase = "cancelled";
-    }
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-    document.addEventListener("pointercancel", onCancel);
-    document.addEventListener("keydown", onKeyDown, true);
-    endRef.current = end;
-  };
+      endRef.current?.();
+      const card = event.currentTarget;
+      const { pointerId, clientX: startX, clientY: startY } = event;
+      // pending until the pointer travels past the threshold; cancelled (Escape) until released.
+      let phase: "pending" | "dragging" | "cancelled" = "pending";
+      // The drop target last handed to setTarget.
+      let shown: DropTarget | null = null;
+
+      const clearFeedback = () => {
+        card.style.removeProperty(DRAG_X);
+        card.style.removeProperty(DRAG_Y);
+        // Chrome writes CSSOM changes back to the attribute lazily; reading it first makes the
+        // removal stick instead of leaving an empty style attribute behind.
+        if (card.getAttribute("style") === "") card.removeAttribute("style");
+        setDraggingId(null);
+        setTarget(null);
+        shown = null;
+      };
+      const end = () => {
+        document.removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerup", onUp);
+        document.removeEventListener("pointercancel", onCancel);
+        document.removeEventListener("keydown", onKeyDown, true);
+        endRef.current = null;
+        if (phase === "dragging") clearFeedback();
+      };
+      function onMove(move: PointerEvent) {
+        if (move.pointerId !== pointerId || phase === "cancelled") return;
+        const dx = move.clientX - startX;
+        const dy = move.clientY - startY;
+        if (phase === "pending") {
+          if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+          phase = "dragging";
+          setDraggingId(cardId);
+          window.getSelection()?.removeAllRanges();
+        }
+        card.style.setProperty(DRAG_X, `${dx}px`);
+        card.style.setProperty(DRAG_Y, `${dy}px`);
+        const next = dropTargetAt(board as HTMLElement, cardId, move.target);
+        // Most moves stay over the same target: no state update, no board re-render.
+        if (next?.columnId !== shown?.columnId || next?.beforeCardId !== shown?.beforeCardId) {
+          shown = next;
+          setTarget(next);
+        }
+      }
+      function onUp(up: PointerEvent) {
+        if (up.pointerId !== pointerId) return;
+        const dragged = phase !== "pending";
+        const drop =
+          phase === "dragging" ? dropTargetAt(board as HTMLElement, cardId, up.target) : null;
+        end();
+        if (dragged) swallowNextClick();
+        if (drop !== null) onMoveCard?.(cardId, drop.columnId, drop.toIndex);
+      }
+      function onCancel(cancel: PointerEvent) {
+        if (cancel.pointerId === pointerId) end();
+      }
+      function onKeyDown(key: globalThis.KeyboardEvent) {
+        if (key.key !== "Escape" || phase !== "dragging") return;
+        // Keep the page-level Escape handlers out of it. The gesture lasts until the release.
+        key.preventDefault();
+        key.stopPropagation();
+        clearFeedback();
+        phase = "cancelled";
+      }
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", onUp);
+      document.addEventListener("pointercancel", onCancel);
+      document.addEventListener("keydown", onKeyDown, true);
+      endRef.current = end;
+    },
+    [boardRef, onMoveCard],
+  );
 
   return { draggingId, target, onPointerDown };
 }
@@ -260,7 +276,7 @@ function AddCard({
   );
 }
 
-function Card({
+const Card = memo(function Card({
   card,
   column,
   columns,
@@ -302,6 +318,8 @@ function Card({
       // A card link would otherwise start the browser's own link drag.
       onDragStart={onMoveCard === undefined ? undefined : (event) => event.preventDefault()}
     >
+      {/* Strikethrough alone does not reach assistive tech. */}
+      {card.done && <span className="sr-only">Done: </span>}
       {/* The trigger is named by the rendered card text, not its Markdown source. */}
       <span id={`${id}-text`} className="kanban-card-text">
         <InlineMarkdown text={card.text} />
@@ -314,7 +332,7 @@ function Card({
           aria-labelledby={`${id}-actions ${id}-text`}
           title="Card actions"
           disabled={onMoveCard === undefined || targets.length === 0}
-          className={`kanban-card-actions ${ACTIONS_MENU_TRIGGER_CLASS}`}
+          className={`kanban-card-actions ${KANBAN_CARD_ACTIONS_TRIGGER_CLASS}`}
           onClick={stopPropagation}
         >
           <MoreHorizontalIcon className="size-3.5" />
@@ -341,13 +359,14 @@ function Card({
       </Menu>
     </li>
   );
-}
+});
 
 /**
  * A board of columns and cards. It knows nothing about where they come from (a kanban fence
  * today), so another data source can reuse it. Without callbacks its controls are disabled.
  */
 export function KanbanBoard({
+  label = "Kanban board",
   columns,
   onMoveCard,
   onAddCard,
@@ -355,23 +374,23 @@ export function KanbanBoard({
   focusCardId,
 }: KanbanBoardProps) {
   const boardRef = useRef<HTMLElement>(null);
+  const id = useId();
   const { draggingId, target, onPointerDown } = useCardDrag(boardRef, onMoveCard);
   return (
     <section
       ref={boardRef}
-      aria-label="Kanban board"
+      aria-label={label}
       className={draggingId === null ? "kanban-board" : "kanban-board kanban-board-dragging"}
     >
-      {status !== undefined && (
-        <p role="status" className="kanban-status">
-          {status}
-        </p>
-      )}
+      {/* Always mounted: a live region inserted together with its text is often not announced. */}
+      <p role="status" className="kanban-status">
+        {status}
+      </p>
       <div className="kanban-columns">
         {columns.map((column) => (
           <section
             key={column.id}
-            aria-label={column.title}
+            aria-labelledby={`${id}-column-${column.id}`}
             data-kanban-column={column.id}
             className={
               target?.columnId === column.id && target.beforeCardId === undefined
@@ -379,7 +398,10 @@ export function KanbanBoard({
                 : "kanban-column"
             }
           >
-            <div className="kanban-column-title">{column.title}</div>
+            {/* h6: note headings render as h3-h6, so a column never outranks one. */}
+            <h6 id={`${id}-column-${column.id}`} className="kanban-column-title">
+              {column.title}
+            </h6>
             {column.cards.length === 0 ? (
               <p className="kanban-column-empty">No cards</p>
             ) : (

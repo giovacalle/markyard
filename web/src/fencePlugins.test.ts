@@ -100,6 +100,28 @@ describe("Preview fence plugin host", () => {
     expect(screen.queryByRole("figure")).toBeNull();
   });
 
+  it("starts loading a lazy renderer before the note's code blocks render", () => {
+    // Whether the fence's code block was already on screen at each load call.
+    const blockShown: boolean[] = [];
+    const load = () => {
+      blockShown.push(document.querySelector("figure.code-block") !== null);
+      return new Promise<ComponentType<FencePluginProps>>(() => undefined);
+    };
+    extraPlugins.push(fakePlugin({ renderer: { loaded: null, load } }));
+
+    render(createElement(Preview, { text: "Intro\n\n- item\n\n  ~~~ Probe\n  A\n  ~~~\n" }));
+    expect(screen.getByRole("figure", { name: "Probe code" })).toBeInTheDocument();
+    expect(blockShown[0]).toBe(false);
+  });
+
+  it("loads no renderer for a note without its fence", () => {
+    const load = vi.fn(() => new Promise<ComponentType<FencePluginProps>>(() => undefined));
+    extraPlugins.push(fakePlugin({ renderer: { loaded: null, load } }));
+
+    render(createElement(Preview, { text: "probe\n\n```js\nprobe\n```\n\n`probe`\n" }));
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("falls back to the code block plus an alert when the renderer fails to load", async () => {
     const load = deferred<ComponentType<FencePluginProps>>();
     extraPlugins.push(fakePlugin({ renderer: { loaded: null, load: () => load.promise } }));

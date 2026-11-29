@@ -185,23 +185,21 @@
   .markdown-preview .kanban-error {
     @apply space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300;
   }
-  .markdown-preview .kanban-board {
-    @apply space-y-2;
-  }
   .markdown-preview .kanban-columns {
     @apply flex gap-3 overflow-x-auto pb-1;
   }
   .markdown-preview .kanban-status {
-    @apply m-0 text-xs text-amber-700 dark:text-amber-400;
+    /* Always mounted as the live region; takes room only while it holds a notice. */
+    @apply m-0 text-xs text-amber-700 not-empty:mb-2 dark:text-amber-400;
   }
   .markdown-preview .kanban-column {
     @apply flex w-64 shrink-0 flex-col gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50;
   }
   .markdown-preview .kanban-column-title {
-    @apply px-1 text-xs font-semibold tracking-wide text-neutral-600 uppercase dark:text-neutral-400;
+    @apply m-0 px-1 text-xs font-semibold tracking-wide text-neutral-600 uppercase dark:text-neutral-400;
   }
   .markdown-preview .kanban-column-empty {
-    @apply m-0 px-1 text-sm text-neutral-400 dark:text-neutral-600;
+    @apply m-0 px-1 text-sm text-neutral-500 dark:text-neutral-400;
   }
   .markdown-preview .kanban-cards {
     @apply m-0 flex list-none flex-col gap-2 p-0;
@@ -220,9 +218,10 @@
   }
   .markdown-preview .kanban-add-input {
     @apply w-full rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm text-neutral-900 outline-none focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:focus:border-neutral-400;
+    @apply placeholder:text-neutral-500 dark:placeholder:text-neutral-400;
   }
   .markdown-preview .kanban-card-done {
-    @apply text-neutral-400 line-through dark:text-neutral-500;
+    @apply text-neutral-500 line-through dark:text-neutral-400;
   }
   .markdown-preview .kanban-card-movable {
     @apply cursor-grab;

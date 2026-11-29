@@ -17,7 +17,7 @@ function movedCardId(next: string, toColumn: number, toIndex: number | undefined
  * (ADR 0006 `rewrite-own-fence`) cards can be moved and added; the board keeps no optimistic state
  * and always shows `source`, so a rejected change leaves it showing the current text.
  */
-export function KanbanBlock({ source, rewrite }: FencePluginProps) {
+export function KanbanBlock({ source, ordinal, rewrite }: FencePluginProps) {
   const parsed = useMemo(() => parseKanban(source), [source]);
   // The source a change was rejected for: the notice clears itself once the source moves on.
   const [staleSource, setStaleSource] = useState<string | null>(null);
@@ -53,6 +53,7 @@ export function KanbanBlock({ source, rewrite }: FencePluginProps) {
   }));
   return (
     <KanbanBoard
+      label={ordinal > 1 ? `Kanban board ${ordinal}` : "Kanban board"}
       columns={columns}
       status={staleSource === source ? STALE : undefined}
       focusCardId={moved?.source === source ? moved.cardId : undefined}
