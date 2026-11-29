@@ -21,7 +21,7 @@ Both were tested on this BFF (Node v24.22, Bun 1.3.11). Bun runs it unchanged, b
 
 The Docker path is used less than the Cloudflare one, so drift would go unnoticed. Two things hold the hosts together:
 
-1. **One static host module.** `host-node/static-host.mjs` reproduces what Cloudflare's static assets do for Markyard: the security headers of `web/public/_headers` (imported from the BFF, which a test pins to `_headers`), SPA fallback for navigations only, MIME types, ETag / `304`, `Cache-Control`, and never serving `_headers` itself. The Node host and `scripts/mock-api.mjs` both use it.
+1. **One static host module.** `host-node/static-host.mjs` reproduces what Cloudflare's static assets do for Markyard: the security headers of `web/public/_headers` (imported from the BFF, which a test pins to `_headers`), SPA fallback for navigations only, MIME types, ETag / `304`, `Cache-Control`, and never serving `_headers` itself. The Node host and `scripts/mock-api.mjs` both use it. One known divergence: the Node host also treats a request without `Sec-Fetch-Mode` that sends `Accept: text/html` as a navigation (so `curl -H 'Accept: text/html'` gets the SPA), while Cloudflare falls back only on `Sec-Fetch-Mode: navigate`.
 2. **The smoke matrix runs against the container in CI.** The `docker` job builds the image, starts it and runs `pnpm smoke --target http://localhost:8080`. A change that touches headers, static files or the BFF must keep that job green. The same command can be pointed at a Cloudflare deploy; CI does not do that.
 
 ## Egress guard
