@@ -1698,7 +1698,7 @@ function DocumentSession({
                 />
               </Suspense>
             ) : isPreview ? (
-              <DocumentBody text={draft} onToggleTask={readOnly ? undefined : handleToggleTask} />
+              <DocumentBody text={draft} onRewriteNote={readOnly ? undefined : handleToggleTask} />
             ) : null}
             {editorWarm && (
               // Kept mounted (hidden) after the first edit so later switches skip CodeMirror setup.
@@ -1911,10 +1911,10 @@ function SaveError({
 
 function DocumentBody({
   text,
-  onToggleTask,
+  onRewriteNote,
 }: {
   text: string;
-  onToggleTask?: (nextText: string) => void;
+  onRewriteNote?: (nextText: string) => void;
 }) {
   const exceedsPreviewCap = useMemo(
     () =>
@@ -1943,7 +1943,7 @@ function DocumentBody({
     );
   }
 
-  return <PreviewSlot text={text} onToggleTask={onToggleTask} />;
+  return <PreviewSlot text={text} onRewriteNote={onRewriteNote} />;
 }
 
 function DocumentError({ error, onRetry }: { error: unknown; onRetry: () => void }) {

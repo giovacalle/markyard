@@ -147,7 +147,7 @@ const FIXTURE_NOTES: FixtureNote[] = [
 function renderWithVault(
   markdown: string,
   options?: {
-    onToggleTask?: (nextText: string) => void;
+    onRewriteNote?: (nextText: string) => void;
     currentFileId?: string | null;
   },
 ) {
@@ -159,7 +159,7 @@ function renderWithVault(
     <QueryClientProvider client={ctx.queryClient}>
       <SyncQueueContext.Provider value={ctx.syncQueue}>
         <PkmContext.Provider value={ctx.pkm}>
-          <Preview text={markdown} onToggleTask={options?.onToggleTask} />
+          <Preview text={markdown} onRewriteNote={options?.onRewriteNote} />
         </PkmContext.Provider>
       </SyncQueueContext.Provider>
     </QueryClientProvider>,
@@ -181,6 +181,11 @@ describe("QueryBlock via Preview", () => {
 
     fireEvent.click(alphaLink);
     expect(openNote).toHaveBeenCalledWith("n-alpha");
+  });
+
+  it("resolves the query fence language case-insensitively", async () => {
+    renderWithVault("```Query\nfrom: Projects\nwhere: status = active\n```\n");
+    expect(await screen.findByRole("link", { name: "Alpha" })).toBeInTheDocument();
   });
 
   it("renders table view with clickable title column, tags, formatted modified date, and em-dash for missing values", async () => {
@@ -239,8 +244,8 @@ describe("QueryBlock via Preview", () => {
 
   it("renders tasks view with ui-sdk checkboxes and toggles tasks live through SyncQueue", async () => {
     const md = "```query\ntype: tasks\nwhere: NOT done\n```\n";
-    const onToggleTask = vi.fn();
-    const { enqueueSave, openNote, container } = renderWithVault(md, { onToggleTask });
+    const onRewriteNote = vi.fn();
+    const { enqueueSave, openNote, container } = renderWithVault(md, { onRewriteNote });
 
     const queryRegion = await screen.findByRole("region", { name: "Query results" });
     const checkbox = await within(queryRegion).findByRole("checkbox", {
@@ -261,7 +266,7 @@ describe("QueryBlock via Preview", () => {
       "rev-n-alpha",
       undefined,
     );
-    expect(onToggleTask).not.toHaveBeenCalled();
+    expect(onRewriteNote).not.toHaveBeenCalled();
 
     // Since query filters `NOT done`, optimistic update immediately removes the checked-off task.
     await waitFor(() =>
@@ -276,11 +281,11 @@ describe("QueryBlock via Preview", () => {
     expect(container.querySelector('[style]:not([data-slot="checkbox-input"])')).toBeNull();
   });
 
-  it("routes task toggles for the currently open note through onToggleTask and disables checkboxes in read-only mode", async () => {
+  it("routes task toggles for the currently open note through onRewriteNote and disables checkboxes in read-only mode", async () => {
     const md = `${FIXTURE_NOTES[0].text!}\n\n\`\`\`query\ntype: tasks\nwhere: NOT done\n\`\`\`\n`;
-    const onToggleTask = vi.fn();
+    const onRewriteNote = vi.fn();
     const { enqueueSave, unmount } = renderWithVault(md, {
-      onToggleTask,
+      onRewriteNote,
       currentFileId: "n-alpha",
     });
 
@@ -290,13 +295,13 @@ describe("QueryBlock via Preview", () => {
     });
     fireEvent.click(checkbox);
 
-    expect(onToggleTask).toHaveBeenCalledWith(
+    expect(onRewriteNote).toHaveBeenCalledWith(
       md.replace("- [ ] Ship release @2026-12-01", "- [x] Ship release @2026-12-01"),
     );
     expect(enqueueSave).not.toHaveBeenCalled();
     unmount();
 
-    // Read-only mode omits onToggleTask -> checkboxes must be disabled and not mutate notes.
+    // Read-only mode omits onRewriteNote -> checkboxes must be disabled and not mutate notes.
     const readonly = renderWithVault(md);
     const readonlyRegion = await screen.findByRole("region", { name: "Query results" });
     const readonlyCheckbox = await within(readonlyRegion).findByRole("checkbox", {
@@ -330,13 +335,13 @@ describe("QueryBlock via Preview", () => {
       },
     ]);
     ctx.pkm.currentFileId = "n-abc";
-    const onToggleTask = vi.fn();
+    const onRewriteNote = vi.fn();
 
     render(
       <QueryClientProvider client={ctx.queryClient}>
         <SyncQueueContext.Provider value={ctx.syncQueue}>
           <PkmContext.Provider value={ctx.pkm}>
-            <Preview text={liveText} onToggleTask={onToggleTask} />
+            <Preview text={liveText} onRewriteNote={onRewriteNote} />
           </PkmContext.Provider>
         </SyncQueueContext.Provider>
       </QueryClientProvider>,
@@ -346,15 +351,15 @@ describe("QueryBlock via Preview", () => {
     const bCheckbox = await within(queryRegion).findByRole("checkbox", { name: "B" });
     fireEvent.click(bCheckbox);
 
-    expect(onToggleTask).toHaveBeenCalledWith("- [x] B\n- [ ] C\n\n```query\ntype: tasks\n```\n");
+    expect(onRewriteNote).toHaveBeenCalledWith("- [x] B\n- [ ] C\n\n```query\ntype: tasks\n```\n");
     expect(ctx.enqueueSave).not.toHaveBeenCalled();
   });
 
   it("composes sequential toggles across two query blocks via the query cache and preserves focus on accepted toggle", async () => {
     const md =
       "```query\ntype: tasks\nfrom: Projects\n```\n\n```query\ntype: tasks\nfrom: Projects\n```\n";
-    const onToggleTask = vi.fn();
-    const { queryClient, enqueueSave } = renderWithVault(md, { onToggleTask });
+    const onRewriteNote = vi.fn();
+    const { queryClient, enqueueSave } = renderWithVault(md, { onRewriteNote });
     enqueueSave.mockImplementation((fileId, text, revision) => {
       queryClient.setQueryData(["files", fileId, "content"], { text, revision });
     });
@@ -392,8 +397,8 @@ describe("QueryBlock via Preview", () => {
   it("rejects a stale toggle on the same task from a second query block and refreshes it from cache", async () => {
     const md =
       "```query\ntype: tasks\nfrom: Projects\n```\n\n```query\ntype: tasks\nfrom: Projects\n```\n";
-    const onToggleTask = vi.fn();
-    const { queryClient, enqueueSave } = renderWithVault(md, { onToggleTask });
+    const onRewriteNote = vi.fn();
+    const { queryClient, enqueueSave } = renderWithVault(md, { onRewriteNote });
     enqueueSave.mockImplementation((fileId, text, revision) => {
       queryClient.setQueryData(["files", fileId, "content"], { text, revision });
     });
@@ -422,8 +427,8 @@ describe("QueryBlock via Preview", () => {
   it("prunes stale display overrides once docs advance so a remote revert shows the reverted state", async () => {
     readVaultDocumentsSpy.mockClear();
     const md = "```query\ntype: tasks\nfrom: Projects\n```\n";
-    const onToggleTask = vi.fn();
-    const { queryClient, enqueueSave } = renderWithVault(md, { onToggleTask });
+    const onRewriteNote = vi.fn();
+    const { queryClient, enqueueSave } = renderWithVault(md, { onRewriteNote });
     enqueueSave.mockImplementation((fileId, text, revision) => {
       queryClient.setQueryData(["files", fileId, "content"], { text, revision });
     });
