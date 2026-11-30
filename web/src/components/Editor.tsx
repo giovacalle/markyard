@@ -1079,6 +1079,7 @@ export function Editor({
                 source={slot.source}
                 ordinal={slot.ordinal}
                 live={slot.mode === "live"}
+                inEditor
                 currentNoteText={liveDraft}
                 getCurrentNoteText={readCurrentNoteText}
                 onToggleTask={handleToggleTask}

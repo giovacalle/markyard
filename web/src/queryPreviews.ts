@@ -876,6 +876,58 @@ const QUERY_PREVIEW_THEME = EditorView.theme({
     width: "0.875rem",
     height: "0.875rem",
   },
+  // A card's "Move to" menu. Where the browser has a top layer, ui-sdk renders it in place (inside
+  // this shadow root, which Tailwind never reaches), so it mirrors `menuStyles.ts` here; the
+  // `--cm-*` tokens follow light and dark mode.
+  ".cm-query-widget .query-block .kanban-menu": {
+    width: "11rem",
+    margin: "0",
+    padding: "0.25rem",
+    borderRadius: "0.75rem",
+    border: "1px solid var(--cm-popup-border, #e5e5e5)",
+    backgroundColor: "var(--cm-popup-bg, #ffffff)",
+    color: "var(--cm-fg, #171717)",
+    boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1)",
+    outline: "none",
+  },
+  ".cm-query-widget .query-block .kanban-menu-label": {
+    padding: "0.375rem 0.625rem 0.25rem",
+    fontSize: "0.6875rem",
+    lineHeight: "1rem",
+    fontWeight: "600",
+    letterSpacing: "0.025em",
+    textTransform: "uppercase",
+    color: "var(--cm-quote, #525252)",
+    userSelect: "none",
+  },
+  ".cm-query-widget .query-block .kanban-menu-item": {
+    display: "flex",
+    width: "100%",
+    alignItems: "center",
+    gap: "0.5rem",
+    padding: "0.375rem 0.625rem",
+    border: "0",
+    borderRadius: "0.5rem",
+    backgroundColor: "transparent",
+    color: "var(--cm-fg, #171717)",
+    font: "inherit",
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+    fontWeight: "500",
+    textAlign: "start",
+    cursor: "pointer",
+    outline: "none",
+    userSelect: "none",
+  },
+  // ui-sdk marks the pointer's and the keyboard's item alike.
+  ".cm-query-widget .query-block .kanban-menu-item[data-highlighted]": {
+    backgroundColor: "var(--cm-code-bg, #f5f5f5)",
+  },
+  ".cm-query-widget .query-block .kanban-menu-item[data-disabled]": {
+    cursor: "not-allowed",
+    opacity: "0.4",
+    backgroundColor: "transparent",
+  },
   ".cm-query-widget .query-block .query-block-meta": {
     margin: "0",
     borderTopWidth: "1px",

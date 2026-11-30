@@ -169,10 +169,15 @@ export function parseFrontmatter(text: string): Frontmatter | null {
   }
 
   const properties: FrontmatterProperty[] = [];
+  // Keys written with no inline value (`key:`), the only ones that can own `- item` lines.
+  const listKeys = new Set<FrontmatterProperty>();
   for (const line of lines.slice(1, close)) {
-    const item = /^\s+-\s+(.*)$/.exec(line);
+    // Items may sit at the key's own indent (`key:\n- a`, PyYAML's default style).
+    const item = /^\s*-\s+(.*)$/.exec(line);
     const last = properties.at(-1);
     if (item && last) {
+      // `key: value` followed by items is invalid YAML: keep the inline value.
+      if (!listKeys.has(last)) continue;
       const value = isTagKey(last.key) ? cleanTag(item[1]) : unquote(item[1]);
       const existing = Array.isArray(last.value) ? last.value : [];
       if (!isTagKey(last.key) || value !== "") {
@@ -185,7 +190,12 @@ export function parseFrontmatter(text: string): Frontmatter | null {
     const entry = /^([^\s#:][^:]*):(?:\s+(.*))?$/.exec(line);
     if (entry) {
       const key = entry[1].trim();
-      properties.push({ key, value: entry[2] === undefined ? "" : scalarOrList(key, entry[2]) });
+      const property: FrontmatterProperty = {
+        key,
+        value: entry[2] === undefined ? "" : scalarOrList(key, entry[2]),
+      };
+      if (entry[2] === undefined) listKeys.add(property);
+      properties.push(property);
     }
   }
 
@@ -547,7 +557,8 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
       }
     }
 
-    // Collect any indented continuation lines belonging to this key, without swallowing trailing
+    // Collect any indented continuation lines belonging to this key, and `- ` items at its own
+    // indent (an indentless block list, PyYAML's default style), without swallowing trailing
     // blank lines or comments that belong to the next sibling key.
     let lastContentLine = i;
     let internalComment = false;
@@ -564,7 +575,7 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
         scan += 1;
         continue;
       }
-      if (/^[ \t]+/.test(nextLine.text)) {
+      if (/^(?:[ \t]+|-(?:[ \t]|$))/.test(nextLine.text)) {
         if (sawIntermediateComment) {
           internalComment = true;
           hasComments = true;
@@ -579,9 +590,9 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
 
     const blockStart = line.start;
     const blockEnd = lines[lastContentLine].end;
-    const hasIndentedChildren = lastContentLine > i;
+    const hasChildren = lastContentLine > i;
 
-    if (hasIndentedChildren) {
+    if (hasChildren) {
       if (inlineValue !== "" || internalComment) {
         // Block scalar (`|` / `>`), anchored subtree, multi-line plain scalar, or list with internal comments.
         properties.push({
@@ -598,7 +609,7 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
         continue;
       }
 
-      // Check whether every indented non-blank line is a simple scalar block-list item at uniform indent.
+      // Check whether every non-blank child line is a simple scalar block-list item at uniform indent.
       const items: string[] = [];
       let expectedIndent: string | null = null;
       let simpleBlockList = true;
@@ -607,7 +618,7 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
         if (/^\s*$/.test(childText)) {
           continue;
         }
-        const itemMatch = /^([ \t]+)-(?:[ \t]+(.*))?$/.exec(childText);
+        const itemMatch = /^([ \t]*)-(?:[ \t]+(.*))?$/.exec(childText);
         if (!itemMatch || itemMatch[2] === undefined) {
           simpleBlockList = false;
           break;
@@ -891,11 +902,13 @@ function replaceBlockListProperty(
   prop: EditableFrontmatterProperty,
   items: readonly string[],
 ): string {
-  const firstLineSlice = text.slice(prop.valueStart, prop.blockEnd);
-  const indent = /^([ \t]+)-/.exec(firstLineSlice)?.[1] ?? "  ";
+  // Read the indent from the first item line, and keep anything before it (blank lines).
+  const firstItem = /^([ \t]*)-/m.exec(text.slice(prop.valueStart, prop.blockEnd));
+  const indent = firstItem?.[1] ?? "  ";
   if (items.length > 0) {
+    const itemsStart = prop.valueStart + (firstItem?.index ?? 0);
     const replacement = items.map((item) => `${indent}- ${formatYamlScalar(item)}`).join(fm.eol);
-    return `${text.slice(0, prop.valueStart)}${replacement}${text.slice(prop.blockEnd)}`;
+    return `${text.slice(0, itemsStart)}${replacement}${text.slice(prop.blockEnd)}`;
   }
   // Emptying a block list: if the key line has no trailing comment, collapse to `key: []`.
   const keyLineEnd = text.indexOf(fm.eol, prop.blockStart);

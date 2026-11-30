@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { type PkmApi, usePkm } from "../pkm";
+import { type BoardCardMove, canMoveBoardCard, moveBoardCard } from "../queryBoardMove";
 import {
   boardColumns,
   executeQuery,
@@ -31,6 +32,15 @@ import { KanbanBoard, type KanbanBoardColumn } from "./KanbanBoard";
 interface TextOverride {
   baseText: string;
   text: string;
+}
+
+const STALE_MOVE = "This note changed before your edit. Try again.";
+
+/** A board move: the card's note, the column it was rendered in, and the target column. */
+interface BoardMove {
+  row: NoteQueryRow;
+  fromColumnId: string;
+  to: { id: string; title: string };
 }
 
 function NoteLink({
@@ -156,36 +166,66 @@ function TaskItem({
   );
 }
 
-/** A read-only board of the notes, one card per note: its title link and folder. */
+/**
+ * A board of the notes, one card per note: its title link and folder. With `onMove` a card moves
+ * to a value column (by menu, and by drag with `drag`); "No <field>" is a source only and
+ * "Multiple values" neither source nor target. Cards are ids of notes, so each note shows once.
+ */
 function QueryBoard({
   view,
   rows,
   pkm,
   ordinal,
+  canMove,
+  onMove,
+  drag,
+  status,
+  focusCardId,
 }: {
   view: Extract<QueryResult["view"], { kind: "board" }>;
   rows: NoteQueryRow[];
   pkm: PkmApi | null;
   ordinal: number;
+  canMove: (row: NoteQueryRow) => boolean;
+  onMove?: (move: BoardMove) => boolean;
+  drag: boolean;
+  status?: string;
+  focusCardId?: string;
 }) {
-  const columns = boardColumns(view, rows).map((column): KanbanBoardColumn => ({
+  const grouped = boardColumns(view, rows);
+  const columns = grouped.map((column): KanbanBoardColumn => ({
     id: column.id,
     title: column.title,
+    accepts: column.kind === "value",
     cards: column.rows.map((row) => ({
       id: row.id,
       text: row.title,
       done: false,
       content: <NoteLink id={row.id} title={row.title} pkm={pkm} />,
       subtitle: row.folder.length > 0 ? row.folder : undefined,
+      movable: column.kind !== "multiple" && canMove(row),
     })),
   }));
+  const moveCard = (cardId: string, toColumnId: string): boolean => {
+    const from = grouped.find((column) => column.rows.some((row) => row.id === cardId));
+    const row = from?.rows.find((candidate) => candidate.id === cardId);
+    const to = grouped.find((column) => column.id === toColumnId);
+    if (onMove === undefined || from === undefined || row === undefined || to === undefined) {
+      return false;
+    }
+    return onMove({ row, fromColumnId: from.id, to: { id: to.id, title: to.title } });
+  };
   return (
     <div className="query-block-board">
       <KanbanBoard
         label={ordinal > 1 ? `Query board ${ordinal}` : "Query board"}
         columns={columns}
+        onMoveCard={onMove && moveCard}
+        status={status}
+        focusCardId={focusCardId}
         reorder={false}
         addCards={false}
+        drag={drag}
       />
     </div>
   );
@@ -200,6 +240,7 @@ function QueryBlockContent({
   currentNoteText,
   getCurrentNoteText,
   live = false,
+  inEditor = false,
   onToggleTask,
   onContentChange,
 }: {
@@ -211,12 +252,16 @@ function QueryBlockContent({
   currentNoteText?: string;
   getCurrentNoteText?: () => string | undefined;
   live?: boolean;
+  inEditor?: boolean;
   onToggleTask?: (nextText: string) => void;
   onContentChange?: () => void;
 }) {
   const queryClient = useContext(QueryClientContext);
   const parsed = useMemo(() => parseQuery(source), [source]);
   const [overrides, setOverrides] = useState<ReadonlyMap<string, TextOverride>>(new Map());
+  const [boardStatus, setBoardStatus] = useState<string | undefined>(undefined);
+  // The card just moved and the note text it moved in: its actions button takes focus.
+  const [movedCard, setMovedCard] = useState<{ id: string; text: string } | null>(null);
 
   const effectiveDocs = useMemo((): VaultDocument[] | null => {
     if (docs === null) {
@@ -301,32 +346,62 @@ function QueryBlockContent({
     );
   }
 
-  const canToggleTasks = onToggleTask !== undefined && syncQueue !== null;
+  // Task toggles and board moves write the note: the current one through the whole-note callback
+  // (undoable in Edit mode), others through the sync queue (ADR 0006 built-in query exception).
+  const canWrite = onToggleTask !== undefined && syncQueue !== null;
 
-  const toggleTask = (row: TaskQueryRow) => {
-    if (!canToggleTasks) {
-      return;
+  /**
+   * Rewrites note `id` with `change` applied to its freshest text (the live editor text for the
+   * current note, the query cache for others); a null change writes nothing and refreshes the
+   * display from that fresh text instead. Either way the display moves on at once through an override.
+   */
+  const writeNote = (id: string, change: (fresh: string) => string | null): string | null => {
+    const original = docsById.get(id);
+    if (!canWrite || original === undefined) {
+      return null;
     }
-    const original = docsById.get(row.id);
-    if (original === undefined) {
-      return;
-    }
-    const isCurrent = row.id === pkm?.currentFileId;
+    const isCurrent = id === pkm?.currentFileId;
     const baseText = isCurrent && currentNoteText !== undefined ? currentNoteText : original.text;
     const liveCurrent = isCurrent ? (getCurrentNoteText?.() ?? currentNoteText) : undefined;
     const fresh =
       isCurrent && liveCurrent !== undefined ? liveCurrent : freshNoteText(queryClient, original);
-    const next = toggleTaskIfUnchanged(fresh, row);
+    const next = change(fresh);
+    setOverrides((prev) => new Map(prev).set(id, { baseText, text: next ?? fresh }));
     if (next === null) {
-      setOverrides((prev) => new Map(prev).set(row.id, { baseText, text: fresh }));
-      return;
+      return null;
     }
-    setOverrides((prev) => new Map(prev).set(row.id, { baseText, text: next }));
     if (isCurrent) {
       onToggleTask(next);
     } else {
       saveVaultDocument(syncQueue, original, next);
     }
+    return next;
+  };
+
+  const toggleTask = (row: TaskQueryRow) => {
+    writeNote(row.id, (fresh) => toggleTaskIfUnchanged(fresh, row));
+  };
+
+  const effectiveTextById = new Map(effectiveDocs.map((doc) => [doc.id, doc.text]));
+  const boardField = result.view.kind === "board" ? result.view.field : "";
+  const canMoveCard = (row: NoteQueryRow) =>
+    canMoveBoardCard(effectiveTextById.get(row.id) ?? "", boardField);
+  const moveCard = ({ row, fromColumnId, to }: BoardMove): boolean => {
+    let outcome: BoardCardMove["kind"] | undefined;
+    const next = writeNote(row.id, (fresh) => {
+      const move = moveBoardCard(fresh, boardField, fromColumnId, to.title);
+      outcome = move.kind;
+      return move.kind === "moved" ? move.text : null;
+    });
+    setBoardStatus(
+      outcome === "stale"
+        ? STALE_MOVE
+        : outcome === "unwritable"
+          ? `This note's "${boardField}" property can't be changed from the board.`
+          : undefined,
+    );
+    setMovedCard(next === null ? null : { id: row.id, text: next });
+    return next !== null;
   };
 
   const totalKnownNotes = pkm?.notes.length ?? effectiveDocs.length;
@@ -345,7 +420,21 @@ function QueryBlockContent({
         !(result.view.kind === "board" && result.view.values.length > 0) ? (
         <p className="query-block-empty">No matching {result.type}.</p>
       ) : result.view.kind === "board" && result.type === "notes" ? (
-        <QueryBoard view={result.view} rows={result.rows} pkm={pkm} ordinal={ordinal} />
+        <QueryBoard
+          view={result.view}
+          rows={result.rows}
+          pkm={pkm}
+          ordinal={ordinal}
+          canMove={canMoveCard}
+          onMove={canWrite ? moveCard : undefined}
+          drag={!inEditor}
+          status={boardStatus}
+          focusCardId={
+            movedCard !== null && effectiveTextById.get(movedCard.id) === movedCard.text
+              ? movedCard.id
+              : undefined
+          }
+        />
       ) : result.view.kind === "table" ? (
         <div className="query-block-table-wrap">
           <table className="query-block-table">
@@ -379,7 +468,7 @@ function QueryBlockContent({
               key={`${row.id}:${row.offset}`}
               row={row}
               pkm={pkm}
-              canToggle={canToggleTasks}
+              canToggle={canWrite}
               onToggle={() => toggleTask(row)}
             />
           ))}
@@ -458,6 +547,7 @@ function VaultQueryBlock({
   currentNoteText,
   getCurrentNoteText,
   live,
+  inEditor,
   onToggleTask,
   onContentChange,
 }: {
@@ -469,6 +559,7 @@ function VaultQueryBlock({
   currentNoteText?: string;
   getCurrentNoteText?: () => string | undefined;
   live?: boolean;
+  inEditor?: boolean;
   onToggleTask?: (nextText: string) => void;
   onContentChange?: () => void;
 }) {
@@ -483,6 +574,7 @@ function VaultQueryBlock({
       currentNoteText={currentNoteText}
       getCurrentNoteText={getCurrentNoteText}
       live={live}
+      inEditor={inEditor}
       onToggleTask={onToggleTask}
       onContentChange={onContentChange}
     />
@@ -496,6 +588,7 @@ export function QueryBlock({
   currentNoteText,
   getCurrentNoteText,
   live,
+  inEditor,
   onToggleTask,
   onContentChange,
 }: {
@@ -505,6 +598,8 @@ export function QueryBlock({
   currentNoteText?: string;
   getCurrentNoteText?: () => string | undefined;
   live?: boolean;
+  /** Rendered in an Edit-mode editor widget: board cards move through their menu only, no drag. */
+  inEditor?: boolean;
   onToggleTask?: (nextText: string) => void;
   onContentChange?: () => void;
 }) {
@@ -524,6 +619,7 @@ export function QueryBlock({
         currentNoteText={currentNoteText}
         getCurrentNoteText={getCurrentNoteText}
         live={live}
+        inEditor={inEditor}
         onToggleTask={onToggleTask}
         onContentChange={onContentChange}
       />
@@ -540,6 +636,7 @@ export function QueryBlock({
         currentNoteText={currentNoteText}
         getCurrentNoteText={getCurrentNoteText}
         live={live}
+        inEditor={inEditor}
         onToggleTask={onToggleTask}
         onContentChange={onContentChange}
       />
@@ -554,6 +651,7 @@ export function QueryBlock({
       currentNoteText={currentNoteText}
       getCurrentNoteText={getCurrentNoteText}
       live={live}
+      inEditor={inEditor}
       onToggleTask={onToggleTask}
       onContentChange={onContentChange}
     />

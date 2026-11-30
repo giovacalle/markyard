@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { Preview } from "./components/Preview";
+import { readPendingWrite } from "./localCache";
 import { type PkmApi, PkmContext } from "./pkm";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { childrenKey } from "./treeCache";
@@ -621,13 +622,22 @@ describe("Query board via Preview", () => {
     card("Elsewhere", ROOT, "todo", 23),
   ];
 
-  function renderBoard(markdown: string, onRewriteNote?: (nextText: string) => void) {
-    const ctx = setupVault(BOARD_NOTES, BOARD_FOLDERS);
+  function renderBoard(
+    markdown: string,
+    options: {
+      onRewriteNote?: (nextText: string) => void;
+      currentFileId?: string;
+      notes?: FixtureNote[];
+      withSyncQueue?: boolean;
+    } = {},
+  ) {
+    const ctx = setupVault(options.notes ?? BOARD_NOTES, BOARD_FOLDERS);
+    ctx.pkm.currentFileId = options.currentFileId ?? null;
     const view = render(
       <QueryClientProvider client={ctx.queryClient}>
-        <SyncQueueContext.Provider value={ctx.syncQueue}>
+        <SyncQueueContext.Provider value={options.withSyncQueue === false ? null : ctx.syncQueue}>
           <PkmContext.Provider value={ctx.pkm}>
-            <Preview text={markdown} onRewriteNote={onRewriteNote} />
+            <Preview text={markdown} onRewriteNote={options.onRewriteNote} />
           </PkmContext.Provider>
         </SyncQueueContext.Provider>
       </QueryClientProvider>,
@@ -678,9 +688,8 @@ describe("Query board via Preview", () => {
     expect(openNote).toHaveBeenCalledWith("Plan");
   });
 
-  it("is read-only: card menus disabled, no Add card, and a drag writes nothing", async () => {
-    const onRewriteNote = vi.fn();
-    const { enqueueSave } = renderBoard("```query\nview: board(status)\n```\n", onRewriteNote);
+  it("has no Add card, and in read-only mode its card menus are disabled and a drag writes nothing", async () => {
+    const { enqueueSave } = renderBoard("```query\nview: board(status)\n```\n");
     const board = await screen.findByRole("region", { name: "Query board" });
 
     expect(within(board).queryByRole("button", { name: /Add card/ })).toBeNull();
@@ -694,7 +703,6 @@ describe("Query board via Preview", () => {
     fireEvent.pointerMove(to, { ...mouse, clientX: 60, clientY: 90 });
     fireEvent.pointerUp(to, { ...mouse, clientX: 60, clientY: 90 });
     expect(board).not.toHaveClass("kanban-board-dragging");
-    expect(onRewriteNote).not.toHaveBeenCalled();
     expect(enqueueSave).not.toHaveBeenCalled();
   });
 
@@ -733,5 +741,304 @@ describe("Query board via Preview", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       'cannot group by the built-in field "tags"',
     );
+  });
+
+  describe("moving cards", () => {
+    const MOUSE = { pointerId: 1, pointerType: "mouse", button: 0, isPrimary: true };
+    const QUERY = "```query\nfrom: Work\nview: board(status: todo, review, doing)\n```\n";
+    const RICH_TEXT =
+      "\uFEFF---\r\ntitle: Rich\r\nstatus:   Doing\r\n# keep me\r\ntags: [a, b]\r\n---\r\nBody [[Link]]  \r\n";
+    const RICH_NOTES: FixtureNote[] = [
+      ...BOARD_NOTES,
+      { ...card("Rich", WORK, null, 17), text: RICH_TEXT },
+    ];
+
+    async function moveVia(board: HTMLElement, cardTitle: string, column: string) {
+      fireEvent.click(within(board).getByRole("button", { name: `Actions for ${cardTitle}` }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: column }));
+    }
+
+    async function menuTargets(board: HTMLElement, cardTitle: string) {
+      fireEvent.click(within(board).getByRole("button", { name: `Actions for ${cardTitle}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${cardTitle}` });
+      const targets = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      fireEvent.keyDown(menu, { key: "Escape" });
+      return targets;
+    }
+
+    function dragTo(board: HTMLElement, cardTitle: string, column: string) {
+      const from = within(board).getByRole("link", { name: cardTitle });
+      const to = within(board).getByRole("region", { name: column });
+      fireEvent.pointerDown(from, { ...MOUSE, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(to, { ...MOUSE, clientX: 60, clientY: 90 });
+      const dragging = board.classList.contains("kanban-board-dragging");
+      fireEvent.pointerUp(to, { ...MOUSE, clientX: 60, clientY: 90 });
+      // The browser clicks where the pointer was released, as it does after a drag.
+      fireEvent.click(to);
+      return dragging;
+    }
+
+    it("moves another note's card through its menu, writing only the field value and saving through the sync queue", async () => {
+      const onRewriteNote = vi.fn();
+      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote, notes: RICH_NOTES });
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      // No status is a source only; Multiple values is neither source nor target.
+      expect(await menuTargets(board, "Rich")).toEqual(["todo", "review"]);
+      await moveVia(board, "Rich", "review");
+
+      expect(enqueueSave).toHaveBeenCalledTimes(1);
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "Rich",
+        "\uFEFF---\r\ntitle: Rich\r\nstatus:   review\r\n# keep me\r\ntags: [a, b]\r\n---\r\nBody [[Link]]  \r\n",
+        "rev-Rich",
+        undefined,
+      );
+      expect(onRewriteNote).not.toHaveBeenCalled();
+      // Optimistic: the card shows in its new column at once.
+      expect(
+        columnsOf(screen.getByRole("region", { name: "Query board" })).find(
+          (column) => column.title === "review",
+        ),
+      ).toEqual({ title: "review", cards: ["Rich"] });
+      expect(within(board).getByRole("status")).toBeEmptyDOMElement();
+    });
+
+    it("moves another note's card by dragging it to a column", async () => {
+      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      expect(dragTo(board, "Ship", "todo")).toBe(true);
+      expect(enqueueSave).toHaveBeenCalledTimes(1);
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "Ship",
+        "---\nstatus: todo\n---\n\n# Ship\n",
+        "rev-Ship",
+        undefined,
+      );
+      expect(columnsOf(board)).toEqual([
+        { title: "No status", cards: ["Loose"] },
+        { title: "todo", cards: ["Draft", "Plan", "Ship"] },
+        { title: "review", cards: [] },
+        { title: "doing", cards: [] },
+        { title: "Multiple values", cards: ["Both"] },
+      ]);
+    });
+
+    it("writes the open note through onRewriteNote, by menu and by drag", async () => {
+      const md = `${RICH_TEXT}\r\n${QUERY}`;
+      const onRewriteNote = vi.fn();
+      const first = renderBoard(md, { onRewriteNote, currentFileId: "Rich", notes: RICH_NOTES });
+      let board = await screen.findByRole("region", { name: "Query board" });
+      await moveVia(board, "Rich", "todo");
+      expect(onRewriteNote).toHaveBeenCalledTimes(1);
+      expect(onRewriteNote).toHaveBeenCalledWith(
+        "\uFEFF---\r\ntitle: Rich\r\nstatus:   todo\r\n# keep me\r\ntags: [a, b]\r\n---\r\nBody [[Link]]  \r\n\r\n" +
+          QUERY,
+      );
+      expect(first.enqueueSave).not.toHaveBeenCalled();
+      expect(
+        within(within(board).getByRole("region", { name: "todo" })).getByRole("link", {
+          name: "Rich",
+        }),
+      ).toBeInTheDocument();
+      first.unmount();
+
+      const second = renderBoard(md, { onRewriteNote, currentFileId: "Rich", notes: RICH_NOTES });
+      board = await screen.findByRole("region", { name: "Query board" });
+      expect(dragTo(board, "Rich", "review")).toBe(true);
+      expect(onRewriteNote).toHaveBeenCalledTimes(2);
+      expect(onRewriteNote).toHaveBeenLastCalledWith(
+        "\uFEFF---\r\ntitle: Rich\r\nstatus:   review\r\n# keep me\r\ntags: [a, b]\r\n---\r\nBody [[Link]]  \r\n\r\n" +
+          QUERY,
+      );
+      expect(second.enqueueSave).not.toHaveBeenCalled();
+    });
+
+    it("adds the property when a card moves out of No <field>, and moves nothing into No <field> or into or out of Multiple values", async () => {
+      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      expect(within(board).getByRole("button", { name: "Actions for Both" })).toBeDisabled();
+      expect(dragTo(board, "Both", "todo")).toBe(false);
+      expect(await menuTargets(board, "Ship")).toEqual(["todo", "review"]);
+      dragTo(board, "Ship", "No status");
+      dragTo(board, "Ship", "Multiple values");
+      expect(enqueueSave).not.toHaveBeenCalled();
+      expect(board.querySelector(".kanban-drop-end")).toBeNull();
+
+      expect(await menuTargets(board, "Loose")).toEqual(["todo", "review", "doing"]);
+      await moveVia(board, "Loose", "doing");
+      expect(enqueueSave).toHaveBeenCalledTimes(1);
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "Loose",
+        "---\nstatus: doing\n---\n\n# Loose\n",
+        "rev-Loose",
+        undefined,
+      );
+      // The emptied No status column goes away.
+      expect(within(board).queryByRole("region", { name: "No status" })).toBeNull();
+    });
+
+    it("writes nothing for a card whose field changed since render, refreshes the board and says so", async () => {
+      const { enqueueSave, queryClient } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const board = await screen.findByRole("region", { name: "Query board" });
+      const reloads = readVaultDocumentsSpy.mock.calls.length;
+
+      // Another device moved Ship before the debounced vault reload reached the board.
+      act(() => {
+        queryClient.setQueryData(["files", "Ship", "content"], {
+          text: "---\nstatus: Review\n---\n\n# Ship\n",
+          revision: "rev-Ship-2",
+        });
+      });
+      await moveVia(board, "Ship", "todo");
+
+      expect(enqueueSave).not.toHaveBeenCalled();
+      expect(within(board).getByRole("status")).toHaveTextContent(
+        "This note changed before your edit. Try again.",
+      );
+      expect(
+        within(within(board).getByRole("region", { name: "review" })).getByRole("link", {
+          name: "Ship",
+        }),
+      ).toBeInTheDocument();
+      expect(within(board).getByRole("region", { name: "doing" })).toHaveTextContent("No cards");
+
+      // Once the vault reload brings the new revision, the move goes through and clears the notice.
+      await waitFor(() => expect(readVaultDocumentsSpy.mock.calls.length).toBe(reloads + 1));
+      await act(async () => {
+        await readVaultDocumentsSpy.mock.calls[reloads][0];
+      });
+      expect(within(board).getByRole("status")).toHaveTextContent(
+        "This note changed before your edit. Try again.",
+      );
+      await moveVia(board, "Ship", "todo");
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "Ship",
+        "---\nstatus: todo\n---\n\n# Ship\n",
+        "rev-Ship-2",
+        undefined,
+      );
+      expect(within(board).getByRole("status")).toBeEmptyDOMElement();
+    });
+
+    it("groups an indentless block list under its item and moves it as a list", async () => {
+      const notes: FixtureNote[] = [
+        { ...card("Py", WORK, null, 20), text: "---\nstatus:\n- todo\n---\n\n# Py\n" },
+      ];
+      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn(), notes });
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      expect(columnsOf(board)).toEqual([
+        { title: "todo", cards: ["Py"] },
+        { title: "review", cards: [] },
+        { title: "doing", cards: [] },
+      ]);
+      await moveVia(board, "Py", "doing");
+      expect(enqueueSave).toHaveBeenCalledTimes(1);
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "Py",
+        "---\nstatus:\n- doing\n---\n\n# Py\n",
+        "rev-Py",
+        undefined,
+      );
+    });
+
+    it("writes nothing and says why when the field became YAML the board cannot write", async () => {
+      const { enqueueSave, queryClient } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const board = await screen.findByRole("region", { name: "Query board" });
+      act(() => {
+        queryClient.setQueryData(["files", "Ship", "content"], {
+          text: "---\nstatus: !!str Doing\n---\n\n# Ship\n",
+          revision: "rev-Ship-2",
+        });
+      });
+      await moveVia(board, "Ship", "todo");
+
+      expect(enqueueSave).not.toHaveBeenCalled();
+      expect(within(board).getByRole("status")).toHaveTextContent(
+        "This note's \"status\" property can't be changed from the board.",
+      );
+      // The board shows the fresh text: the card's actions are now disabled.
+      expect(within(board).getByRole("button", { name: "Actions for Ship" })).toBeDisabled();
+    });
+
+    it("writes nothing and says nothing when the move would leave the note as it is", async () => {
+      // A tag key drops the leading `#`: moving to the "#x" column writes the same `x` back.
+      const notes: FixtureNote[] = [
+        { ...card("Tagged", WORK, null, 20), text: "---\ntag: x\n---\n\n# Tagged\n" },
+      ];
+      const { enqueueSave } = renderBoard(
+        '```query\nfrom: Work\nview: board(tag: x, "#x")\n```\n',
+        { onRewriteNote: vi.fn(), notes },
+      );
+      const board = await screen.findByRole("region", { name: "Query board" });
+      await moveVia(board, "Tagged", "#x");
+
+      expect(enqueueSave).not.toHaveBeenCalled();
+      expect(within(board).getByRole("status")).toBeEmptyDOMElement();
+      expect(columnsOf(board)).toEqual([
+        { title: "x", cards: ["Tagged"] },
+        { title: "#x", cards: [] },
+      ]);
+    });
+
+    it("disables moves for a complex property and for keys differing only by case", async () => {
+      const notes: FixtureNote[] = [
+        card("Ship", WORK, "doing", 20),
+        { ...card("Tagged", WORK, null, 19), text: "---\nstatus: !!str todo\n---\n" },
+        { ...card("Twice", WORK, null, 18), text: "---\nStatus: todo\nstatus: todo\n---\n" },
+      ];
+      const { enqueueSave } = renderBoard(
+        "```query\nfrom: Work\nview: board(status: todo, doing)\n```\n",
+        { onRewriteNote: vi.fn(), notes },
+      );
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      expect(within(board).getByRole("button", { name: "Actions for Ship" })).toBeEnabled();
+      for (const title of ["Tagged", "Twice"]) {
+        expect(within(board).getByRole("button", { name: `Actions for ${title}` })).toBeDisabled();
+        expect(dragTo(board, title, "doing")).toBe(false);
+      }
+      expect(enqueueSave).not.toHaveBeenCalled();
+    });
+
+    it("disables moves without a sync queue", async () => {
+      renderBoard(QUERY, { onRewriteNote: vi.fn(), withSyncQueue: false });
+      const board = await screen.findByRole("region", { name: "Query board" });
+      for (const actions of within(board).getAllByRole("button", { name: /^Actions for/ })) {
+        expect(actions).toBeDisabled();
+      }
+      expect(dragTo(board, "Ship", "todo")).toBe(false);
+    });
+
+    it("queues the move offline and shows it on the board at once", async () => {
+      const { enqueueSave, syncQueue } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      enqueueSave.mockRestore();
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      try {
+        const board = await screen.findByRole("region", { name: "Query board" });
+        await moveVia(board, "Ship", "review");
+
+        expect(
+          within(within(board).getByRole("region", { name: "review" })).getByRole("link", {
+            name: "Ship",
+          }),
+        ).toBeInTheDocument();
+        expect(syncQueue.getFileState("Ship").status).toBe("pending");
+        await waitFor(async () =>
+          expect(await readPendingWrite("Ship")).toMatchObject({
+            text: "---\nstatus: review\n---\n\n# Ship\n",
+            baseRevision: "rev-Ship",
+          }),
+        );
+      } finally {
+        Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+        syncQueue.dispose();
+      }
+    });
   });
 });

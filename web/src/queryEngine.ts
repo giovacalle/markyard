@@ -1295,6 +1295,12 @@ function boardValue(
   return { kind: "value", value: items[0] };
 }
 
+/** The id of the board column a note with this field `value` groups under. */
+export function boardColumnId(value: FieldValue): string {
+  const grouped = boardValue(value);
+  return grouped.kind === "value" ? `value:${grouped.value.toLowerCase()}` : grouped.kind;
+}
+
 /**
  * Groups board rows into columns: "No <field>" first and "Multiple values" last (each only when
  * non-empty), declared values in order (even empty), then undeclared values sorted. Values group
