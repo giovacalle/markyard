@@ -91,7 +91,7 @@ Each line is a `key: value` pair (keys are case-insensitive; blank lines and `#`
 | `where` | Yes | All items | Boolean filter expression (see below) |
 | `sort` | Yes | `modified desc` (`notes`) or `due asc` (`tasks`) | `<field> [asc\|desc]`; missing values always sort last |
 | `limit` | Yes | Unlimited | Positive integer capping the number of displayed results |
-| `view` | Yes | `list` (`notes`) or `tasks` (`tasks`) | Output format: `list`, `table(col1 [as label], col2, ...)`, `board(field [: v1, v2, ...])`, `tasks`, or `count` |
+| `view` | Yes | `list` (`notes`) or `tasks` (`tasks`) | Output format: `list`, `table(col1 [as label], col2, ...)`, `board(field [: v1, v2, ...] [; f1 [as label], f2, ...])`, `tasks`, or `count` |
 
 ### `where` filter syntax
 
@@ -137,7 +137,8 @@ Expressions support operator precedence **`OR` < `AND` < `NOT` < `(...)`** (keyw
   - Values group case-insensitively, like `where: field = value`. A column shows the declared spelling, otherwise the first spelling met in query order.
   - **No *field*** comes first, for notes where the field is missing, empty, `null` or `~`; **Multiple values** comes last, for notes listing two or more values. Each shows only when it holds a card. A one-item list (`status: [todo]`) counts as its value. To hide notes without the field, filter with `where: <field>`.
   - Cards follow the query `sort` inside each column (default `modified desc`); `limit` caps the total before the notes are grouped.
-  - Quote a value that contains spaces or commas, like `table(... as "...")` labels. The field must be a frontmatter property: `title`, `name`, `folder`, `path`, `modified` and `tags` are built-in fields and are rejected.
+  - Quote a value that contains spaces, commas or semicolons, like `table(... as "...")` labels. The field must be a frontmatter property: `title`, `name`, `folder`, `path`, `modified` and `tags` are built-in fields and are rejected.
+  - **Card fields**: after a `;`, list extra fields for each card to show under its title and folder, for example `board(status: todo, doing; priority, owner as Owner)` or `board(status; priority, tags)`. Each field follows the `table(...)` column rules: any built-in or frontmatter field, an optional `as` label (unquoted or quoted), `tags` as pills, `modified` as `YYYY-MM-DD`, lists joined with `, `. A card lists the fields in the order given, one per row with its label; a field that is missing, empty, `null` or `~` on that note (or a list of only those) is left out of its card rather than shown as `—`. `title` and the board's own field are rejected, since the card title and its column already show them. Only one `;` may appear outside quotes.
   - Assistive tech names the board "Query board", or "Query board N" when it is the Nth query block of the note, so several boards in one note stay distinct.
   - Moving a card sets the note's *field* to the target column's value. Open a card's actions menu and pick a column, or (in Preview) drag the card onto a column; in Edit mode the menu is the only way, so dragging never fights the editor's own selection. Only the field's value is rewritten (a list such as `status: [todo]` stays a list), every other byte of the note is kept, and the board shows the move at once. A note without the field gets it added when its card leaves **No *field***.
   - **No *field*** is a source only: no card moves into it. **Multiple values** is neither source nor target. A card stays in place when its field is YAML the properties panel cannot edit either (block scalars, anchors, tags like `!!str`, nested values) or when two keys differ only by case. Cards keep the query `sort` order; there is no reordering inside a column. With the default `modified desc` sort, a moved card first shows in its new column at the place its old modified time gives it, then lands at the top once the board reloads the saved note with its new modified time.
@@ -163,7 +164,7 @@ view: table(title, status, priority, tags, modified)
 ```query
 from: Projects
 sort: priority asc
-view: board(status: todo, "in progress", done)
+view: board(status: todo, "in progress", done; priority, owner as Owner)
 ```
 ````
 

@@ -15,6 +15,7 @@ import {
   boardColumns,
   executeQuery,
   type FieldValue,
+  hasFieldValue,
   type NoteQueryRow,
   parseQuery,
   type QueryResult,
@@ -167,7 +168,8 @@ function TaskItem({
 }
 
 /**
- * A board of the notes, one card per note: its title link and folder. With `onMove` a card moves
+ * A board of the notes, one card per note: its title link, folder, and the view's card fields the
+ * note has, formatted like table cells. With `onMove` a card moves
  * to a value column (by menu, and by drag with `drag`); "No <field>" is a source only and
  * "Multiple values" neither source nor target. Cards are ids of notes, so each note shows once.
  */
@@ -203,6 +205,9 @@ function QueryBoard({
       done: false,
       content: <NoteLink id={row.id} title={row.title} pkm={pkm} />,
       subtitle: row.folder.length > 0 ? row.folder : undefined,
+      fields: view.fields
+        .filter((field) => hasFieldValue(row.getField(field.field)))
+        .map((field) => ({ label: field.label, value: renderCellValue(row, field.field, pkm) })),
       movable: column.kind !== "multiple" && canMove(row),
     })),
   }));

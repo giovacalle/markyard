@@ -28,6 +28,12 @@ import {
   MENU_ITEM_CLASS,
 } from "./menuStyles";
 
+/** One labelled value a card shows under its text, e.g. a note's `priority`. */
+export interface KanbanBoardCardField {
+  label: string;
+  value: ReactNode;
+}
+
 export interface KanbanBoardCard {
   id: string;
   /** Inline Markdown. */
@@ -37,6 +43,8 @@ export interface KanbanBoardCard {
   content?: ReactNode;
   /** A second, quieter line under the card text, e.g. the note's folder. */
   subtitle?: ReactNode;
+  /** Labelled values listed under the text and subtitle, in order; none shows no list. */
+  fields?: readonly KanbanBoardCardField[];
   /** False keeps the card in place: its actions are disabled and it cannot be dragged. */
   movable?: boolean;
 }
@@ -333,6 +341,7 @@ const Card = memo(function Card({
       {card.content ?? <InlineMarkdown text={card.text} />}
     </span>
   );
+  const fields = card.fields ?? [];
   const movable = onMoveCard !== undefined && card.movable !== false;
   const targets = movable
     ? columns.filter((other) => other.id !== column.id && other.accepts !== false)
@@ -360,13 +369,25 @@ const Card = memo(function Card({
       {/* Strikethrough alone does not reach assistive tech. */}
       {card.done && <span className="sr-only">Done: </span>}
       {/* The trigger is named by the rendered card text, not its Markdown source. */}
-      {card.subtitle === undefined ? (
+      {card.subtitle === undefined && fields.length === 0 ? (
         text
       ) : (
-        <span className="kanban-card-body">
+        <div className="kanban-card-body">
           {text}
-          <span className="kanban-card-subtitle">{card.subtitle}</span>
-        </span>
+          {card.subtitle !== undefined && (
+            <span className="kanban-card-subtitle">{card.subtitle}</span>
+          )}
+          {fields.length > 0 && (
+            <dl className="kanban-card-fields">
+              {fields.map((field, index) => (
+                <div key={`${field.label}:${index}`} className="kanban-card-field">
+                  <dt>{field.label}</dt>
+                  <dd>{field.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
       )}
       <Menu>
         <MenuTrigger

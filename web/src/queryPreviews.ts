@@ -859,6 +859,27 @@ const QUERY_PREVIEW_THEME = EditorView.theme({
     lineHeight: "1rem",
     color: "var(--cm-quote, #525252)",
   },
+  ".cm-query-widget .query-block .kanban-card-fields": {
+    display: "grid",
+    gridTemplateColumns: "auto minmax(0, 1fr)",
+    columnGap: "0.5rem",
+    rowGap: "0.125rem",
+    margin: "0.25rem 0 0",
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+  },
+  ".cm-query-widget .query-block .kanban-card-field": {
+    display: "contents",
+  },
+  ".cm-query-widget .query-block .kanban-card-fields dt": {
+    margin: "0",
+    color: "var(--cm-quote, #525252)",
+  },
+  ".cm-query-widget .query-block .kanban-card-fields dd": {
+    margin: "0",
+    minWidth: "0",
+    overflowWrap: "break-word",
+  },
   ".cm-query-widget .query-block .kanban-card-actions": {
     display: "inline-flex",
     flexShrink: "0",
