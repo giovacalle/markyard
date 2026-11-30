@@ -216,6 +216,19 @@
   .markdown-preview .kanban-card-subtitle {
     @apply truncate text-xs text-neutral-500 dark:text-neutral-400;
   }
+  /* Card fields: label and value columns aligned across the rows of one card. */
+  .markdown-preview .kanban-card-fields {
+    @apply m-0 mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs;
+  }
+  .markdown-preview .kanban-card-field {
+    @apply contents;
+  }
+  .markdown-preview .kanban-card-fields dt {
+    @apply m-0 text-neutral-500 dark:text-neutral-400;
+  }
+  .markdown-preview .kanban-card-fields dd {
+    @apply m-0 min-w-0 break-words text-neutral-700 dark:text-neutral-300;
+  }
   .markdown-preview .kanban-card-actions {
     @apply shrink-0 disabled:cursor-not-allowed disabled:opacity-40;
   }

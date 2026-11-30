@@ -15,8 +15,11 @@ export type QueryView =
   | { kind: "table"; columns: TableColumn[] }
   | { kind: "tasks" }
   | { kind: "count" }
-  /** Notes grouped into columns by a scalar frontmatter `field`; `values` are declared columns. */
-  | { kind: "board"; field: string; values: string[] };
+  /**
+   * Notes grouped into columns by a scalar frontmatter `field`; `values` are declared columns and
+   * `fields` the extra fields each card shows, under the `table(...)` column rules.
+   */
+  | { kind: "board"; field: string; values: string[]; fields: TableColumn[] };
 
 export interface QuerySort {
   field: string;
@@ -432,16 +435,38 @@ export function parseWhere(input: string): ParseWhereResult {
 type ViewResult = { ok: true; view: QueryView } | { ok: false; error: string };
 type ColumnPart = { value: string; quoted: boolean };
 
-/** Validates one `field [as label]` column of `table(...)`. */
-function parseTableColumn(
+/** Where a `field [as label], ...` list sits, for its error messages. */
+interface ColumnListSyntax {
+  view: "table" | "board";
+  /** What one entry is called, e.g. "table column". */
+  entry: string;
+  /** The error for a list that closes with no entry. */
+  emptyList: string;
+}
+
+const TABLE_COLUMNS: ColumnListSyntax = {
+  view: "table",
+  entry: "table column",
+  emptyList: 'Invalid view: "table()" requires at least one column.',
+};
+const BOARD_CARD_FIELDS: ColumnListSyntax = {
+  view: "board",
+  entry: "card field",
+  emptyList: 'Invalid view: no card field after ";" in board(...).',
+};
+
+/** Validates one `field [as label]` entry of a column list. */
+function parseColumn(
   parts: ColumnPart[],
+  syntax: ColumnListSyntax,
 ): { ok: true; column: TableColumn } | { ok: false; error: string } {
   const [field, as, alias, extra] = parts;
   if (field === undefined) {
-    return { ok: false, error: "Invalid view: empty column name in table(...)." };
+    const empty = syntax.view === "table" ? "column name" : syntax.entry;
+    return { ok: false, error: `Invalid view: empty ${empty} in ${syntax.view}(...).` };
   }
   if (!IDENTIFIER_RE.test(field.value)) {
-    return { ok: false, error: `Invalid table column "${field.value}".` };
+    return { ok: false, error: `Invalid ${syntax.entry} "${field.value}".` };
   }
   if (as === undefined) {
     return { ok: true, column: { field: field.value, label: field.value } };
@@ -473,23 +498,30 @@ function parseTableColumn(
   return { ok: true, column: { field: field.value, label: alias.value } };
 }
 
-/** Parses `(col [as label], ...)` after the `table` keyword; quoted parts may contain `,` and `)`. */
-function parseTableView(input: string): ViewResult {
+/**
+ * Parses a `col [as label], ...)` list from `input[start]` through its closing `)`; quoted parts
+ * may contain `,` and `)`. `end` is the index after the `)`.
+ */
+function parseColumnList(
+  input: string,
+  start: number,
+  syntax: ColumnListSyntax,
+): { ok: true; columns: TableColumn[]; end: number } | { ok: false; error: string } {
   const columns: TableColumn[] = [];
   let parts: ColumnPart[] = [];
-  let i = 1; // skip "("
+  let i = start;
   for (;;) {
     while (i < input.length && /\s/.test(input[i])) i += 1;
     if (i >= input.length) {
-      return { ok: false, error: 'Invalid view: missing closing ")" in table(...).' };
+      return { ok: false, error: `Invalid view: missing closing ")" in ${syntax.view}(...).` };
     }
     const ch = input[i];
     if (ch === "," || ch === ")") {
       i += 1;
       if (ch === ")" && columns.length === 0 && parts.length === 0) {
-        return { ok: false, error: 'Invalid view: "table()" requires at least one column.' };
+        return { ok: false, error: syntax.emptyList };
       }
-      const column = parseTableColumn(parts);
+      const column = parseColumn(parts, syntax);
       if (!column.ok) return column;
       columns.push(column.column);
       parts = [];
@@ -497,18 +529,26 @@ function parseTableView(input: string): ViewResult {
     } else if (ch === '"' || ch === "'") {
       const literal = readStringLiteral(input, i);
       if (literal === null) {
-        return { ok: false, error: "Invalid view: unclosed quote in table(...)." };
+        return { ok: false, error: `Invalid view: unclosed quote in ${syntax.view}(...).` };
       }
       parts.push({ value: literal.value, quoted: true });
       i = literal.end;
     } else if (ch === "(") {
-      return { ok: false, error: 'Invalid view: unexpected "(" in table(...).' };
+      return { ok: false, error: `Invalid view: unexpected "(" in ${syntax.view}(...).` };
     } else {
-      const start = i;
+      const wordStart = i;
       while (i < input.length && !/[\s,()"']/.test(input[i])) i += 1;
-      parts.push({ value: input.slice(start, i), quoted: false });
+      parts.push({ value: input.slice(wordStart, i), quoted: false });
     }
   }
+  return { ok: true, columns, end: i };
+}
+
+/** Parses `(col [as label], ...)` after the `table` keyword. */
+function parseTableView(input: string): ViewResult {
+  const list = parseColumnList(input, 1, TABLE_COLUMNS); // skip "("
+  if (!list.ok) return list;
+  const { columns, end: i } = list;
   const trailing = input.slice(i).trim();
   if (trailing.length > 0) {
     return {
@@ -521,9 +561,12 @@ function parseTableView(input: string): ViewResult {
 
 /** Built-in note fields; they shadow frontmatter, so a board cannot group by them. */
 const BUILT_IN_NOTE_FIELDS = new Set(["title", "name", "folder", "path", "modified", "tags"]);
-const BOARD_BARE_RE = /[^\s,()"']/;
+const BOARD_BARE_RE = /[^\s,()"':;]/;
 
-/** Parses `(field)` or `(field: v1, v2, "v 3")` after the `board` keyword. */
+/**
+ * Parses `(field)` or `(field: v1, v2, "v 3")` after the `board` keyword, either one optionally
+ * followed by `; f1, f2 as "Label"`: the card fields.
+ */
 function parseBoardView(input: string): ViewResult {
   const missingField: ViewResult = {
     ok: false,
@@ -539,7 +582,7 @@ function parseBoardView(input: string): ViewResult {
   };
   const readBare = (): string => {
     const start = i;
-    while (i < input.length && BOARD_BARE_RE.test(input[i]) && input[i] !== ":") i += 1;
+    while (i < input.length && BOARD_BARE_RE.test(input[i])) i += 1;
     return input.slice(start, i);
   };
 
@@ -579,7 +622,7 @@ function parseBoardView(input: string): ViewResult {
         return { ok: false, error: 'Invalid view: unexpected "(" in board(...).' };
       } else {
         value = readBare();
-        if (value.length === 0 && ch === ")" && values.length === 0) {
+        if (value.length === 0 && (ch === ")" || ch === ";") && values.length === 0) {
           return {
             ok: false,
             error: `Invalid view: empty value list after "${field}:" in board(...).`,
@@ -601,7 +644,7 @@ function parseBoardView(input: string): ViewResult {
         i += 1;
         continue;
       }
-      if (input[i] === ")") break;
+      if (input[i] === ")" || input[i] === ";") break;
       return {
         ok: false,
         error: `Invalid view: unexpected "${input[i]}" after "${value}" in board(...); quote values with spaces or commas.`,
@@ -609,13 +652,36 @@ function parseBoardView(input: string): ViewResult {
     }
   } else if (i >= input.length) {
     return unclosed;
-  } else if (input[i] !== ")") {
+  } else if (input[i] !== ")" && input[i] !== ";") {
     return {
       ok: false,
       error: `Invalid view: unexpected "${input[i]}" after field "${field}" in board(...).`,
     };
   }
-  i += 1; // skip ")"
+
+  let fields: TableColumn[] = [];
+  if (input[i] === ";") {
+    const list = parseColumnList(input, i + 1, BOARD_CARD_FIELDS);
+    if (!list.ok) return list;
+    for (const column of list.columns) {
+      const shownAs =
+        column.field.toLowerCase() === "title"
+          ? "the card title"
+          : column.field.toLowerCase() === field.toLowerCase()
+            ? "the card's column"
+            : null;
+      if (shownAs !== null) {
+        return {
+          ok: false,
+          error: `Invalid view: card field "${column.field}" is already shown as ${shownAs}.`,
+        };
+      }
+    }
+    fields = list.columns;
+    i = list.end;
+  } else {
+    i += 1; // skip ")"
+  }
 
   const trailing = input.slice(i).trim();
   if (trailing.length > 0) {
@@ -624,7 +690,7 @@ function parseBoardView(input: string): ViewResult {
       error: `Invalid view: unexpected trailing content "${trailing}" after board(...).`,
     };
   }
-  return { ok: true, view: { kind: "board", field, values } };
+  return { ok: true, view: { kind: "board", field, values, fields } };
 }
 
 function parseView(raw: string): { ok: true; view: QueryView } | { ok: false; error: string } {
@@ -875,6 +941,14 @@ function extractIsoDate(value: FieldValue): string | null {
 /** YAML `null` and `~` mean no value, as does an empty string. */
 function isNoValue(text: string): boolean {
   return ["", "null", "~"].includes(text.trim().toLowerCase());
+}
+
+/** Whether a field holds a value: absent, empty, `null` and `~` (or a list of only those) do not. */
+export function hasFieldValue(value: FieldValue): boolean {
+  if (value === undefined) return false;
+  if (typeof value === "string") return !isNoValue(value);
+  if (Array.isArray(value)) return value.some((item) => !isNoValue(item));
+  return true;
 }
 
 function isTruthyField(value: FieldValue): boolean {

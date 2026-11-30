@@ -59,6 +59,46 @@ describe("KanbanBoard slots for other data sources", () => {
     expect(within(item).getByRole("button", { name: "Actions for Note X" })).toBeDisabled();
   });
 
+  it("renders a card's fields as a description list, keeping its actions named by its text", () => {
+    render(
+      <KanbanBoard
+        label="Board"
+        addCards={false}
+        columns={[
+          {
+            id: "col",
+            title: "Col",
+            cards: [
+              {
+                id: "x",
+                text: "X",
+                done: false,
+                fields: [
+                  { label: "Priority", value: "high" },
+                  { label: "Owner", value: <em>Ann</em> },
+                ],
+              },
+              { id: "y", text: "Y", done: false, fields: [] },
+            ],
+          },
+        ]}
+      />,
+    );
+    const board = screen.getByRole("region", { name: "Board" });
+    const list = card(board, "x").querySelector("dl.kanban-card-fields");
+    if (list === null) throw new Error("no field list");
+    expect(Array.from(list.querySelectorAll("dt"), (term) => term.textContent)).toEqual([
+      "Priority",
+      "Owner",
+    ]);
+    expect(Array.from(list.querySelectorAll("dd"), (value) => value.textContent)).toEqual([
+      "high",
+      "Ann",
+    ]);
+    expect(within(board).getByRole("button", { name: "Actions for X" })).toBeInTheDocument();
+    expect(card(board, "y").querySelector("dl")).toBeNull();
+  });
+
   it("leaves out the Add card buttons with addCards={false}", () => {
     render(<KanbanBoard columns={COLUMNS} addCards={false} />);
     expect(screen.queryByRole("button", { name: /Add card/ })).toBeNull();

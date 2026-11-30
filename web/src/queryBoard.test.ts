@@ -41,6 +41,7 @@ describe("parseQuery board view", () => {
       kind: "board",
       field: "status",
       values: [],
+      fields: [],
     });
   });
 
@@ -49,6 +50,33 @@ describe("parseQuery board view", () => {
       kind: "board",
       field: "status",
       values: ["todo", "doing", "in review", "won't, fix"],
+      fields: [],
+    });
+  });
+
+  it("parses card fields after a semicolon, with table-style aliases", () => {
+    expect(parsed("view: board(status; priority, owner as Owner)").view).toEqual({
+      kind: "board",
+      field: "status",
+      values: [],
+      fields: [
+        { field: "priority", label: "priority" },
+        { field: "owner", label: "Owner" },
+      ],
+    });
+  });
+
+  it("parses card fields after declared values; a quoted value may hold a semicolon", () => {
+    expect(
+      parsed(`view: board(status: todo, "in; review" ;tags, modified AS "Updated, at")`).view,
+    ).toEqual({
+      kind: "board",
+      field: "status",
+      values: ["todo", "in; review"],
+      fields: [
+        { field: "tags", label: "tags" },
+        { field: "modified", label: "Updated, at" },
+      ],
     });
   });
 
@@ -78,6 +106,21 @@ describe("parseQuery board view", () => {
     ["view: board(path)", /built-in field/],
     ["view: board(modified)", /built-in field/],
     ["type: tasks\nview: board(status)", /requires "type: notes"/],
+    ["view: board(status;)", /no card field after ";"/],
+    ["view: board(status: todo; )", /no card field after ";"/],
+    ["view: board(status:; priority)", /empty value list/],
+    ["view: board(status; priority,)", /empty card field in board/],
+    ["view: board(status; priority,, owner)", /empty card field in board/],
+    ["view: board(status; prio@rity)", /Invalid card field "prio@rity"/],
+    ["view: board(status; owner as)", /missing alias after "owner as"/],
+    ["view: board(status; owner Owner)", /unexpected token "Owner" after column "owner"/],
+    ['view: board(status; owner as "")', /empty alias for column "owner"/],
+    ['view: board(status; owner as "Owner)', /unclosed quote in board/],
+    ["view: board(status; (owner))", /unexpected "\(" in board/],
+    ["view: board(status; owner", /missing closing "\)" in board/],
+    ["view: board(status; owner) extra", /trailing content "extra" after board/],
+    ["view: board(status; priority, Title)", /"Title" is already shown as the card title/],
+    ["view: board(Status; status)", /"status" is already shown as the card's column/],
   ])("rejects %j", (source, error) => {
     const res = parseQuery(source);
     expect(res.ok).toBe(false);

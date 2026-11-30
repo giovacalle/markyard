@@ -688,6 +688,60 @@ describe("Query board via Preview", () => {
     expect(openNote).toHaveBeenCalledWith("Plan");
   });
 
+  describe("card fields", () => {
+    const withFrontmatter = (id: string, frontmatter: string[], day: number) => ({
+      ...card(id, WORK, null, day),
+      text: ["---", ...frontmatter, "---", "", `# ${id}`, ""].join("\n"),
+    });
+    const NOTES: FixtureNote[] = [
+      withFrontmatter(
+        "Full",
+        ["status: todo", "priority: high", "owner: [Ann, Bob]", "tags: [ui, mobile]"],
+        20,
+      ),
+      withFrontmatter("Sparse", ["status: todo", "priority: ~", "owner: []", "tags: [null]"], 19),
+    ];
+    const fieldsOf = (board: HTMLElement, title: string) => {
+      const item = within(board).getByRole("link", { name: title }).closest("li");
+      const list = item?.querySelector("dl.kanban-card-fields");
+      if (list === null || list === undefined) return null;
+      const terms = Array.from(list.querySelectorAll("dt"), (term) => term.textContent);
+      const values = Array.from(list.querySelectorAll("dd"));
+      return { terms, values };
+    };
+
+    it("lists each declared field the note has, in order, formatted like table cells", async () => {
+      const { container } = renderBoard(
+        "```query\nview: board(status; priority, owner as Owner, tags, modified as Updated)\n```\n",
+        { notes: NOTES },
+      );
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      const full = fieldsOf(board, "Full");
+      expect(full?.terms).toEqual(["priority", "Owner", "tags", "Updated"]);
+      expect(full?.values.map((value) => value.textContent)).toEqual([
+        "high",
+        "Ann, Bob",
+        "#ui#mobile",
+        "2026-11-20",
+      ]);
+      expect(full?.values[2].querySelectorAll(".query-block-tag")).toHaveLength(2);
+      // The actions button stays named by the note title alone.
+      expect(within(board).getByRole("button", { name: "Actions for Full" })).toBeInTheDocument();
+
+      // Missing, empty, null and ~ values (lists of them included) are left out, not shown as "—".
+      expect(fieldsOf(board, "Sparse")?.terms).toEqual(["Updated"]);
+      expect(container.querySelector("[style]")).toBeNull();
+    });
+
+    it("shows no field list on a card that has none of the fields", async () => {
+      renderBoard("```query\nview: board(status; priority, owner)\n```\n", { notes: NOTES });
+      const board = await screen.findByRole("region", { name: "Query board" });
+      expect(fieldsOf(board, "Full")?.terms).toEqual(["priority", "owner"]);
+      expect(fieldsOf(board, "Sparse")).toBeNull();
+    });
+  });
+
   it("has no Add card, and in read-only mode its card menus are disabled and a drag writes nothing", async () => {
     const { enqueueSave } = renderBoard("```query\nview: board(status)\n```\n");
     const board = await screen.findByRole("region", { name: "Query board" });
