@@ -571,6 +571,16 @@ describe("QueryBlock via Preview", () => {
     });
   });
 
+  it("exposes a done task's state as text in the task list view, not only by styling", async () => {
+    renderWithVault("```query\ntype: tasks\nview: list\nsort: text asc\n```\n");
+    const region = await screen.findByRole("region", { name: "Query results" });
+    const items = await within(region).findAllByRole("listitem");
+    const done = items.find((item) => item.textContent?.includes("Draft spec"));
+    const open = items.find((item) => item.textContent?.includes("Ship release"));
+    expect(done).toHaveTextContent(/^Done: Draft spec/);
+    expect(open?.textContent).not.toMatch(/Done:/);
+  });
+
   it("renders a syntax error alert with raw query source without needing vault providers", () => {
     const raw = "select: *\nwhere: status =";
     const { container } = render(<Preview text={`\`\`\`query\n${raw}\n\`\`\`\n`} />);
