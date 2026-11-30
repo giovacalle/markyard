@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
@@ -28,6 +28,10 @@ function makeDist() {
   writeFileSync(join(dir, "index.html"), INDEX);
   writeFileSync(join(dir, "sw.js"), "self.addEventListener('install', () => {});");
   writeFileSync(join(dir, "_headers"), "/*\n  X-From-Headers-File: yes\n");
+  writeFileSync(join(dir, "_redirects"), "/old /new 301\n");
+  // Second names for the same files, as case folding gives on a case-insensitive filesystem.
+  linkSync(join(dir, "_headers"), join(dir, "headers-alias.txt"));
+  linkSync(join(dir, "_redirects"), join(dir, "assets/redirects-alias.txt"));
   writeFileSync(join(dir, "manifest.webmanifest"), '{"name":"Markyard"}');
   writeFileSync(join(dir, "assets/app-Ab12Cd34.js"), "console.log('app');");
   writeFileSync(join(dir, "assets/app-Ab12Cd34.css"), "body{}");
@@ -175,6 +179,13 @@ describe("static host", () => {
 
   it("never serves _headers in another letter case (case-insensitive filesystems)", async () => {
     for (const path of ["/_HEADERS", "/_Headers", "/_Redirects"]) {
+      assert.equal(await get(path), undefined, path);
+      assert.equal(await (await get(path, NAV)).text(), INDEX, path);
+    }
+  });
+
+  it("never serves _headers or _redirects under another name for the same file", async () => {
+    for (const path of ["/headers-alias.txt", "/assets/redirects-alias.txt"]) {
       assert.equal(await get(path), undefined, path);
       assert.equal(await (await get(path, NAV)).text(), INDEX, path);
     }

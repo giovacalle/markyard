@@ -51,7 +51,7 @@ const MIME_TYPES = new Map([
 ]);
 
 /** Files in the dist folder that configure the host and are never served. */
-const HIDDEN_FILES = new Set(["_headers", "_redirects"]);
+const HIDDEN_FILES = ["_headers", "_redirects"];
 
 export const contentTypeFor = (filePath) =>
   MIME_TYPES.get(extname(filePath).toLowerCase()) ?? "application/octet-stream";
@@ -117,6 +117,24 @@ const regularFileInside = async (root, rel) => {
 };
 
 /**
+ * Whether `file` is `<root>/_headers` or `<root>/_redirects` under any name. Compared by device
+ * and inode, not by name: case folding on a case-insensitive filesystem (`/_HEADERS`,
+ * `/_header%C5%BF`) or a hard link reaches the same file through a name no string check covers.
+ */
+const isHiddenFile = async (root, file) => {
+  for (const name of HIDDEN_FILES) {
+    let stats;
+    try {
+      stats = await lstat(resolve(root, name));
+    } catch {
+      continue;
+    }
+    if (stats.dev === file.stats.dev && stats.ino === file.stats.ino) return true;
+  }
+  return false;
+};
+
+/**
  * Builds the static handler for `distDir`. It answers `GET`/`HEAD` for files that exist, SPA
  * navigations (`index.html`) and refused paths; it returns `undefined` for everything else, so
  * the caller can hand the request to the BFF (whose catch-all is the JSON 404).
@@ -164,9 +182,8 @@ export const createStaticHandler = ({ distDir }) => {
     const rel = relative(root, resolve(root, `.${target}`));
     if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return plain(403, "Forbidden");
 
-    // Lower-cased: on a case-insensitive filesystem `/_HEADERS` opens `_headers`.
-    const hidden = HIDDEN_FILES.has(rel.toLowerCase());
-    const file = hidden ? undefined : await regularFileInside(root, rel);
+    const found = await regularFileInside(root, rel);
+    const file = found !== undefined && !(await isHiddenFile(root, found)) ? found : undefined;
     // The cache rule follows the normalised path, so `/assets/..%2fsw.js` is not `immutable`.
     if (file !== undefined) return serveFile(request, `/${rel.split(sep).join("/")}`, file);
 
