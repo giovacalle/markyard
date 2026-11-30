@@ -590,3 +590,148 @@ describe("QueryBlock via Preview", () => {
     expect(container.querySelector("[style]")).toBeNull();
   });
 });
+
+describe("Query board via Preview", () => {
+  const BOARD_FOLDERS = [
+    { id: "f-work", name: "Work", parentId: "root" },
+    { id: "f-sub", name: "Sub", parentId: "f-work" },
+  ];
+  const card = (
+    id: string,
+    folder: { id: string; path: string[] },
+    status: string | null,
+    day: number,
+  ) => ({
+    id,
+    name: `${id}.md`,
+    folderId: folder.id,
+    path: folder.path,
+    modifiedTime: `2026-11-${String(day).padStart(2, "0")}T10:00:00Z`,
+    text: status === null ? `# ${id}\n` : `---\nstatus: ${status}\n---\n\n# ${id}\n`,
+  });
+  const WORK = { id: "f-work", path: ["Work"] };
+  const SUB = { id: "f-sub", path: ["Work", "Sub"] };
+  const ROOT = { id: "root", path: [] };
+  const BOARD_NOTES: FixtureNote[] = [
+    card("Ship", WORK, "Doing", 20),
+    card("Plan", SUB, "todo", 21),
+    card("Draft", WORK, "Todo", 22),
+    card("Loose", WORK, null, 19),
+    card("Both", WORK, "[todo, doing]", 18),
+    card("Elsewhere", ROOT, "todo", 23),
+  ];
+
+  function renderBoard(markdown: string, onRewriteNote?: (nextText: string) => void) {
+    const ctx = setupVault(BOARD_NOTES, BOARD_FOLDERS);
+    const view = render(
+      <QueryClientProvider client={ctx.queryClient}>
+        <SyncQueueContext.Provider value={ctx.syncQueue}>
+          <PkmContext.Provider value={ctx.pkm}>
+            <Preview text={markdown} onRewriteNote={onRewriteNote} />
+          </PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>,
+    );
+    return { ...ctx, ...view };
+  }
+
+  const columnsOf = (board: HTMLElement) =>
+    within(board)
+      .getAllByRole("region")
+      .map((column) => ({
+        title: column.getAttribute("aria-label"),
+        cards: within(column)
+          .queryAllByRole("link")
+          .map((link) => link.textContent),
+      }));
+
+  it("groups matching notes into columns: No field first, declared values, others, Multiple values last", async () => {
+    const md = "```query\nfrom: Work\nview: board(status: todo, review, doing)\n```\n";
+    const { container } = renderBoard(md);
+
+    const board = await screen.findByRole("region", { name: "Query board" });
+    expect(columnsOf(board)).toEqual([
+      { title: "No status", cards: ["Loose"] },
+      // Default sort: modified desc. Grouped case-insensitively under the declared spelling.
+      { title: "todo", cards: ["Draft", "Plan"] },
+      { title: "review", cards: [] },
+      { title: "doing", cards: ["Ship"] },
+      { title: "Multiple values", cards: ["Both"] },
+    ]);
+    expect(within(board).getByRole("region", { name: "review" })).toHaveTextContent("No cards");
+    expect(screen.getByText("5 results · 6 cached notes")).toBeInTheDocument();
+    expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("shows each note's title as a link that opens it and its folder as a subtitle", async () => {
+    const { openNote } = renderBoard("```query\nview: board(status)\nwhere: status\n```\n");
+    const board = await screen.findByRole("region", { name: "Query board" });
+    const link = within(board).getByRole("link", { name: "Plan" });
+    const item = link.closest("li");
+    if (item === null) throw new Error("no card");
+    expect(within(item).getByText("Work/Sub")).toHaveClass("kanban-card-subtitle");
+    // A root note has no folder to show.
+    const rootCard = within(board).getByRole("link", { name: "Elsewhere" }).closest("li");
+    expect(rootCard?.querySelector(".kanban-card-subtitle")).toBeNull();
+
+    fireEvent.click(link);
+    expect(openNote).toHaveBeenCalledWith("Plan");
+  });
+
+  it("is read-only: card menus disabled, no Add card, and a drag writes nothing", async () => {
+    const onRewriteNote = vi.fn();
+    const { enqueueSave } = renderBoard("```query\nview: board(status)\n```\n", onRewriteNote);
+    const board = await screen.findByRole("region", { name: "Query board" });
+
+    expect(within(board).queryByRole("button", { name: /Add card/ })).toBeNull();
+    for (const actions of within(board).getAllByRole("button", { name: /^Actions for/ })) {
+      expect(actions).toBeDisabled();
+    }
+    const from = within(board).getByRole("link", { name: "Ship" });
+    const to = within(board).getByRole("region", { name: "todo" });
+    const mouse = { pointerId: 1, pointerType: "mouse", button: 0, isPrimary: true };
+    fireEvent.pointerDown(from, { ...mouse, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(to, { ...mouse, clientX: 60, clientY: 90 });
+    fireEvent.pointerUp(to, { ...mouse, clientX: 60, clientY: 90 });
+    expect(board).not.toHaveClass("kanban-board-dragging");
+    expect(onRewriteNote).not.toHaveBeenCalled();
+    expect(enqueueSave).not.toHaveBeenCalled();
+  });
+
+  it("follows the query sort within a column and caps the total with limit before grouping", async () => {
+    renderBoard("```query\nview: board(status)\nsort: title asc\nlimit: 3\n```\n");
+    const board = await screen.findByRole("region", { name: "Query board" });
+    // Sorted by title: Both, Draft, Elsewhere | Loose, Plan, Ship cut by limit.
+    expect(columnsOf(board)).toEqual([
+      { title: "Todo", cards: ["Draft", "Elsewhere"] },
+      { title: "Multiple values", cards: ["Both"] },
+    ]);
+    expect(screen.getByText("3 of 6 results · 6 cached notes")).toBeInTheDocument();
+  });
+
+  it("names several boards in one note uniquely", async () => {
+    renderBoard("```query\nview: board(status)\n```\n\n```query\nview: board(status: todo)\n```\n");
+    expect(await screen.findByRole("region", { name: "Query board" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Query board 2" })).toBeInTheDocument();
+  });
+
+  it("shows empty declared columns when nothing matches, and the empty state without declared ones", async () => {
+    renderBoard(
+      "```query\nwhere: status = nope\nview: board(status: todo, done)\n```\n\n```query\nwhere: status = nope\nview: board(status)\n```\n",
+    );
+    const board = await screen.findByRole("region", { name: "Query board" });
+    expect(columnsOf(board)).toEqual([
+      { title: "todo", cards: [] },
+      { title: "done", cards: [] },
+    ]);
+    expect(screen.queryByRole("region", { name: "Query board 2" })).toBeNull();
+    expect(screen.getByText("No matching notes.")).toBeInTheDocument();
+  });
+
+  it("shows a parse error like any other query error", async () => {
+    renderBoard("```query\nview: board(tags)\n```\n");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      'cannot group by the built-in field "tags"',
+    );
+  });
+});

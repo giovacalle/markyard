@@ -14,7 +14,9 @@ export type QueryView =
   | { kind: "list" }
   | { kind: "table"; columns: TableColumn[] }
   | { kind: "tasks" }
-  | { kind: "count" };
+  | { kind: "count" }
+  /** Notes grouped into columns by a scalar frontmatter `field`; `values` are declared columns. */
+  | { kind: "board"; field: string; values: string[] };
 
 export interface QuerySort {
   field: string;
@@ -427,7 +429,7 @@ export function parseWhere(input: string): ParseWhereResult {
   return result;
 }
 
-type TableViewResult = { ok: true; view: QueryView } | { ok: false; error: string };
+type ViewResult = { ok: true; view: QueryView } | { ok: false; error: string };
 type ColumnPart = { value: string; quoted: boolean };
 
 /** Validates one `field [as label]` column of `table(...)`. */
@@ -472,7 +474,7 @@ function parseTableColumn(
 }
 
 /** Parses `(col [as label], ...)` after the `table` keyword; quoted parts may contain `,` and `)`. */
-function parseTableView(input: string): TableViewResult {
+function parseTableView(input: string): ViewResult {
   const columns: TableColumn[] = [];
   let parts: ColumnPart[] = [];
   let i = 1; // skip "("
@@ -517,6 +519,114 @@ function parseTableView(input: string): TableViewResult {
   return { ok: true, view: { kind: "table", columns } };
 }
 
+/** Built-in note fields; they shadow frontmatter, so a board cannot group by them. */
+const BUILT_IN_NOTE_FIELDS = new Set(["title", "name", "folder", "path", "modified", "tags"]);
+const BOARD_BARE_RE = /[^\s,()"']/;
+
+/** Parses `(field)` or `(field: v1, v2, "v 3")` after the `board` keyword. */
+function parseBoardView(input: string): ViewResult {
+  const missingField: ViewResult = {
+    ok: false,
+    error: 'Invalid view: "board(...)" requires a field, e.g. "board(status)".',
+  };
+  const unclosed: ViewResult = {
+    ok: false,
+    error: 'Invalid view: missing closing ")" in board(...).',
+  };
+  let i = 1; // skip "("
+  const skipSpace = () => {
+    while (i < input.length && /\s/.test(input[i])) i += 1;
+  };
+  const readBare = (): string => {
+    const start = i;
+    while (i < input.length && BOARD_BARE_RE.test(input[i]) && input[i] !== ":") i += 1;
+    return input.slice(start, i);
+  };
+
+  skipSpace();
+  const field = readBare();
+  if (field.length === 0) {
+    return i >= input.length ? unclosed : missingField;
+  }
+  if (!IDENTIFIER_RE.test(field)) {
+    return { ok: false, error: `Invalid board field "${field}".` };
+  }
+  if (BUILT_IN_NOTE_FIELDS.has(field.toLowerCase())) {
+    return {
+      ok: false,
+      error: `Invalid view: board(...) cannot group by the built-in field "${field}". Use a frontmatter field.`,
+    };
+  }
+  skipSpace();
+
+  const values: string[] = [];
+  if (input[i] === ":") {
+    i += 1;
+    const seen = new Set<string>();
+    for (;;) {
+      skipSpace();
+      if (i >= input.length) return unclosed;
+      const ch = input[i];
+      let value: string;
+      if (ch === '"' || ch === "'") {
+        const literal = readStringLiteral(input, i);
+        if (literal === null) {
+          return { ok: false, error: "Invalid view: unclosed quote in board(...)." };
+        }
+        value = literal.value;
+        i = literal.end;
+      } else if (ch === "(") {
+        return { ok: false, error: 'Invalid view: unexpected "(" in board(...).' };
+      } else {
+        value = readBare();
+        if (value.length === 0 && ch === ")" && values.length === 0) {
+          return {
+            ok: false,
+            error: `Invalid view: empty value list after "${field}:" in board(...).`,
+          };
+        }
+      }
+      if (value.trim().length === 0) {
+        return { ok: false, error: "Invalid view: empty value in board(...)." };
+      }
+      const key = value.toLowerCase();
+      if (seen.has(key)) {
+        return { ok: false, error: `Invalid view: duplicate value "${value}" in board(...).` };
+      }
+      seen.add(key);
+      values.push(value);
+      skipSpace();
+      if (i >= input.length) return unclosed;
+      if (input[i] === ",") {
+        i += 1;
+        continue;
+      }
+      if (input[i] === ")") break;
+      return {
+        ok: false,
+        error: `Invalid view: unexpected "${input[i]}" after "${value}" in board(...); quote values with spaces or commas.`,
+      };
+    }
+  } else if (i >= input.length) {
+    return unclosed;
+  } else if (input[i] !== ")") {
+    return {
+      ok: false,
+      error: `Invalid view: unexpected "${input[i]}" after field "${field}" in board(...).`,
+    };
+  }
+  i += 1; // skip ")"
+
+  const trailing = input.slice(i).trim();
+  if (trailing.length > 0) {
+    return {
+      ok: false,
+      error: `Invalid view: unexpected trailing content "${trailing}" after board(...).`,
+    };
+  }
+  return { ok: true, view: { kind: "board", field, values } };
+}
+
 function parseView(raw: string): { ok: true; view: QueryView } | { ok: false; error: string } {
   const value = stripQuotes(raw);
   const lower = value.toLowerCase();
@@ -531,9 +641,19 @@ function parseView(raw: string): { ok: true; view: QueryView } | { ok: false; er
     }
   }
 
+  if (lower.startsWith("board")) {
+    const rest = value.slice(5).trimStart();
+    if (rest.startsWith("(")) {
+      return parseBoardView(rest);
+    }
+    if (rest.length === 0) {
+      return parseBoardView("()");
+    }
+  }
+
   return {
     ok: false,
-    error: `Invalid view "${value}". Expected "list", "table(col1, col2)", "tasks", or "count".`,
+    error: `Invalid view "${value}". Expected "list", "table(col1, col2)", "board(field)", "tasks", or "count".`,
   };
 }
 
@@ -652,6 +772,9 @@ export function parseQuery(source: string): ParseQueryResult {
     }
     if (parsedView.view.kind === "tasks" && type !== "tasks") {
       return { ok: false, error: 'View "tasks" requires "type: tasks".' };
+    }
+    if (parsedView.view.kind === "board" && type !== "notes") {
+      return { ok: false, error: 'View "board(...)" requires "type: notes".' };
     }
     view = parsedView.view;
   }
@@ -1140,4 +1263,81 @@ export function executeQuery(
   const totalMatched = rows.length;
   const limited = query.limit !== undefined ? rows.slice(0, query.limit) : rows;
   return { type: "tasks", view: query.view, rows: limited, totalMatched };
+}
+
+export interface BoardColumn {
+  /** Unique within the board: `none`, `multiple`, or `value:` plus the lower-cased value. */
+  id: string;
+  /**
+   * `none`: the field is absent or empty; `multiple`: a list of two or more values;
+   * `value`: one value (a one-item list counts as its item).
+   */
+  kind: "none" | "value" | "multiple";
+  /** The declared spelling, else the first spelling seen in query order. */
+  title: string;
+  /** In query order (`sort`, then `limit` before grouping). */
+  rows: NoteQueryRow[];
+}
+
+/** The single value a board groups `value` under, or `none` / `multiple`. */
+function boardValue(
+  value: FieldValue,
+): { kind: "none" } | { kind: "multiple" } | { kind: "value"; value: string } {
+  const items = (Array.isArray(value) ? value : value === undefined ? [] : [String(value)]).filter(
+    (item) => item.trim() !== "",
+  );
+  if (items.length === 0) return { kind: "none" };
+  if (items.length > 1) return { kind: "multiple" };
+  return { kind: "value", value: items[0] };
+}
+
+/**
+ * Groups board rows into columns: "No <field>" first and "Multiple values" last (each only when
+ * non-empty), declared values in order (even empty), then undeclared values sorted. Values group
+ * case-insensitively, as `where: field = value` compares.
+ */
+export function boardColumns(
+  view: Extract<QueryView, { kind: "board" }>,
+  rows: readonly NoteQueryRow[],
+): BoardColumn[] {
+  const none: BoardColumn = { id: "none", kind: "none", title: `No ${view.field}`, rows: [] };
+  const multiple: BoardColumn = {
+    id: "multiple",
+    kind: "multiple",
+    title: "Multiple values",
+    rows: [],
+  };
+  const valueColumn = (title: string): BoardColumn => ({
+    id: `value:${title.toLowerCase()}`,
+    kind: "value",
+    title,
+    rows: [],
+  });
+  const declared = view.values.map(valueColumn);
+  const byKey = new Map(declared.map((column) => [column.title.toLowerCase(), column]));
+  const undeclared: BoardColumn[] = [];
+  for (const row of rows) {
+    const value = boardValue(row.getField(view.field));
+    if (value.kind === "none") {
+      none.rows.push(row);
+    } else if (value.kind === "multiple") {
+      multiple.rows.push(row);
+    } else {
+      const key = value.value.toLowerCase();
+      let column = byKey.get(key);
+      if (column === undefined) {
+        column = valueColumn(value.value);
+        byKey.set(key, column);
+        undeclared.push(column);
+      }
+      column.rows.push(row);
+    }
+  }
+  undeclared.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+  return [
+    ...(none.rows.length > 0 ? [none] : []),
+    ...declared,
+    ...undeclared,
+    ...(multiple.rows.length > 0 ? [multiple] : []),
+  ];
 }

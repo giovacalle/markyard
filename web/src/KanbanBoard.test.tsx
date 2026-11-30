@@ -1,0 +1,91 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { KanbanBoard, type KanbanBoardColumn } from "./components/KanbanBoard";
+
+const MOUSE = { pointerId: 1, pointerType: "mouse", button: 0, isPrimary: true };
+
+function drop(card: Element, target: Element) {
+  fireEvent.pointerDown(card, { ...MOUSE, clientX: 10, clientY: 10 });
+  fireEvent.pointerMove(target, { ...MOUSE, clientX: 40, clientY: 70 });
+  fireEvent.pointerUp(target, { ...MOUSE, clientX: 40, clientY: 70 });
+}
+
+const COLUMNS: KanbanBoardColumn[] = [
+  {
+    id: "todo",
+    title: "Todo",
+    cards: [
+      { id: "a", text: "A", done: false },
+      { id: "b", text: "B", done: false },
+    ],
+  },
+  { id: "doing", title: "Doing", cards: [{ id: "c", text: "C", done: false }] },
+];
+
+function card(board: HTMLElement, id: string): HTMLElement {
+  const element = board.querySelector<HTMLElement>(`[data-kanban-card="${id}"]`);
+  if (element === null) throw new Error(`no card ${id}`);
+  return element;
+}
+
+describe("KanbanBoard slots for other data sources", () => {
+  it("renders a card's content and subtitle in place of its text, naming its actions by them", () => {
+    render(
+      <KanbanBoard
+        label="Board"
+        addCards={false}
+        columns={[
+          {
+            id: "col",
+            title: "Col",
+            cards: [
+              {
+                id: "x",
+                text: "ignored *markdown*",
+                done: false,
+                content: <a href="/x">Note X</a>,
+                subtitle: "Projects/Work",
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    const board = screen.getByRole("region", { name: "Board" });
+    const item = card(board, "x");
+    expect(within(item).getByRole("link", { name: "Note X" })).toBeInTheDocument();
+    expect(within(item).getByText("Projects/Work")).toHaveClass("kanban-card-subtitle");
+    expect(item).not.toHaveTextContent("ignored");
+    expect(within(item).getByRole("button", { name: "Actions for Note X" })).toBeDisabled();
+  });
+
+  it("leaves out the Add card buttons with addCards={false}", () => {
+    render(<KanbanBoard columns={COLUMNS} addCards={false} />);
+    expect(screen.queryByRole("button", { name: /Add card/ })).toBeNull();
+  });
+
+  it("keeps the disabled Add card buttons by default", () => {
+    render(<KanbanBoard columns={COLUMNS} />);
+    expect(screen.getAllByRole("button", { name: /Add card/ })).toHaveLength(2);
+  });
+
+  it("with reorder={false}, a drop targets a column only: no index, no drop on its own column", () => {
+    const onMoveCard = vi.fn(() => true);
+    render(<KanbanBoard columns={COLUMNS} onMoveCard={onMoveCard} reorder={false} />);
+    const board = screen.getByRole("region", { name: "Kanban board" });
+
+    // Over a card of another column: no before-card indicator, the column is the target.
+    fireEvent.pointerDown(card(board, "a"), { ...MOUSE, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(card(board, "c"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(board.querySelector(".kanban-drop-before")).toBeNull();
+    expect(within(board).getByRole("region", { name: "Doing" })).toHaveClass("kanban-drop-end");
+    fireEvent.pointerUp(card(board, "c"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(onMoveCard).toHaveBeenCalledTimes(1);
+    expect(onMoveCard).toHaveBeenLastCalledWith("a", "doing");
+
+    // Within its own column: nothing to do.
+    drop(card(board, "b"), card(board, "a"));
+    drop(card(board, "b"), within(board).getByText("Todo"));
+    expect(onMoveCard).toHaveBeenCalledTimes(1);
+  });
+});

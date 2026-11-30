@@ -9,6 +9,7 @@ import {
 import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type RefObject,
   type SyntheticEvent,
   memo,
@@ -32,6 +33,10 @@ export interface KanbanBoardCard {
   /** Inline Markdown. */
   text: string;
   done: boolean;
+  /** Shown in place of `text`, e.g. a link to a note; it names the card's actions button. */
+  content?: ReactNode;
+  /** A second, quieter line under the card text, e.g. the note's folder. */
+  subtitle?: ReactNode;
 }
 
 export interface KanbanBoardColumn {
@@ -55,6 +60,13 @@ export interface KanbanBoardProps {
   status?: string;
   /** A card whose actions button takes focus, e.g. the card just moved. */
   focusCardId?: string;
+  /**
+   * Whether cards can be reordered within a column (default true). Without it a drop targets a
+   * column only, with no before-card indicator, and `onMoveCard` gets no `toIndex`.
+   */
+  reorder?: boolean;
+  /** Whether columns show an "Add card" button (default true; disabled without `onAddCard`). */
+  addCards?: boolean;
 }
 
 // Board controls sit inside Preview, whose click starts editing; their clicks (and the clicks a
@@ -67,7 +79,8 @@ function stopPropagation(event: SyntheticEvent) {
 interface DropTarget {
   columnId: string;
   beforeCardId?: string;
-  toIndex: number;
+  /** Undefined when the board does not reorder: the card goes where its data source puts it. */
+  toIndex?: number;
 }
 
 const DRAG_THRESHOLD_PX = 4;
@@ -82,10 +95,15 @@ function dropTargetAt(
   board: HTMLElement,
   cardId: string,
   element: EventTarget | null,
+  reorder: boolean,
 ): DropTarget | null {
   if (!(element instanceof Element)) return null;
   const column = element.closest<HTMLElement>("[data-kanban-column]");
   if (column === null || !board.contains(column)) return null;
+  if (!reorder) {
+    const own = column.querySelector(`[data-kanban-card="${CSS.escape(cardId)}"]`) !== null;
+    return own ? null : { columnId: column.dataset.kanbanColumn ?? "" };
+  }
   const before = element.closest<HTMLElement>("[data-kanban-card]")?.dataset.kanbanCard;
   if (before === cardId) return null;
   const ids = Array.from(
@@ -117,6 +135,7 @@ function swallowNextClick() {
 function useCardDrag(
   boardRef: RefObject<HTMLElement | null>,
   onMoveCard: KanbanBoardProps["onMoveCard"],
+  reorder: boolean,
 ) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [target, setTarget] = useState<DropTarget | null>(null);
@@ -175,7 +194,7 @@ function useCardDrag(
         }
         card.style.setProperty(DRAG_X, `${dx}px`);
         card.style.setProperty(DRAG_Y, `${dy}px`);
-        const next = dropTargetAt(board as HTMLElement, cardId, move.target);
+        const next = dropTargetAt(board as HTMLElement, cardId, move.target, reorder);
         // Most moves stay over the same target: no state update, no board re-render.
         if (next?.columnId !== shown?.columnId || next?.beforeCardId !== shown?.beforeCardId) {
           shown = next;
@@ -186,10 +205,14 @@ function useCardDrag(
         if (up.pointerId !== pointerId) return;
         const dragged = phase !== "pending";
         const drop =
-          phase === "dragging" ? dropTargetAt(board as HTMLElement, cardId, up.target) : null;
+          phase === "dragging"
+            ? dropTargetAt(board as HTMLElement, cardId, up.target, reorder)
+            : null;
         end();
         if (dragged) swallowNextClick();
-        if (drop !== null) onMoveCard?.(cardId, drop.columnId, drop.toIndex);
+        if (drop === null) return;
+        if (drop.toIndex === undefined) onMoveCard?.(cardId, drop.columnId);
+        else onMoveCard?.(cardId, drop.columnId, drop.toIndex);
       }
       function onCancel(cancel: PointerEvent) {
         if (cancel.pointerId === pointerId) end();
@@ -208,7 +231,7 @@ function useCardDrag(
       document.addEventListener("keydown", onKeyDown, true);
       endRef.current = end;
     },
-    [boardRef, onMoveCard],
+    [boardRef, onMoveCard, reorder],
   );
 
   return { draggingId, target, onPointerDown };
@@ -297,6 +320,11 @@ const Card = memo(function Card({
 }) {
   const id = useId();
   const actionsRef = useRef<HTMLButtonElement>(null);
+  const text = (
+    <span id={`${id}-text`} className="kanban-card-text">
+      {card.content ?? <InlineMarkdown text={card.text} />}
+    </span>
+  );
   const targets = columns.filter((other) => other.id !== column.id);
   useEffect(() => {
     if (focusActions) actionsRef.current?.focus();
@@ -321,9 +349,14 @@ const Card = memo(function Card({
       {/* Strikethrough alone does not reach assistive tech. */}
       {card.done && <span className="sr-only">Done: </span>}
       {/* The trigger is named by the rendered card text, not its Markdown source. */}
-      <span id={`${id}-text`} className="kanban-card-text">
-        <InlineMarkdown text={card.text} />
-      </span>
+      {card.subtitle === undefined ? (
+        text
+      ) : (
+        <span className="kanban-card-body">
+          {text}
+          <span className="kanban-card-subtitle">{card.subtitle}</span>
+        </span>
+      )}
       <Menu>
         <MenuTrigger
           ref={actionsRef}
@@ -372,9 +405,11 @@ export function KanbanBoard({
   onAddCard,
   status,
   focusCardId,
+  reorder = true,
+  addCards = true,
 }: KanbanBoardProps) {
   const boardRef = useRef<HTMLElement>(null);
-  const { draggingId, target, onPointerDown } = useCardDrag(boardRef, onMoveCard);
+  const { draggingId, target, onPointerDown } = useCardDrag(boardRef, onMoveCard, reorder);
   return (
     <section
       ref={boardRef}
@@ -419,7 +454,7 @@ export function KanbanBoard({
                 ))}
               </ul>
             )}
-            <AddCard column={column} onAddCard={onAddCard} />
+            {addCards && <AddCard column={column} onAddCard={onAddCard} />}
           </section>
         ))}
       </div>

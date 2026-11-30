@@ -11,6 +11,7 @@ import {
 } from "react";
 import { type PkmApi, usePkm } from "../pkm";
 import {
+  boardColumns,
   executeQuery,
   type FieldValue,
   type NoteQueryRow,
@@ -25,6 +26,7 @@ import { useVaultDocuments } from "../useVaultDocuments";
 import { freshNoteText, saveVaultDocument, type VaultDocument } from "../vaultDocuments";
 import { CheckIcon } from "./icons";
 import { InlineMarkdown } from "./InlineMarkdown";
+import { KanbanBoard, type KanbanBoardColumn } from "./KanbanBoard";
 
 interface TextOverride {
   baseText: string;
@@ -154,8 +156,44 @@ function TaskItem({
   );
 }
 
+/** A read-only board of the notes, one card per note: its title link and folder. */
+function QueryBoard({
+  view,
+  rows,
+  pkm,
+  ordinal,
+}: {
+  view: Extract<QueryResult["view"], { kind: "board" }>;
+  rows: NoteQueryRow[];
+  pkm: PkmApi | null;
+  ordinal: number;
+}) {
+  const columns = boardColumns(view, rows).map((column): KanbanBoardColumn => ({
+    id: column.id,
+    title: column.title,
+    cards: column.rows.map((row) => ({
+      id: row.id,
+      text: row.title,
+      done: false,
+      content: <NoteLink id={row.id} title={row.title} pkm={pkm} />,
+      subtitle: row.folder.length > 0 ? row.folder : undefined,
+    })),
+  }));
+  return (
+    <div className="query-block-board">
+      <KanbanBoard
+        label={ordinal > 1 ? `Query board ${ordinal}` : "Query board"}
+        columns={columns}
+        reorder={false}
+        addCards={false}
+      />
+    </div>
+  );
+}
+
 function QueryBlockContent({
   source,
+  ordinal = 1,
   docs,
   pkm,
   syncQueue,
@@ -166,6 +204,7 @@ function QueryBlockContent({
   onContentChange,
 }: {
   source: string;
+  ordinal?: number;
   docs: readonly VaultDocument[] | null;
   pkm: PkmApi | null;
   syncQueue: SyncQueue | null;
@@ -302,8 +341,11 @@ function QueryBlockContent({
             {formatQueryCountLabel(result.type, result.totalMatched)}
           </span>
         </div>
-      ) : result.rows.length === 0 ? (
+      ) : result.rows.length === 0 &&
+        !(result.view.kind === "board" && result.view.values.length > 0) ? (
         <p className="query-block-empty">No matching {result.type}.</p>
+      ) : result.view.kind === "board" && result.type === "notes" ? (
+        <QueryBoard view={result.view} rows={result.rows} pkm={pkm} ordinal={ordinal} />
       ) : result.view.kind === "table" ? (
         <div className="query-block-table-wrap">
           <table className="query-block-table">
@@ -410,6 +452,7 @@ export function QueryVaultDocumentsProvider({
 
 function VaultQueryBlock({
   source,
+  ordinal,
   pkm,
   syncQueue,
   currentNoteText,
@@ -419,6 +462,8 @@ function VaultQueryBlock({
   onContentChange,
 }: {
   source: string;
+  /** 1-based position among the note's query fences, naming each board uniquely. */
+  ordinal?: number;
   pkm: PkmApi | null;
   syncQueue: SyncQueue | null;
   currentNoteText?: string;
@@ -431,6 +476,7 @@ function VaultQueryBlock({
   return (
     <QueryBlockContent
       source={source}
+      ordinal={ordinal}
       docs={docs}
       pkm={pkm}
       syncQueue={syncQueue}
@@ -446,6 +492,7 @@ function VaultQueryBlock({
 /** Renders a declarative ` ```query ` fenced code block live against locally cached notes. */
 export function QueryBlock({
   source,
+  ordinal,
   currentNoteText,
   getCurrentNoteText,
   live,
@@ -453,6 +500,8 @@ export function QueryBlock({
   onContentChange,
 }: {
   source: string;
+  /** 1-based position among the note's query fences, naming each board uniquely. */
+  ordinal?: number;
   currentNoteText?: string;
   getCurrentNoteText?: () => string | undefined;
   live?: boolean;
@@ -468,6 +517,7 @@ export function QueryBlock({
     return (
       <QueryBlockContent
         source={source}
+        ordinal={ordinal}
         docs={sharedDocs}
         pkm={pkm}
         syncQueue={syncQueue}
@@ -483,6 +533,7 @@ export function QueryBlock({
     return (
       <QueryBlockContent
         source={source}
+        ordinal={ordinal}
         docs={[]}
         pkm={pkm}
         syncQueue={syncQueue}
@@ -497,6 +548,7 @@ export function QueryBlock({
   return (
     <VaultQueryBlock
       source={source}
+      ordinal={ordinal}
       pkm={pkm}
       syncQueue={syncQueue}
       currentNoteText={currentNoteText}

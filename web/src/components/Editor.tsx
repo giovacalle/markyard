@@ -1073,10 +1073,11 @@ export function Editor({
       />
       {hasQueryBlocks && (
         <QueryVaultDocumentsProvider enabled={active}>
-          {slots.map((slot) =>
+          {slots.map((slot, index) =>
             createPortal(
               <QueryBlock
                 source={slot.source}
+                ordinal={index + 1}
                 live={slot.mode === "live"}
                 currentNoteText={liveDraft}
                 getCurrentNoteText={readCurrentNoteText}
