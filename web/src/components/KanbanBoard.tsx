@@ -37,12 +37,16 @@ export interface KanbanBoardCard {
   content?: ReactNode;
   /** A second, quieter line under the card text, e.g. the note's folder. */
   subtitle?: ReactNode;
+  /** False keeps the card in place: its actions are disabled and it cannot be dragged. */
+  movable?: boolean;
 }
 
 export interface KanbanBoardColumn {
   id: string;
   title: string;
   cards: readonly KanbanBoardCard[];
+  /** False when no card may move into the column, by menu or by drop; its cards may still leave. */
+  accepts?: boolean;
 }
 
 export interface KanbanBoardProps {
@@ -67,6 +71,8 @@ export interface KanbanBoardProps {
   reorder?: boolean;
   /** Whether columns show an "Add card" button (default true; disabled without `onAddCard`). */
   addCards?: boolean;
+  /** Whether cards can be dragged (default true); without it the card menu is the only move path. */
+  drag?: boolean;
 }
 
 // Board controls sit inside Preview, whose click starts editing; their clicks (and the clicks a
@@ -88,8 +94,8 @@ const DRAG_X = "--kanban-drag-x";
 const DRAG_Y = "--kanban-drag-y";
 
 /**
- * The drop target under `element`, read from the board's `data-kanban-column` and
- * `data-kanban-card` markers; null outside the board's columns or at the card's own place.
+ * The drop target under `element`, read from the board's `data-kanban-column` (accepting columns
+ * only) and `data-kanban-card` markers; null outside them or at the card's own place.
  */
 function dropTargetAt(
   board: HTMLElement,
@@ -305,6 +311,7 @@ const Card = memo(function Card({
   columns,
   onMoveCard,
   focusActions,
+  drag,
   dragging,
   dropBefore,
   onPointerDown,
@@ -314,6 +321,7 @@ const Card = memo(function Card({
   columns: readonly KanbanBoardColumn[];
   onMoveCard: KanbanBoardProps["onMoveCard"];
   focusActions: boolean;
+  drag: boolean;
   dragging: boolean;
   dropBefore: boolean;
   onPointerDown: (event: ReactPointerEvent<HTMLElement>, cardId: string) => void;
@@ -325,14 +333,17 @@ const Card = memo(function Card({
       {card.content ?? <InlineMarkdown text={card.text} />}
     </span>
   );
-  const targets = columns.filter((other) => other.id !== column.id);
+  const movable = onMoveCard !== undefined && card.movable !== false;
+  const targets = movable
+    ? columns.filter((other) => other.id !== column.id && other.accepts !== false)
+    : [];
   useEffect(() => {
     if (focusActions) actionsRef.current?.focus();
   }, [focusActions]);
   const className = [
     "kanban-card",
     card.done && "kanban-card-done",
-    onMoveCard !== undefined && "kanban-card-movable",
+    movable && drag && "kanban-card-movable",
     dragging && "kanban-card-dragging",
     dropBefore && "kanban-drop-before",
   ]
@@ -342,9 +353,9 @@ const Card = memo(function Card({
     <li
       className={className}
       data-kanban-card={card.id}
-      onPointerDown={(event) => onPointerDown(event, card.id)}
+      onPointerDown={movable && drag ? (event) => onPointerDown(event, card.id) : undefined}
       // A card link would otherwise start the browser's own link drag.
-      onDragStart={onMoveCard === undefined ? undefined : (event) => event.preventDefault()}
+      onDragStart={movable && drag ? (event) => event.preventDefault() : undefined}
     >
       {/* Strikethrough alone does not reach assistive tech. */}
       {card.done && <span className="sr-only">Done: </span>}
@@ -364,7 +375,7 @@ const Card = memo(function Card({
           aria-label="Actions for"
           aria-labelledby={`${id}-actions ${id}-text`}
           title="Card actions"
-          disabled={onMoveCard === undefined || targets.length === 0}
+          disabled={targets.length === 0}
           className={`kanban-card-actions ${KANBAN_CARD_ACTIONS_TRIGGER_CLASS}`}
           onClick={stopPropagation}
         >
@@ -407,6 +418,7 @@ export function KanbanBoard({
   focusCardId,
   reorder = true,
   addCards = true,
+  drag = true,
 }: KanbanBoardProps) {
   const boardRef = useRef<HTMLElement>(null);
   const { draggingId, target, onPointerDown } = useCardDrag(boardRef, onMoveCard, reorder);
@@ -426,7 +438,7 @@ export function KanbanBoard({
             key={column.id}
             // Named by the source title: a name taken from the heading follows its CSS uppercase.
             aria-label={column.title}
-            data-kanban-column={column.id}
+            data-kanban-column={column.accepts === false ? undefined : column.id}
             className={
               target?.columnId === column.id && target.beforeCardId === undefined
                 ? "kanban-column kanban-drop-end"
@@ -447,6 +459,7 @@ export function KanbanBoard({
                     columns={columns}
                     onMoveCard={onMoveCard}
                     focusActions={card.id === focusCardId}
+                    drag={drag}
                     dragging={card.id === draggingId}
                     dropBefore={target?.beforeCardId === card.id}
                     onPointerDown={onPointerDown}

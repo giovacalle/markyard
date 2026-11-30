@@ -88,4 +88,73 @@ describe("KanbanBoard slots for other data sources", () => {
     drop(card(board, "b"), within(board).getByText("Todo"));
     expect(onMoveCard).toHaveBeenCalledTimes(1);
   });
+
+  const SOURCE_ONLY: KanbanBoardColumn[] = [
+    { id: "inbox", title: "Inbox", accepts: false, cards: [{ id: "a", text: "A", done: false }] },
+    {
+      id: "todo",
+      title: "Todo",
+      cards: [
+        { id: "b", text: "B", done: false },
+        { id: "pinned", text: "Pinned", done: false, movable: false },
+      ],
+    },
+    { id: "doing", title: "Doing", cards: [] },
+  ];
+
+  it("offers no move into a column that does not accept cards, by menu or by drop", async () => {
+    const onMoveCard = vi.fn(() => true);
+    render(<KanbanBoard columns={SOURCE_ONLY} onMoveCard={onMoveCard} reorder={false} />);
+    const board = screen.getByRole("region", { name: "Kanban board" });
+
+    fireEvent.click(within(board).getByRole("button", { name: "Actions for B" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for B" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Doing"]);
+
+    fireEvent.pointerDown(card(board, "b"), { ...MOUSE, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(card(board, "a"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(within(board).getByRole("region", { name: "Inbox" })).not.toHaveClass("kanban-drop-end");
+    fireEvent.pointerUp(card(board, "a"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(onMoveCard).not.toHaveBeenCalled();
+
+    // Its own cards still move out of it.
+    drop(card(board, "a"), within(board).getByText("Doing"));
+    expect(onMoveCard).toHaveBeenLastCalledWith("a", "doing");
+  });
+
+  it("keeps a card with movable: false in place: disabled actions and no drag", () => {
+    const onMoveCard = vi.fn(() => true);
+    render(<KanbanBoard columns={SOURCE_ONLY} onMoveCard={onMoveCard} reorder={false} />);
+    const board = screen.getByRole("region", { name: "Kanban board" });
+
+    expect(within(board).getByRole("button", { name: "Actions for Pinned" })).toBeDisabled();
+    expect(card(board, "pinned")).not.toHaveClass("kanban-card-movable");
+    expect(card(board, "b")).toHaveClass("kanban-card-movable");
+    fireEvent.pointerDown(card(board, "pinned"), { ...MOUSE, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(within(board).getByText("Doing"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(board).not.toHaveClass("kanban-board-dragging");
+    fireEvent.pointerUp(within(board).getByText("Doing"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(onMoveCard).not.toHaveBeenCalled();
+  });
+
+  it("with drag={false}, cards move through their menu only", async () => {
+    const onMoveCard = vi.fn(() => true);
+    render(<KanbanBoard columns={COLUMNS} onMoveCard={onMoveCard} reorder={false} drag={false} />);
+    const board = screen.getByRole("region", { name: "Kanban board" });
+
+    expect(card(board, "a")).not.toHaveClass("kanban-card-movable");
+    fireEvent.pointerDown(card(board, "a"), { ...MOUSE, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(within(board).getByText("Doing"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(board).not.toHaveClass("kanban-board-dragging");
+    fireEvent.pointerUp(within(board).getByText("Doing"), { ...MOUSE, clientX: 40, clientY: 70 });
+    expect(onMoveCard).not.toHaveBeenCalled();
+
+    fireEvent.click(within(board).getByRole("button", { name: "Actions for A" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Doing" }));
+    expect(onMoveCard).toHaveBeenCalledWith("a", "doing");
+  });
 });

@@ -2,7 +2,7 @@ import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { Editor, type EditorHandle } from "./components/Editor";
@@ -416,6 +416,95 @@ describe("Editor inline query previews integration", () => {
     expect(openNote).toHaveBeenCalledWith("n-alpha");
     expect(within(board).queryByRole("button", { name: /Add card/ })).toBeNull();
     expect(within(done).getByRole("button", { name: "Actions for Alpha" })).toBeDisabled();
+  });
+
+  it("moves query board cards through the card menu only, writing the live draft or the sync queue", async () => {
+    const saved =
+      "---\nstatus: todo\n---\n\n# Self\n\n```query\nview: board(status: todo, done)\n```\n";
+    const other = "---\nstatus: todo\n---\n\n# Other\n";
+    const { queryClient, pkm, syncQueue, enqueueSave } = setupEditorVault(
+      [
+        { id: "n-self", name: "Self.md", text: saved },
+        { id: "n-other", name: "Other.md", text: other },
+      ],
+      "n-self",
+    );
+    const onToggleTask = vi.fn();
+    let live = saved.replace("# Self", "# Self\n\nUnsaved paragraph");
+
+    const { getByTestId } = render(
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext.Provider value={syncQueue}>
+          <PkmContext.Provider value={pkm}>
+            <Editor
+              initialText={live}
+              text={live}
+              onChange={(next) => {
+                live = next;
+              }}
+              onToggleTask={onToggleTask}
+              getFullText={() => live}
+            />
+          </PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>,
+    );
+    const { view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+    const board = await waitFor(() =>
+      within(view.dom).getByRole("region", { name: "Query board" }),
+    );
+    const moveVia = async (title: string, column: string) => {
+      fireEvent.click(within(board).getByRole("button", { name: `Actions for ${title}` }));
+      // The menu opens outside the editor's shadow root.
+      fireEvent.click(await screen.findByRole("menuitem", { name: column }));
+    };
+
+    // No drag inside the editor widget: it would fight CodeMirror's selection and scrolling.
+    const mouse = { pointerId: 1, pointerType: "mouse", button: 0, isPrimary: true };
+    const otherCard = within(board).getByRole("link", { name: "Other" }).closest("li")!;
+    expect(otherCard).not.toHaveClass("kanban-card-movable");
+    const doneColumn = within(board).getByRole("region", { name: "done" });
+    fireEvent.pointerDown(otherCard, { ...mouse, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(doneColumn, { ...mouse, clientX: 60, clientY: 90 });
+    expect(board).not.toHaveClass("kanban-board-dragging");
+    fireEvent.pointerUp(doneColumn, { ...mouse, clientX: 60, clientY: 90 });
+    expect(enqueueSave).not.toHaveBeenCalled();
+
+    await moveVia("Other", "done");
+    expect(enqueueSave).toHaveBeenCalledWith(
+      "n-other",
+      "---\nstatus: done\n---\n\n# Other\n",
+      "rev-n-other",
+      undefined,
+    );
+
+    // The open note is written from the live draft (with its unsaved paragraph), as an undoable edit.
+    await moveVia("Self", "done");
+    expect(onToggleTask).toHaveBeenCalledTimes(1);
+    expect(onToggleTask).toHaveBeenCalledWith(
+      "---\nstatus: done\n---\n\n# Self\n\nUnsaved paragraph\n\n```query\nview: board(status: todo, done)\n```\n",
+    );
+    expect(
+      within(within(board).getByRole("region", { name: "done" })).getByRole("link", {
+        name: "Self",
+      }),
+    ).toBeInTheDocument();
+
+    // The draft changed the field before the board caught up: nothing is written.
+    live = live.replace("status: todo", "status: review");
+    await moveVia("Self", "todo");
+    expect(onToggleTask).toHaveBeenCalledTimes(1);
+    expect(within(board).getByRole("status")).toHaveTextContent(
+      "This note changed before your edit. Try again.",
+    );
+    expect(
+      within(within(board).getByRole("region", { name: "review" })).getByRole("link", {
+        name: "Self",
+      }),
+    ).toBeInTheDocument();
   });
 
   it("names query boards by their position in the note, also after a block is inserted above", async () => {
