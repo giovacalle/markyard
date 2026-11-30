@@ -169,11 +169,15 @@ export function parseFrontmatter(text: string): Frontmatter | null {
   }
 
   const properties: FrontmatterProperty[] = [];
+  // Keys written with no inline value (`key:`), the only ones that can own `- item` lines.
+  const listKeys = new Set<FrontmatterProperty>();
   for (const line of lines.slice(1, close)) {
     // Items may sit at the key's own indent (`key:\n- a`, PyYAML's default style).
     const item = /^\s*-\s+(.*)$/.exec(line);
     const last = properties.at(-1);
     if (item && last) {
+      // `key: value` followed by items is invalid YAML: keep the inline value.
+      if (!listKeys.has(last)) continue;
       const value = isTagKey(last.key) ? cleanTag(item[1]) : unquote(item[1]);
       const existing = Array.isArray(last.value) ? last.value : [];
       if (!isTagKey(last.key) || value !== "") {
@@ -186,7 +190,12 @@ export function parseFrontmatter(text: string): Frontmatter | null {
     const entry = /^([^\s#:][^:]*):(?:\s+(.*))?$/.exec(line);
     if (entry) {
       const key = entry[1].trim();
-      properties.push({ key, value: entry[2] === undefined ? "" : scalarOrList(key, entry[2]) });
+      const property: FrontmatterProperty = {
+        key,
+        value: entry[2] === undefined ? "" : scalarOrList(key, entry[2]),
+      };
+      if (entry[2] === undefined) listKeys.add(property);
+      properties.push(property);
     }
   }
 
@@ -893,11 +902,13 @@ function replaceBlockListProperty(
   prop: EditableFrontmatterProperty,
   items: readonly string[],
 ): string {
-  const firstLineSlice = text.slice(prop.valueStart, prop.blockEnd);
-  const indent = /^([ \t]*)-/.exec(firstLineSlice)?.[1] ?? "  ";
+  // Read the indent from the first item line, and keep anything before it (blank lines).
+  const firstItem = /^([ \t]*)-/m.exec(text.slice(prop.valueStart, prop.blockEnd));
+  const indent = firstItem?.[1] ?? "  ";
   if (items.length > 0) {
+    const itemsStart = prop.valueStart + (firstItem?.index ?? 0);
     const replacement = items.map((item) => `${indent}- ${formatYamlScalar(item)}`).join(fm.eol);
-    return `${text.slice(0, prop.valueStart)}${replacement}${text.slice(prop.blockEnd)}`;
+    return `${text.slice(0, itemsStart)}${replacement}${text.slice(prop.blockEnd)}`;
   }
   // Emptying a block list: if the key line has no trailing comment, collapse to `key: []`.
   const keyLineEnd = text.indexOf(fm.eol, prop.blockStart);

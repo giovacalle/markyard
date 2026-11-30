@@ -204,6 +204,24 @@ describe("indentless block lists", () => {
     expect(parseFrontmatterEditable(mixed)?.properties.map((p) => p.kind)).toEqual(["complex"]);
     expect(setFrontmatterProperty(mixed, 0, "Doing")).toBe(mixed);
   });
+
+  it("keeps the inline value when items follow a key that has one, in queries too", () => {
+    expect(parseFrontmatter("---\nstatus: todo\n- done\n---\n")?.properties).toEqual([
+      { key: "status", value: "todo" },
+    ]);
+    expect(parseFrontmatter("---\nstatus: todo\n  - done\n---\n")?.properties).toEqual([
+      { key: "status", value: "todo" },
+    ]);
+  });
+
+  it("keeps blank lines before the first item and the items' own indent when rewriting", () => {
+    expect(setFrontmatterProperty("---\nstatus:\n\n- todo\n---\n", 0, ["z"])).toBe(
+      "---\nstatus:\n\n- z\n---\n",
+    );
+    expect(setFrontmatterProperty("---\nstatus:\n\n  - todo\n---\n", 0, ["z"])).toBe(
+      "---\nstatus:\n\n  - z\n---\n",
+    );
+  });
 });
 
 describe("splitFrontmatter & joinFrontmatter", () => {
