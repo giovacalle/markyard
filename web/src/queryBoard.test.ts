@@ -129,6 +129,18 @@ describe("boardColumns", () => {
     ]);
   });
 
+  it("treats YAML null and ~ as no value, like where: field does", () => {
+    const nulls = [
+      note("n", ["status: null"], "2026-11-03T00:00:00Z"),
+      note("t", ["status: ~"], "2026-11-02T00:00:00Z"),
+      note("l", ["status: [todo, NULL]"], "2026-11-01T00:00:00Z"),
+    ];
+    expect(board("view: board(status)", nulls)).toEqual([
+      { kind: "none", title: "No status", cards: ["n", "t"] },
+      { kind: "value", title: "todo", cards: ["l"] },
+    ]);
+  });
+
   it("leaves out the special columns when they would be empty", () => {
     const plain = docs.filter((doc) => ["a", "b", "d"].includes(doc.id));
     expect(board("view: board(status)", plain).map((column) => column.kind)).toEqual([

@@ -1283,8 +1283,9 @@ export interface BoardColumn {
 function boardValue(
   value: FieldValue,
 ): { kind: "none" } | { kind: "multiple" } | { kind: "value"; value: string } {
+  // YAML `null` and `~` mean no value, as for `where: field` (isTruthyField).
   const items = (Array.isArray(value) ? value : value === undefined ? [] : [String(value)]).filter(
-    (item) => item.trim() !== "",
+    (item) => !["", "null", "~"].includes(item.trim().toLowerCase()),
   );
   if (items.length === 0) return { kind: "none" };
   if (items.length > 1) return { kind: "multiple" };
