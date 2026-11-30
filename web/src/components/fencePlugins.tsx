@@ -39,10 +39,17 @@ export const PreviewNoteContext = createContext<{
   latest: { text: string };
 }>({ text: "", latest: { text: "" } });
 
-function PreviewQueryBlock({ source }: FencePluginProps) {
+function PreviewQueryBlock({ source, ordinal }: FencePluginProps) {
   // Built-in exception to `rewrite-own-fence`: query toggles tasks anywhere in the current note.
   const { text, onRewriteNote } = useContext(PreviewNoteContext);
-  return <QueryBlock source={source} currentNoteText={text} onToggleTask={onRewriteNote} />;
+  return (
+    <QueryBlock
+      source={source}
+      ordinal={ordinal}
+      currentNoteText={text}
+      onToggleTask={onRewriteNote}
+    />
+  );
 }
 
 export const FENCE_PLUGINS: readonly FencePlugin[] = [

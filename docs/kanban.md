@@ -2,6 +2,8 @@
 
 A ```` ```kanban ```` fenced block renders as a board of columns and cards in **Preview** mode. The board is plain Markdown inside the fence, so the note stays readable in Google Drive, Obsidian, or any other editor.
 
+To see notes as cards grouped by a frontmatter field (for example `status`) instead, use a query block with `view: board(status)`; see [Templates & Declarative Query Blocks](templates-and-queries.md#views).
+
 ## Format
 
 ````markdown

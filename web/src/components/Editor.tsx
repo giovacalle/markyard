@@ -1077,6 +1077,7 @@ export function Editor({
             createPortal(
               <QueryBlock
                 source={slot.source}
+                ordinal={slot.ordinal}
                 live={slot.mode === "live"}
                 currentNoteText={liveDraft}
                 getCurrentNoteText={readCurrentNoteText}

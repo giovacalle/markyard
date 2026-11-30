@@ -70,7 +70,7 @@ tags: [daily]
 
 ## Declarative Query Blocks
 
-Add a fenced ```` ```query ```` code block to any Markdown note to render live lists, tables, interactive task lists, or counts in Preview mode and inline inside Edit mode. Queries are purely declarative (no JavaScript evaluation) and run locally over your cached vault notes.
+Add a fenced ```` ```query ```` code block to any Markdown note to render live lists, tables, boards, interactive task lists, or counts in Preview mode and inline inside Edit mode. Queries are purely declarative (no JavaScript evaluation) and run locally over your cached vault notes.
 
 ### Edit mode (Live Preview)
 
@@ -91,7 +91,7 @@ Each line is a `key: value` pair (keys are case-insensitive; blank lines and `#`
 | `where` | Yes | All items | Boolean filter expression (see below) |
 | `sort` | Yes | `modified desc` (`notes`) or `due asc` (`tasks`) | `<field> [asc\|desc]`; missing values always sort last |
 | `limit` | Yes | Unlimited | Positive integer capping the number of displayed results |
-| `view` | Yes | `list` (`notes`) or `tasks` (`tasks`) | Output format: `list`, `table(col1 [as label], col2, ...)`, `tasks`, or `count` |
+| `view` | Yes | `list` (`notes`) or `tasks` (`tasks`) | Output format: `list`, `table(col1 [as label], col2, ...)`, `board(field [: v1, v2, ...])`, `tasks`, or `count` |
 
 ### `where` filter syntax
 
@@ -132,6 +132,13 @@ Expressions support operator precedence **`OR` < `AND` < `NOT` < `(...)`** (keyw
 - **`list`**: Compact list of clickable note links with folder subtitles (or task items when `type: tasks`).
 - **`table(col1, col2, ...)`**: Responsive table with the requested columns. A `title` column renders as clickable note links, `tags` renders as pills, `modified` formats as `YYYY-MM-DD`, and missing values display as `—`. Any column can be given a custom display header with case-insensitive `as` using an unquoted word or a single/double-quoted label (commas, spaces, and parentheses are allowed inside quotes; quotes escape like `where` strings: `\"` or `''`, and a literal backslash is `\\`)—for example, `view: table(title as "Project", status as Status, modified as "Updated")`. Special cell formatting continues to follow the underlying field name.
 - **`tasks`** (requires `type: tasks`): Interactive checklist with optional `@YYYY-MM-DD` due badges and source note links. Checking or unchecking a task updates the view immediately and saves the change back to the source note through the sync queue (and records an undoable edit when toggling a task inside the active note in Edit mode). If the note changed since the results were drawn, the click writes nothing and the results refresh.
+- **`board(field)`** or **`board(field: v1, v2, "v 3")`** (`type: notes` only): A read-only board of the matching notes, one column per value of a frontmatter `field` (for example `status`). Each card shows the note title as a link that opens it, with its folder underneath. Columns:
+  - Declared values come first, in the order given, and show even when no note has them. Values that notes have but the list does not declare follow them, sorted alphabetically. Without a declaration, the columns are the values present, sorted alphabetically.
+  - Values group case-insensitively, like `where: field = value`. A column shows the declared spelling, otherwise the first spelling met in query order.
+  - **No *field*** comes first, for notes where the field is missing, empty, `null` or `~`; **Multiple values** comes last, for notes listing two or more values. Each shows only when it holds a card. A one-item list (`status: [todo]`) counts as its value. To hide notes without the field, filter with `where: <field>`.
+  - Cards follow the query `sort` inside each column (default `modified desc`); `limit` caps the total before the notes are grouped.
+  - Quote a value that contains spaces or commas, like `table(... as "...")` labels. The field must be a frontmatter property: `title`, `name`, `folder`, `path`, `modified` and `tags` are built-in fields and are rejected.
+  - Assistive tech names the board "Query board", or "Query board N" when it is the Nth query block of the note, so several boards in one note stay distinct. Cards cannot be moved yet.
 - **`count`**: Clean numeric summary card showing how many notes or tasks match the query.
 
 ### Examples
@@ -144,6 +151,16 @@ from: Projects
 where: status = "active" AND NOT #archived
 sort: priority asc
 view: table(title, status, priority, tags, modified)
+```
+````
+
+#### Projects by status
+
+````markdown
+```query
+from: Projects
+sort: priority asc
+view: board(status: todo, "in progress", done)
 ```
 ````
 

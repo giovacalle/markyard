@@ -210,6 +210,12 @@
   .markdown-preview .kanban-card-text {
     @apply min-w-0 flex-1;
   }
+  .markdown-preview .kanban-card-body {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+  .markdown-preview .kanban-card-subtitle {
+    @apply truncate text-xs text-neutral-500 dark:text-neutral-400;
+  }
   .markdown-preview .kanban-card-actions {
     @apply shrink-0 disabled:cursor-not-allowed disabled:opacity-40;
   }
@@ -243,6 +249,9 @@
   }
   .markdown-preview .query-block {
     @apply overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50/70 dark:border-neutral-800 dark:bg-neutral-900/50;
+  }
+  .markdown-preview .query-block-board {
+    @apply px-3.5 py-2.5;
   }
   .markdown-preview .query-block-error {
     @apply space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300;

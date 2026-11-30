@@ -380,6 +380,95 @@ describe("Editor inline query previews integration", () => {
     expect(within(row).getByText("#work")).toBeInTheDocument();
   });
 
+  it("renders a read-only query board in the editor widget", async () => {
+    const doc = "# Self\n\n```query\nwhere: status\nview: board(status: todo, done)\n```\n";
+    const alpha = "---\nstatus: Done\n---\n\n# Alpha\n";
+    const { queryClient, pkm, syncQueue, openNote } = setupEditorVault(
+      [
+        { id: "n-self", name: "Self.md", text: doc },
+        { id: "n-alpha", name: "Alpha.md", text: alpha },
+      ],
+      "n-self",
+    );
+
+    const { getByTestId } = render(
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext.Provider value={syncQueue}>
+          <PkmContext.Provider value={pkm}>
+            <Editor initialText={doc} text={doc} onChange={vi.fn()} getFullText={() => doc} />
+          </PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    const { view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+
+    const board = await waitFor(() =>
+      within(view.dom).getByRole("region", { name: "Query board" }),
+    );
+    expect(within(board).getByRole("region", { name: "todo" })).toHaveTextContent("No cards");
+    const done = within(board).getByRole("region", { name: "done" });
+    fireEvent.click(within(done).getByRole("link", { name: "Alpha" }));
+    expect(openNote).toHaveBeenCalledWith("n-alpha");
+    expect(within(board).queryByRole("button", { name: /Add card/ })).toBeNull();
+    expect(within(done).getByRole("button", { name: "Actions for Alpha" })).toBeDisabled();
+  });
+
+  it("names query boards by their position in the note, also after a block is inserted above", async () => {
+    const fence = (value: string) =>
+      `\`\`\`query\nwhere: status = ${value}\nview: board(status: ${value})\n\`\`\`\n`;
+    const doc = `# Self\n\n${fence("alpha")}\n${fence("beta")}`;
+    const { queryClient, pkm, syncQueue } = setupEditorVault(
+      [{ id: "n-self", name: "Self.md", text: doc }],
+      "n-self",
+    );
+
+    const { getByTestId } = render(
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext.Provider value={syncQueue}>
+          <PkmContext.Provider value={pkm}>
+            <Editor initialText={doc} text={doc} onChange={vi.fn()} getFullText={() => doc} />
+          </PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    const { view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+    const boardNames = () =>
+      within(view.dom)
+        .getAllByRole("region", { name: /^Query board/ })
+        .map((board) => [
+          board.getAttribute("aria-label"),
+          within(board).getAllByRole("region")[0].getAttribute("aria-label"),
+        ]);
+
+    await waitFor(() =>
+      expect(boardNames()).toEqual([
+        ["Query board", "alpha"],
+        ["Query board 2", "beta"],
+      ]),
+    );
+
+    act(() => {
+      view.dispatch({ changes: { from: "# Self\n\n".length, insert: `${fence("gamma")}\n` } });
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+
+    await waitFor(() =>
+      expect(boardNames()).toEqual([
+        ["Query board", "gamma"],
+        ["Query board 2", "alpha"],
+        ["Query board 3", "beta"],
+      ]),
+    );
+  });
+
   it("updates open-note results as the live draft changes in the editor and keeps focus on accepted toggle", async () => {
     const text = "- [ ] A\n- [ ] B\n\n```query\ntype: tasks\n```\n";
     const { queryClient, pkm, syncQueue } = setupEditorVault(

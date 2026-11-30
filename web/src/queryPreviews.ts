@@ -30,6 +30,8 @@ export interface QueryWidgetSlot {
   readonly dom: HTMLElement;
   readonly source: string;
   readonly mode: QueryWidgetMode;
+  /** 1-based position among the note's query fences, in document order (matches Preview). */
+  readonly ordinal: number;
 }
 
 /**
@@ -51,26 +53,31 @@ export class QueryWidgetRegistry {
 
   readonly getSnapshot = (): readonly QueryWidgetSlot[] => this.snapshot;
 
-  mount(dom: HTMLElement, source: string, mode: QueryWidgetMode): void {
+  mount(dom: HTMLElement, source: string, mode: QueryWidgetMode, ordinal: number): void {
     const existing = this.slots.get(dom);
-    if (existing !== undefined && existing.source === source && existing.mode === mode) {
+    if (
+      existing !== undefined &&
+      existing.source === source &&
+      existing.mode === mode &&
+      existing.ordinal === ordinal
+    ) {
       return;
     }
     const key = existing?.key ?? this.nextKey++;
-    this.slots.set(dom, { key, dom, source, mode });
+    this.slots.set(dom, { key, dom, source, mode, ordinal });
     this.emit();
   }
 
-  update(dom: HTMLElement, source: string, mode: QueryWidgetMode): void {
+  update(dom: HTMLElement, source: string, mode: QueryWidgetMode, ordinal: number): void {
     const existing = this.slots.get(dom);
     if (existing === undefined) {
-      this.mount(dom, source, mode);
+      this.mount(dom, source, mode, ordinal);
       return;
     }
-    if (existing.source === source && existing.mode === mode) {
+    if (existing.source === source && existing.mode === mode && existing.ordinal === ordinal) {
       return;
     }
-    this.slots.set(dom, { key: existing.key, dom, source, mode });
+    this.slots.set(dom, { key: existing.key, dom, source, mode, ordinal });
     this.emit();
   }
 
@@ -142,12 +149,15 @@ class QueryPreviewWidget extends WidgetType {
   constructor(
     readonly source: string,
     readonly mode: QueryWidgetMode,
+    readonly ordinal: number,
   ) {
     super();
   }
 
   eq(other: QueryPreviewWidget): boolean {
-    return other.source === this.source && other.mode === this.mode;
+    return (
+      other.source === this.source && other.mode === this.mode && other.ordinal === this.ordinal
+    );
   }
 
   get estimatedHeight(): number {
@@ -170,7 +180,7 @@ class QueryPreviewWidget extends WidgetType {
 
     const registry = view.state.facet(queryWidgetRegistry);
     widgetMounts.set(container, { header, body, mode: this.mode, registry });
-    registry?.mount(body, this.source, this.mode);
+    registry?.mount(body, this.source, this.mode, this.ordinal);
     return container;
   }
 
@@ -185,7 +195,7 @@ class QueryPreviewWidget extends WidgetType {
       populateHeader(dom, mount.header, this.mode, view);
       mount.mode = this.mode;
     }
-    mount.registry?.update(mount.body, this.source, this.mode);
+    mount.registry?.update(mount.body, this.source, this.mode, this.ordinal);
     view.requestMeasure();
     return true;
   }
@@ -233,6 +243,8 @@ const SKIP_NODES = new Set([
 function buildDecorations(state: EditorState): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const selection = state.selection.ranges;
+  // Query fences are visited in document order, so this numbers them like Preview does.
+  let ordinal = 0;
 
   syntaxTree(state).iterate({
     enter(ref) {
@@ -256,6 +268,7 @@ function buildDecorations(state: EditorState): DecorationSet {
       if (token !== "query") {
         return false;
       }
+      ordinal += 1;
 
       // Join Lezer `CodeText` children so blockquote prefixes (`> `) are cleanly excluded.
       const source = node
@@ -276,7 +289,7 @@ function buildDecorations(state: EditorState): DecorationSet {
       if (editing || !isTopLevel) {
         ranges.push(
           Decoration.widget({
-            widget: new QueryPreviewWidget(source, "live"),
+            widget: new QueryPreviewWidget(source, "live", ordinal),
             block: true,
             side: 1,
           }).range(closeLine.to),
@@ -284,7 +297,7 @@ function buildDecorations(state: EditorState): DecorationSet {
       } else {
         ranges.push(
           Decoration.replace({
-            widget: new QueryPreviewWidget(source, "collapsed"),
+            widget: new QueryPreviewWidget(source, "collapsed", ordinal),
             block: true,
           }).range(replaceFrom, replaceTo),
         );
@@ -766,6 +779,101 @@ const QUERY_PREVIEW_THEME = EditorView.theme({
     fontSize: "0.875rem",
     lineHeight: "1.25rem",
     color: "var(--cm-quote, #525252)",
+  },
+  // Query board (`view: board(...)`): the shared KanbanBoard, read-only here.
+  ".cm-query-widget .query-block .query-block-board": {
+    padding: "0.625rem 0.875rem",
+  },
+  ".cm-query-widget .query-block .kanban-status:empty": {
+    display: "none",
+  },
+  ".cm-query-widget .query-block .kanban-columns": {
+    display: "flex",
+    gap: "0.75rem",
+    overflowX: "auto",
+    paddingBottom: "0.25rem",
+  },
+  ".cm-query-widget .query-block .kanban-column": {
+    display: "flex",
+    flexDirection: "column",
+    gap: "0.5rem",
+    width: "14rem",
+    flexShrink: "0",
+    borderRadius: "0.5rem",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "var(--cm-popup-border, #e5e5e5)",
+    backgroundColor: "color-mix(in srgb, var(--cm-code-bg, #f5f5f5) 60%, transparent)",
+    padding: "0.5rem",
+  },
+  ".cm-query-widget .query-block .kanban-column-title": {
+    padding: "0 0.25rem",
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+    fontWeight: "600",
+    letterSpacing: "0.025em",
+    textTransform: "uppercase",
+    color: "var(--cm-quote, #525252)",
+  },
+  ".cm-query-widget .query-block .kanban-column-empty": {
+    padding: "0 0.25rem",
+    fontSize: "0.875rem",
+    lineHeight: "1.25rem",
+    color: "var(--cm-quote, #525252)",
+  },
+  ".cm-query-widget .query-block .kanban-cards": {
+    display: "flex",
+    flexDirection: "column",
+    gap: "0.5rem",
+  },
+  ".cm-query-widget .query-block .kanban-card": {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: "0.25rem",
+    borderRadius: "0.375rem",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "var(--cm-popup-border, #e5e5e5)",
+    backgroundColor: "var(--cm-popup-bg, #ffffff)",
+    padding: "0.5rem 0.625rem",
+    fontSize: "0.875rem",
+    lineHeight: "1.25rem",
+    overflowWrap: "break-word",
+  },
+  ".cm-query-widget .query-block .kanban-card-body": {
+    display: "flex",
+    flexDirection: "column",
+    minWidth: "0",
+    flex: "1 1 0%",
+  },
+  ".cm-query-widget .query-block .kanban-card-text": {
+    minWidth: "0",
+    flex: "1 1 0%",
+  },
+  ".cm-query-widget .query-block .kanban-card-subtitle": {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+    color: "var(--cm-quote, #525252)",
+  },
+  ".cm-query-widget .query-block .kanban-card-actions": {
+    display: "inline-flex",
+    flexShrink: "0",
+    padding: "0.125rem",
+    borderRadius: "0.25rem",
+    backgroundColor: "transparent",
+    color: "var(--cm-quote, #525252)",
+    cursor: "pointer",
+  },
+  ".cm-query-widget .query-block .kanban-card-actions:disabled": {
+    cursor: "not-allowed",
+    opacity: "0.4",
+  },
+  ".cm-query-widget .query-block .kanban-card-actions svg": {
+    width: "0.875rem",
+    height: "0.875rem",
   },
   ".cm-query-widget .query-block .query-block-meta": {
     margin: "0",
