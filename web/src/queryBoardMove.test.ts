@@ -11,6 +11,12 @@ describe("moveBoardCard", () => {
     );
   });
 
+  it("reads a value past its inline comment and keeps the comment byte-exactly", () => {
+    expect(
+      moveBoardCard("---\nstatus: todo  # c\n---\n", "status", "value:todo", "In progress"),
+    ).toEqual(moved("---\nstatus: In progress  # c\n---\n"));
+  });
+
   it("matches the field and the rendered value case-insensitively", () => {
     expect(moveBoardCard("---\nStatus: TODO\n---\n", "status", "value:todo", "Done")).toEqual(
       moved("---\nStatus: Done\n---\n"),

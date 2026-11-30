@@ -138,6 +138,14 @@ function dedupeTags(tags: readonly string[]): string[] {
   return out;
 }
 
+/**
+ * Drops a YAML inline comment (` #...`) from a raw value, as `parseFrontmatterEditable` does. A tag
+ * key keeps its `#`s: `tags: a #b` is two tags, since `#b` is tag syntax.
+ */
+function withoutComment(key: string, raw: string): string {
+  return isTagKey(key) ? raw : stripInlineComment(raw).value;
+}
+
 function scalarOrList(key: string, raw: string): string | string[] {
   const value = raw.trim();
   const isTags = isTagKey(key);
@@ -178,7 +186,9 @@ export function parseFrontmatter(text: string): Frontmatter | null {
     if (item && last) {
       // `key: value` followed by items is invalid YAML: keep the inline value.
       if (!listKeys.has(last)) continue;
-      const value = isTagKey(last.key) ? cleanTag(item[1]) : unquote(item[1]);
+      const value = isTagKey(last.key)
+        ? cleanTag(item[1])
+        : unquote(stripInlineComment(item[1]).value);
       const existing = Array.isArray(last.value) ? last.value : [];
       if (!isTagKey(last.key) || value !== "") {
         last.value = [...existing, value];
@@ -190,11 +200,13 @@ export function parseFrontmatter(text: string): Frontmatter | null {
     const entry = /^([^\s#:][^:]*):(?:\s+(.*))?$/.exec(line);
     if (entry) {
       const key = entry[1].trim();
+      const raw = entry[2] === undefined ? "" : withoutComment(key, entry[2]).trim();
       const property: FrontmatterProperty = {
         key,
-        value: entry[2] === undefined ? "" : scalarOrList(key, entry[2]),
+        value: entry[2] === undefined ? "" : scalarOrList(key, raw),
       };
-      if (entry[2] === undefined) listKeys.add(property);
+      // `key: # comment` has no value either, so it can own `- item` lines.
+      if (raw === "") listKeys.add(property);
       properties.push(property);
     }
   }

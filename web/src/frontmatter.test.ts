@@ -46,6 +46,52 @@ describe("parseFrontmatter", () => {
     ]);
   });
 
+  it("drops a ` #` inline comment from plain scalars, flow lists, and block list items", () => {
+    const text = [
+      "---",
+      "status: todo # c",
+      "spaced: todo\t\t#c",
+      "empty: # only a comment",
+      "  - first",
+      "list: [a, b] # c",
+      "items:",
+      "  - one # c",
+      "  - two",
+      "---",
+    ].join("\n");
+    expect(parseFrontmatter(text)?.properties).toEqual([
+      { key: "status", value: "todo" },
+      { key: "spaced", value: "todo" },
+      { key: "empty", value: ["first"] },
+      { key: "list", value: ["a", "b"] },
+      { key: "items", value: ["one", "two"] },
+    ]);
+  });
+
+  it("keeps `#` inside quoted values and `#` with no space before it", () => {
+    const text = [
+      "---",
+      'double: "a # b"',
+      "single: 'a # b' # c",
+      "glued: a#b",
+      "color: x#fff #c",
+      "---",
+    ].join("\n");
+    expect(parseFrontmatter(text)?.properties).toEqual([
+      { key: "double", value: "a # b" },
+      { key: "single", value: "a # b" },
+      { key: "glued", value: "a#b" },
+      { key: "color", value: "x#fff" },
+    ]);
+  });
+
+  it("reads `#word` in a tag key's value as a tag, not a comment", () => {
+    expect(parseFrontmatter("---\ntags: a #b\nkeywords:\n  - #c\n---\n")?.properties).toEqual([
+      { key: "tags", value: ["a", "b"] },
+      { key: "keywords", value: ["c"] },
+    ]);
+  });
+
   it("strips leading `#` from tag values across inline bracket lists and block lists", () => {
     const inline = '---\ntags: [#alpha, "#beta", gamma]\n---\n';
     expect(parseFrontmatter(inline)?.properties).toEqual([
@@ -349,6 +395,7 @@ describe("surgical frontmatter mutations", () => {
 
     let next = setFrontmatterProperty(text, 0, "done");
     expect(next).toContain("status: done  # keep inline");
+    expect(parseFrontmatter(next)?.properties[0]).toEqual({ key: "status", value: "done" });
 
     next = setFrontmatterProperty(next, 1, "filled");
     expect(next).toContain("empty: filled # keep empty comment");

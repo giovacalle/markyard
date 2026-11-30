@@ -806,6 +806,39 @@ describe("Query board via Preview", () => {
       expect(within(board).getByRole("status")).toBeEmptyDOMElement();
     });
 
+    it("reads a value past its inline comment, and a move keeps the comment and lands in the chosen column", async () => {
+      const notes: FixtureNote[] = [card("Commented", WORK, "todo # c", 24)];
+      const filtered = renderBoard("```query\nwhere: status = todo\nview: board(status)\n```\n", {
+        notes,
+      });
+      expect(columnsOf(await screen.findByRole("region", { name: "Query board" }))).toEqual([
+        { title: "todo", cards: ["Commented"] },
+      ]);
+      filtered.unmount();
+
+      const { enqueueSave } = renderBoard("```query\nview: board(status: todo, review)\n```\n", {
+        onRewriteNote: vi.fn(),
+        notes,
+      });
+      const board = await screen.findByRole("region", { name: "Query board" });
+      expect(columnsOf(board)).toEqual([
+        { title: "todo", cards: ["Commented"] },
+        { title: "review", cards: [] },
+      ]);
+
+      await moveVia(board, "Commented", "review");
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "Commented",
+        "---\nstatus: review # c\n---\n\n# Commented\n",
+        "rev-Commented",
+        undefined,
+      );
+      expect(columnsOf(board)).toEqual([
+        { title: "todo", cards: [] },
+        { title: "review", cards: ["Commented"] },
+      ]);
+    });
+
     it("moves another note's card by dragging it to a column", async () => {
       const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
       const board = await screen.findByRole("region", { name: "Query board" });
