@@ -121,6 +121,9 @@ describe("parseQuery board view", () => {
     ["view: board(status; owner) extra", /trailing content "extra" after board/],
     ["view: board(status; priority, Title)", /"Title" is already shown as the card title/],
     ["view: board(Status; status)", /"status" is already shown as the card's column/],
+    ["view: board(status; a; b)", /only one ";" is allowed in board/],
+    ["view: board(status;; a)", /only one ";" is allowed in board/],
+    ["view: board(status: todo; a;b)", /only one ";" is allowed in board/],
   ])("rejects %j", (source, error) => {
     const res = parseQuery(source);
     expect(res.ok).toBe(false);

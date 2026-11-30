@@ -700,6 +700,7 @@ describe("Query board via Preview", () => {
         20,
       ),
       withFrontmatter("Sparse", ["status: todo", "priority: ~", "owner: []", "tags: [null]"], 19),
+      withFrontmatter("Absent", ["status: todo", "owner: null", "due:"], 18),
     ];
     const fieldsOf = (board: HTMLElement, title: string) => {
       const item = within(board).getByRole("link", { name: title }).closest("li");
@@ -735,10 +736,12 @@ describe("Query board via Preview", () => {
     });
 
     it("shows no field list on a card that has none of the fields", async () => {
-      renderBoard("```query\nview: board(status; priority, owner)\n```\n", { notes: NOTES });
+      renderBoard("```query\nview: board(status; priority, owner, due)\n```\n", { notes: NOTES });
       const board = await screen.findByRole("region", { name: "Query board" });
       expect(fieldsOf(board, "Full")?.terms).toEqual(["priority", "owner"]);
       expect(fieldsOf(board, "Sparse")).toBeNull();
+      // An absent key, a plain null and an empty value are left out too.
+      expect(fieldsOf(board, "Absent")).toBeNull();
     });
   });
 
@@ -890,6 +893,50 @@ describe("Query board via Preview", () => {
       expect(columnsOf(board)).toEqual([
         { title: "todo", cards: [] },
         { title: "review", cards: ["Commented"] },
+      ]);
+    });
+
+    it("moves a card that shows fields, dragged by a field value or through its menu", async () => {
+      const withPriority = (id: string, priority: string, day: number) => ({
+        ...card(id, WORK, null, day),
+        text: `---\nstatus: todo\npriority: ${priority}\n---\n\n# ${id}\n`,
+      });
+      const { enqueueSave } = renderBoard(
+        "```query\nfrom: Work\nview: board(status: todo, review, doing; priority)\n```\n",
+        {
+          onRewriteNote: vi.fn(),
+          notes: [withPriority("High", "high", 21), withPriority("Low", "low", 20)],
+        },
+      );
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      const from = within(board).getByText("high");
+      expect(from.tagName).toBe("DD");
+      const to = within(board).getByRole("region", { name: "review" });
+      fireEvent.pointerDown(from, { ...MOUSE, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(to, { ...MOUSE, clientX: 60, clientY: 90 });
+      expect(board).toHaveClass("kanban-board-dragging");
+      fireEvent.pointerUp(to, { ...MOUSE, clientX: 60, clientY: 90 });
+      fireEvent.click(to);
+      expect(enqueueSave).toHaveBeenLastCalledWith(
+        "High",
+        "---\nstatus: review\npriority: high\n---\n\n# High\n",
+        "rev-High",
+        undefined,
+      );
+
+      await moveVia(board, "Low", "doing");
+      expect(enqueueSave).toHaveBeenLastCalledWith(
+        "Low",
+        "---\nstatus: doing\npriority: low\n---\n\n# Low\n",
+        "rev-Low",
+        undefined,
+      );
+      expect(enqueueSave).toHaveBeenCalledTimes(2);
+      expect(columnsOf(board)).toEqual([
+        { title: "todo", cards: [] },
+        { title: "review", cards: ["High"] },
+        { title: "doing", cards: ["Low"] },
       ]);
     });
 

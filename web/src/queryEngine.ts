@@ -442,17 +442,24 @@ interface ColumnListSyntax {
   entry: string;
   /** The error for a list that closes with no entry. */
   emptyList: string;
+  /** What an empty entry is called, e.g. "column name". */
+  emptyEntry: string;
+  /** The error for an unquoted `;` in the list, when `;` cannot appear there. */
+  semicolon?: string;
 }
 
 const TABLE_COLUMNS: ColumnListSyntax = {
   view: "table",
   entry: "table column",
   emptyList: 'Invalid view: "table()" requires at least one column.',
+  emptyEntry: "column name",
 };
 const BOARD_CARD_FIELDS: ColumnListSyntax = {
   view: "board",
   entry: "card field",
   emptyList: 'Invalid view: no card field after ";" in board(...).',
+  emptyEntry: "card field",
+  semicolon: 'Invalid view: only one ";" is allowed in board(...); quote values that contain ";".',
 };
 
 /** Validates one `field [as label]` entry of a column list. */
@@ -462,8 +469,10 @@ function parseColumn(
 ): { ok: true; column: TableColumn } | { ok: false; error: string } {
   const [field, as, alias, extra] = parts;
   if (field === undefined) {
-    const empty = syntax.view === "table" ? "column name" : syntax.entry;
-    return { ok: false, error: `Invalid view: empty ${empty} in ${syntax.view}(...).` };
+    return {
+      ok: false,
+      error: `Invalid view: empty ${syntax.emptyEntry} in ${syntax.view}(...).`,
+    };
   }
   if (!IDENTIFIER_RE.test(field.value)) {
     return { ok: false, error: `Invalid ${syntax.entry} "${field.value}".` };
@@ -535,9 +544,12 @@ function parseColumnList(
       i = literal.end;
     } else if (ch === "(") {
       return { ok: false, error: `Invalid view: unexpected "(" in ${syntax.view}(...).` };
+    } else if (ch === ";" && syntax.semicolon !== undefined) {
+      return { ok: false, error: syntax.semicolon };
     } else {
       const wordStart = i;
-      while (i < input.length && !/[\s,()"']/.test(input[i])) i += 1;
+      const wordEnd = syntax.semicolon === undefined ? /[\s,()"']/ : /[\s,()"';]/;
+      while (i < input.length && !wordEnd.test(input[i])) i += 1;
       parts.push({ value: input.slice(wordStart, i), quoted: false });
     }
   }
@@ -945,10 +957,8 @@ function isNoValue(text: string): boolean {
 
 /** Whether a field holds a value: absent, empty, `null` and `~` (or a list of only those) do not. */
 export function hasFieldValue(value: FieldValue): boolean {
-  if (value === undefined) return false;
-  if (typeof value === "string") return !isNoValue(value);
-  if (Array.isArray(value)) return value.some((item) => !isNoValue(item));
-  return true;
+  // The same test as a board's "No <field>" column, so the two cannot drift apart.
+  return boardValue(value).kind !== "none";
 }
 
 function isTruthyField(value: FieldValue): boolean {
