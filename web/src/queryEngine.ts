@@ -872,15 +872,19 @@ function extractIsoDate(value: FieldValue): string | null {
   return match ? match[1] : null;
 }
 
+/** YAML `null` and `~` mean no value, as does an empty string. */
+function isNoValue(text: string): boolean {
+  return ["", "null", "~"].includes(text.trim().toLowerCase());
+}
+
 function isTruthyField(value: FieldValue): boolean {
   if (value === undefined) return false;
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value !== 0 && !Number.isNaN(value);
   if (typeof value === "string") {
-    const lower = value.trim().toLowerCase();
-    return lower !== "" && lower !== "false" && lower !== "null" && lower !== "~";
+    return !isNoValue(value) && value.trim().toLowerCase() !== "false";
   }
-  return value.length > 0;
+  return value.some((item) => !isNoValue(item));
 }
 
 function isEmptyLiteral(literal: LiteralValue): boolean {
@@ -1283,9 +1287,8 @@ export interface BoardColumn {
 function boardValue(
   value: FieldValue,
 ): { kind: "none" } | { kind: "multiple" } | { kind: "value"; value: string } {
-  // YAML `null` and `~` mean no value, as for `where: field` (isTruthyField).
   const items = (Array.isArray(value) ? value : value === undefined ? [] : [String(value)]).filter(
-    (item) => !["", "null", "~"].includes(item.trim().toLowerCase()),
+    (item) => !isNoValue(item),
   );
   if (items.length === 0) return { kind: "none" };
   if (items.length > 1) return { kind: "multiple" };

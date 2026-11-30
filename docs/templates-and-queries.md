@@ -99,7 +99,7 @@ Expressions support operator precedence **`OR` < `AND` < `NOT` < `(...)`** (keyw
 
 - **Tag check**: `#tag` matches case-insensitively against frontmatter tags and inline `#tags` in the note body (outside code fences and inline code). For `type: tasks`, `#tag` matches both task-level `#tags` and parent note tags.
 - **Comparisons**: `<field> <op> <value>` with operators `=`, `!=`, `<`, `<=`, `>`, `>=`, and `contains` (case-insensitive substring match on strings, or case-insensitive element/substring match on lists like `tags`).
-- **Bare truthy check**: `<field>` (or `NOT <field>`) checks whether a field is present and truthy (e.g. `where: NOT done`, `where: published`, `where: due`).
+- **Bare truthy check**: `<field>` (or `NOT <field>`) checks whether a field is present and truthy (e.g. `where: NOT done`, `where: published`, `where: due`). Empty values, `null` and `~` are not truthy, and neither is a list holding only those.
 - **Literals**:
   - Strings: `"double quoted"`, `'single quoted'`, or unquoted words (`active`, `2026-11-27`)
   - Numbers: `1`, `2.5`, `-10` (ordering compares numerically when both sides are numbers)

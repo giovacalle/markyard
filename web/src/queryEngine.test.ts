@@ -448,6 +448,31 @@ describe("executeQuery (notes)", () => {
     ]);
   });
 
+  it("treats a list holding only empty, null or ~ items as no value in a bare truthy check", () => {
+    const docs = [
+      makeDoc("n1", "OnlyNull.md", [], "---\nstatus: [null]\n---\n"),
+      makeDoc("n2", "TildeAndEmpty.md", [], '---\nstatus: [~, ""]\n---\n'),
+      makeDoc("n3", "BlockNull.md", [], "---\nstatus:\n  - NULL\n---\n"),
+      makeDoc("n4", "Mixed.md", [], "---\nstatus: [todo, null]\n---\n"),
+      makeDoc("n5", "Plain.md", [], "---\nstatus: [todo]\n---\n"),
+      makeDoc("n6", "EmptyList.md", [], "---\nstatus: []\n---\n"),
+    ];
+    const titles = (source: string) => {
+      const parsed = parseQuery(source);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return [];
+      return executeQuery(parsed.query, docs, NOW).rows.map((r) => r.title);
+    };
+
+    expect(titles("where: status\nsort: title asc")).toEqual(["Mixed", "Plain"]);
+    expect(titles("where: NOT status\nsort: title asc")).toEqual([
+      "BlockNull",
+      "EmptyList",
+      "OnlyNull",
+      "TildeAndEmpty",
+    ]);
+  });
+
   it("sorts missing values last and respects limit while preserving totalMatched", () => {
     const q = parseQuery("sort: priority asc\nlimit: 2");
     expect(q.ok).toBe(true);
