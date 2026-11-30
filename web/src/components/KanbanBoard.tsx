@@ -384,15 +384,19 @@ const Card = memo(function Card({
         <MenuContent
           align="end"
           aria-labelledby={`${id}-actions ${id}-text`}
-          className={ACTIONS_MENU_CONTENT_CLASS}
+          // The semantic class names style the menu where Tailwind cannot reach it: rendered in place,
+          // inside the editor's shadow root, when the browser has a top layer (`queryPreviews.ts`).
+          className={`kanban-menu ${ACTIONS_MENU_CONTENT_CLASS}`}
           onClick={stopPropagation}
         >
           <MenuGroup>
-            <MenuGroupLabel className={MENU_GROUP_LABEL_CLASS}>Move to</MenuGroupLabel>
+            <MenuGroupLabel className={`kanban-menu-label ${MENU_GROUP_LABEL_CLASS}`}>
+              Move to
+            </MenuGroupLabel>
             {targets.map((target) => (
               <MenuItem
                 key={target.id}
-                className={MENU_ITEM_CLASS}
+                className={`kanban-menu-item ${MENU_ITEM_CLASS}`}
                 onSelect={() => onMoveCard?.(card.id, target.id)}
               >
                 {target.title}

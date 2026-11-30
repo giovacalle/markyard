@@ -31,6 +31,15 @@ describe("parseFrontmatter", () => {
     expect(fm?.endLine).toBe(8);
   });
 
+  it("reads an indentless block list (PyYAML's default style) like an indented one", () => {
+    const text = "---\nstatus:\n- todo\n- done\ntags:\n- '#work'\ntitle: X\n---\n";
+    expect(parseFrontmatter(text)?.properties).toEqual([
+      { key: "status", value: ["todo", "done"] },
+      { key: "tags", value: ["work"] },
+      { key: "title", value: "X" },
+    ]);
+  });
+
   it("splits a plain tags string into tags and accepts `...` as the closing fence", () => {
     expect(parseFrontmatter("---\ntags: a, b #c\n...\n")?.properties).toEqual([
       { key: "tags", value: ["a", "b", "c"] },
@@ -159,6 +168,41 @@ describe("parseFrontmatterEditable", () => {
     expect(setFrontmatterProperty(text, 2, "overwrite")).toBe(text);
     const updated = setFrontmatterProperty(text, 8, "published");
     expect(updated).toBe(text.replace("status: ready", "status: published"));
+  });
+});
+
+describe("indentless block lists", () => {
+  it("parses them as block lists spanning their items, and edits them in their own style", () => {
+    const text = "---\nstatus:\n- todo\n- 'done'\ntags:\n- '#work'\ntitle: X\n---\n";
+    const fm = parseFrontmatterEditable(text);
+    expect(
+      fm?.properties.map((p) => ({ key: p.key, kind: p.kind, style: p.style, value: p.value })),
+    ).toEqual([
+      { key: "status", kind: "list", style: "block-list", value: ["todo", "done"] },
+      { key: "tags", kind: "tags", style: "block-list", value: ["work"] },
+      { key: "title", kind: "text", style: "scalar", value: "X" },
+    ]);
+    const status = fm!.properties[0];
+    expect(text.slice(status.blockStart, status.blockEnd)).toBe("status:\n- todo\n- 'done'");
+
+    expect(setFrontmatterProperty(text, 0, ["In progress"])).toBe(
+      "---\nstatus:\n- In progress\ntags:\n- '#work'\ntitle: X\n---\n",
+    );
+    expect(setFrontmatterProperty(text, 0, "Doing")).toBe(
+      "---\nstatus:\n- Doing\ntags:\n- '#work'\ntitle: X\n---\n",
+    );
+    expect(setFrontmatterProperty(text, 2, "Y")).toBe(text.replace("title: X", "title: Y"));
+    expect(deleteFrontmatterProperty(text, 0)).toBe("---\ntags:\n- '#work'\ntitle: X\n---\n");
+  });
+
+  it("marks items under a key with a value, or at mixed indents, as complex and leaves them untouched", () => {
+    const valued = "---\nstatus: todo\n- done\n---\n";
+    expect(parseFrontmatterEditable(valued)?.properties.map((p) => p.kind)).toEqual(["complex"]);
+    expect(setFrontmatterProperty(valued, 0, "Doing")).toBe(valued);
+
+    const mixed = "---\nstatus:\n- todo\n  - done\n---\n";
+    expect(parseFrontmatterEditable(mixed)?.properties.map((p) => p.kind)).toEqual(["complex"]);
+    expect(setFrontmatterProperty(mixed, 0, "Doing")).toBe(mixed);
   });
 });
 

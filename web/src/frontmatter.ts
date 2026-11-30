@@ -170,7 +170,8 @@ export function parseFrontmatter(text: string): Frontmatter | null {
 
   const properties: FrontmatterProperty[] = [];
   for (const line of lines.slice(1, close)) {
-    const item = /^\s+-\s+(.*)$/.exec(line);
+    // Items may sit at the key's own indent (`key:\n- a`, PyYAML's default style).
+    const item = /^\s*-\s+(.*)$/.exec(line);
     const last = properties.at(-1);
     if (item && last) {
       const value = isTagKey(last.key) ? cleanTag(item[1]) : unquote(item[1]);
@@ -547,7 +548,8 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
       }
     }
 
-    // Collect any indented continuation lines belonging to this key, without swallowing trailing
+    // Collect any indented continuation lines belonging to this key, and `- ` items at its own
+    // indent (an indentless block list, PyYAML's default style), without swallowing trailing
     // blank lines or comments that belong to the next sibling key.
     let lastContentLine = i;
     let internalComment = false;
@@ -564,7 +566,7 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
         scan += 1;
         continue;
       }
-      if (/^[ \t]+/.test(nextLine.text)) {
+      if (/^(?:[ \t]+|-(?:[ \t]|$))/.test(nextLine.text)) {
         if (sawIntermediateComment) {
           internalComment = true;
           hasComments = true;
@@ -579,9 +581,9 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
 
     const blockStart = line.start;
     const blockEnd = lines[lastContentLine].end;
-    const hasIndentedChildren = lastContentLine > i;
+    const hasChildren = lastContentLine > i;
 
-    if (hasIndentedChildren) {
+    if (hasChildren) {
       if (inlineValue !== "" || internalComment) {
         // Block scalar (`|` / `>`), anchored subtree, multi-line plain scalar, or list with internal comments.
         properties.push({
@@ -598,7 +600,7 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
         continue;
       }
 
-      // Check whether every indented non-blank line is a simple scalar block-list item at uniform indent.
+      // Check whether every non-blank child line is a simple scalar block-list item at uniform indent.
       const items: string[] = [];
       let expectedIndent: string | null = null;
       let simpleBlockList = true;
@@ -607,7 +609,7 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
         if (/^\s*$/.test(childText)) {
           continue;
         }
-        const itemMatch = /^([ \t]+)-(?:[ \t]+(.*))?$/.exec(childText);
+        const itemMatch = /^([ \t]*)-(?:[ \t]+(.*))?$/.exec(childText);
         if (!itemMatch || itemMatch[2] === undefined) {
           simpleBlockList = false;
           break;
@@ -892,7 +894,7 @@ function replaceBlockListProperty(
   items: readonly string[],
 ): string {
   const firstLineSlice = text.slice(prop.valueStart, prop.blockEnd);
-  const indent = /^([ \t]+)-/.exec(firstLineSlice)?.[1] ?? "  ";
+  const indent = /^([ \t]*)-/.exec(firstLineSlice)?.[1] ?? "  ";
   if (items.length > 0) {
     const replacement = items.map((item) => `${indent}- ${formatYamlScalar(item)}`).join(fm.eol);
     return `${text.slice(0, prop.valueStart)}${replacement}${text.slice(prop.blockEnd)}`;

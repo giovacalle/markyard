@@ -458,7 +458,7 @@ describe("Editor inline query previews integration", () => {
     );
     const moveVia = async (title: string, column: string) => {
       fireEvent.click(within(board).getByRole("button", { name: `Actions for ${title}` }));
-      // The menu opens outside the editor's shadow root.
+      // jsdom has no showPopover, so ui-sdk portals the menu to document.body (see the in-place test below).
       fireEvent.click(await screen.findByRole("menuitem", { name: column }));
     };
 
@@ -505,6 +505,84 @@ describe("Editor inline query previews integration", () => {
         name: "Self",
       }),
     ).toBeInTheDocument();
+  });
+
+  it("opens the card menu inside the editor's shadow root where the top layer exists, styled by the editor theme", async () => {
+    // With showPopover, ui-sdk renders the menu in place (in the top layer), not in document.body:
+    // only the editor's shadow-root styles reach it, never the app's Tailwind classes.
+    const proto = HTMLElement.prototype as Partial<
+      Pick<HTMLElement, "showPopover" | "hidePopover">
+    >;
+    const original = { show: proto.showPopover, hide: proto.hidePopover };
+    proto.showPopover = function showPopover() {};
+    proto.hidePopover = function hidePopover() {};
+    try {
+      const saved = "# Self\n\n```query\nview: board(status: todo, done)\n```\n";
+      const other = "---\nstatus: todo\n---\n\n# Other\n";
+      const { queryClient, pkm, syncQueue, enqueueSave } = setupEditorVault(
+        [
+          { id: "n-self", name: "Self.md", text: saved },
+          { id: "n-other", name: "Other.md", text: other },
+        ],
+        "n-self",
+      );
+      const { getByTestId } = render(
+        <QueryClientProvider client={queryClient}>
+          <SyncQueueContext.Provider value={syncQueue}>
+            <PkmContext.Provider value={pkm}>
+              <Editor
+                initialText={saved}
+                text={saved}
+                onChange={vi.fn()}
+                onToggleTask={vi.fn()}
+                getFullText={() => saved}
+              />
+            </PkmContext.Provider>
+          </SyncQueueContext.Provider>
+        </QueryClientProvider>,
+      );
+      const { shadow, view } = getShadowView(getByTestId("editor-host"));
+      act(() => {
+        ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      });
+      const board = await waitFor(() =>
+        within(view.dom).getByRole("region", { name: "Query board" }),
+      );
+
+      fireEvent.click(within(board).getByRole("button", { name: "Actions for Other" }));
+      // The stubbed showPopover leaves jsdom treating the [popover] element as hidden, and its
+      // aria-labelledby ids resolve only inside the shadow root, which jsdom's lookup misses.
+      const menu = await waitFor(() => within(view.dom).getByRole("menu", { hidden: true }));
+      expect(menu.getRootNode()).toBe(shadow);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(menu).toHaveClass("kanban-menu");
+      const item = within(menu).getByRole("menuitem", { name: "done", hidden: true });
+      expect(item).toHaveClass("kanban-menu-item");
+
+      // The editor theme (mounted in the shadow root) carries the menu's panel and item rules.
+      const shadowCss = [
+        ...shadow.adoptedStyleSheets,
+        ...Array.from(shadow.querySelectorAll("style"), (style) => style.sheet),
+      ]
+        .flatMap((sheet) => Array.from(sheet?.cssRules ?? [], (rule) => rule.cssText))
+        .join("\n");
+      expect(shadowCss).toMatch(/\.kanban-menu \{[^}]*background-color/);
+      expect(shadowCss).toMatch(/\.kanban-menu-item\[data-highlighted\][^{]*\{[^}]*background/);
+      expect(shadowCss).toMatch(/\.kanban-menu-item\[data-disabled\][^{]*\{[^}]*opacity/);
+
+      fireEvent.click(item);
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "n-other",
+        "---\nstatus: done\n---\n\n# Other\n",
+        "rev-n-other",
+        undefined,
+      );
+    } finally {
+      if (original.show === undefined) delete proto.showPopover;
+      else proto.showPopover = original.show;
+      if (original.hide === undefined) delete proto.hidePopover;
+      else proto.hidePopover = original.hide;
+    }
   });
 
   it("names query boards by their position in the note, also after a block is inserted above", async () => {

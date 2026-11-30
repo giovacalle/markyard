@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { type PkmApi, usePkm } from "../pkm";
-import { moveBoardCard, canMoveBoardCard } from "../queryBoardMove";
+import { type BoardCardMove, canMoveBoardCard, moveBoardCard } from "../queryBoardMove";
 import {
   boardColumns,
   executeQuery,
@@ -352,8 +352,8 @@ function QueryBlockContent({
 
   /**
    * Rewrites note `id` with `change` applied to its freshest text (the live editor text for the
-   * current note, the query cache for others); a null change is stale and refreshes the display
-   * from that fresh text instead. Either way the display moves on at once through an override.
+   * current note, the query cache for others); a null change writes nothing and refreshes the
+   * display from that fresh text instead. Either way the display moves on at once through an override.
    */
   const writeNote = (id: string, change: (fresh: string) => string | null): string | null => {
     const original = docsById.get(id);
@@ -387,10 +387,19 @@ function QueryBlockContent({
   const canMoveCard = (row: NoteQueryRow) =>
     canMoveBoardCard(effectiveTextById.get(row.id) ?? "", boardField);
   const moveCard = ({ row, fromColumnId, to }: BoardMove): boolean => {
-    const next = writeNote(row.id, (fresh) =>
-      moveBoardCard(fresh, boardField, fromColumnId, to.title),
+    let outcome: BoardCardMove["kind"] | undefined;
+    const next = writeNote(row.id, (fresh) => {
+      const move = moveBoardCard(fresh, boardField, fromColumnId, to.title);
+      outcome = move.kind;
+      return move.kind === "moved" ? move.text : null;
+    });
+    setBoardStatus(
+      outcome === "stale"
+        ? STALE_MOVE
+        : outcome === "unwritable"
+          ? `This note's "${boardField}" property can't be changed from the board.`
+          : undefined,
     );
-    setBoardStatus(next === null ? STALE_MOVE : undefined);
     setMovedCard(next === null ? null : { id: row.id, text: next });
     return next !== null;
   };

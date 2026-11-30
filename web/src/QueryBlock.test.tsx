@@ -925,6 +925,67 @@ describe("Query board via Preview", () => {
       expect(within(board).getByRole("status")).toBeEmptyDOMElement();
     });
 
+    it("groups an indentless block list under its item and moves it as a list", async () => {
+      const notes: FixtureNote[] = [
+        { ...card("Py", WORK, null, 20), text: "---\nstatus:\n- todo\n---\n\n# Py\n" },
+      ];
+      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn(), notes });
+      const board = await screen.findByRole("region", { name: "Query board" });
+
+      expect(columnsOf(board)).toEqual([
+        { title: "todo", cards: ["Py"] },
+        { title: "review", cards: [] },
+        { title: "doing", cards: [] },
+      ]);
+      await moveVia(board, "Py", "doing");
+      expect(enqueueSave).toHaveBeenCalledTimes(1);
+      expect(enqueueSave).toHaveBeenCalledWith(
+        "Py",
+        "---\nstatus:\n- doing\n---\n\n# Py\n",
+        "rev-Py",
+        undefined,
+      );
+    });
+
+    it("writes nothing and says why when the field became YAML the board cannot write", async () => {
+      const { enqueueSave, queryClient } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const board = await screen.findByRole("region", { name: "Query board" });
+      act(() => {
+        queryClient.setQueryData(["files", "Ship", "content"], {
+          text: "---\nstatus: !!str Doing\n---\n\n# Ship\n",
+          revision: "rev-Ship-2",
+        });
+      });
+      await moveVia(board, "Ship", "todo");
+
+      expect(enqueueSave).not.toHaveBeenCalled();
+      expect(within(board).getByRole("status")).toHaveTextContent(
+        "This note's \"status\" property can't be changed from the board.",
+      );
+      // The board shows the fresh text: the card's actions are now disabled.
+      expect(within(board).getByRole("button", { name: "Actions for Ship" })).toBeDisabled();
+    });
+
+    it("writes nothing and says nothing when the move would leave the note as it is", async () => {
+      // A tag key drops the leading `#`: moving to the "#x" column writes the same `x` back.
+      const notes: FixtureNote[] = [
+        { ...card("Tagged", WORK, null, 20), text: "---\ntag: x\n---\n\n# Tagged\n" },
+      ];
+      const { enqueueSave } = renderBoard(
+        '```query\nfrom: Work\nview: board(tag: x, "#x")\n```\n',
+        { onRewriteNote: vi.fn(), notes },
+      );
+      const board = await screen.findByRole("region", { name: "Query board" });
+      await moveVia(board, "Tagged", "#x");
+
+      expect(enqueueSave).not.toHaveBeenCalled();
+      expect(within(board).getByRole("status")).toBeEmptyDOMElement();
+      expect(columnsOf(board)).toEqual([
+        { title: "x", cards: ["Tagged"] },
+        { title: "#x", cards: [] },
+      ]);
+    });
+
     it("disables moves for a complex property and for keys differing only by case", async () => {
       const notes: FixtureNote[] = [
         card("Ship", WORK, "doing", 20),

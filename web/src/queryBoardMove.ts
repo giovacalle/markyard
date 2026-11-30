@@ -30,33 +30,45 @@ export function canMoveBoardCard(text: string, field: string): boolean {
   return writableField(text, field) !== null;
 }
 
+/** What a board move does to a note's text (see `moveBoardCard`). */
+export type BoardCardMove =
+  /** `text` is the note with the move written. */
+  | { kind: "moved"; text: string }
+  /** The field no longer groups under the column the card was rendered in. */
+  | { kind: "stale" }
+  /** The property is complex YAML, two keys differ only by case, or the key cannot be added. */
+  | { kind: "unwritable" }
+  /** Writing the target column's value would leave the note as it is. */
+  | { kind: "unchanged" };
+
 /**
- * `text` with `field` set to `value`, the target column's spelling (quoted by `formatYamlScalar`;
- * a list keeps its list style), or added when absent. Null when the card is stale (the field in
- * `text` no longer groups under `fromColumnId`, the column the card was rendered in), when the
- * property is complex YAML, or when two keys differ only by case.
+ * Moves a card in `text`: `field` set to `value`, the target column's spelling (quoted by
+ * `formatYamlScalar`; a list keeps its list style), or added when absent. `fromColumnId` is the
+ * column the card was rendered in; only a card still grouped there moves.
  */
 export function moveBoardCard(
   text: string,
   field: string,
   fromColumnId: string,
   value: string,
-): string | null {
+): BoardCardMove {
   const target = writableField(text, field);
-  if (target === null) return null;
+  if (target === null) return { kind: "unwritable" };
   // Read as the board groups notes (`executeQuery`), so the guard compares like with like.
   const key = field.toLowerCase();
   const current = parseFrontmatter(text)?.properties.find(
     (prop) => prop.key.toLowerCase() === key,
   )?.value;
-  if (boardColumnId(current) !== fromColumnId) return null;
-  const next =
-    target.index === -1
-      ? addFrontmatterProperty(text, field, value)
-      : setFrontmatterProperty(
-          text,
-          target.index,
-          target.kind === "list" || target.kind === "tags" ? [value] : value,
-        );
-  return next === text ? null : next;
+  if (boardColumnId(current) !== fromColumnId) return { kind: "stale" };
+  if (target.index === -1) {
+    // Adding a property always changes the text, unless the key is refused.
+    const next = addFrontmatterProperty(text, field, value);
+    return next === text ? { kind: "unwritable" } : { kind: "moved", text: next };
+  }
+  const next = setFrontmatterProperty(
+    text,
+    target.index,
+    target.kind === "list" || target.kind === "tags" ? [value] : value,
+  );
+  return next === text ? { kind: "unchanged" } : { kind: "moved", text: next };
 }
