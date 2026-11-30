@@ -362,6 +362,8 @@ function QueryBlockContent({
                         : "query-block-task-text"
                     }
                   >
+                    {/* No checkbox in this view, so the done state is spoken, not only styled. */}
+                    {row.done && <span className="sr-only">Done: </span>}
                     <InlineMarkdown text={row.text} sourceId={row.id} />
                   </span>
                   <NoteLink
