@@ -6,6 +6,7 @@ import { act, fireEvent, render, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { Editor, type EditorHandle } from "./components/Editor";
+import { Preview } from "./components/Preview";
 import { parseFrontmatter } from "./frontmatter";
 import { type PkmApi, PkmContext } from "./pkm";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
@@ -465,6 +466,72 @@ describe("Editor inline query previews integration", () => {
         ["Query board", "gamma"],
         ["Query board 2", "alpha"],
         ["Query board 3", "beta"],
+      ]),
+    );
+  });
+
+  it("numbers boards like Preview when a blockquote or list closes an unclosed query fence", async () => {
+    const body = (value: string, prefix: string) =>
+      `${prefix}where: status = ${value}\n${prefix}view: board(status: ${value})\n`;
+    const closed = (value: string) => `\`\`\`query\n${body(value, "")}\`\`\`\n`;
+    // CommonMark closes a fence at the end of its container, so Preview renders the nested ones.
+    const doc = [
+      "# Self\n",
+      `> \`\`\`query\n${body("alpha", "> ")}`,
+      closed("beta"),
+      `- \`\`\`query\n${body("gamma", "  ")}`,
+      closed("delta"),
+    ].join("\n");
+    const { queryClient, pkm, syncQueue } = setupEditorVault(
+      [{ id: "n-self", name: "Self.md", text: doc }],
+      "n-self",
+    );
+    const boardNames = (root: HTMLElement) =>
+      within(root)
+        .getAllByRole("region", { name: /^Query board/ })
+        .map((board) => [
+          board.getAttribute("aria-label"),
+          within(board).getAllByRole("region")[0].getAttribute("aria-label"),
+        ]);
+
+    const preview = render(
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext.Provider value={syncQueue}>
+          <PkmContext.Provider value={pkm}>
+            <Preview text={doc} />
+          </PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(boardNames(preview.container)).toEqual([
+        ["Query board", "alpha"],
+        ["Query board 2", "beta"],
+        ["Query board 3", "gamma"],
+        ["Query board 4", "delta"],
+      ]),
+    );
+    preview.unmount();
+
+    const { getByTestId } = render(
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext.Provider value={syncQueue}>
+          <PkmContext.Provider value={pkm}>
+            <Editor initialText={doc} text={doc} onChange={vi.fn()} getFullText={() => doc} />
+          </PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>,
+    );
+    const { view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+
+    // Edit mode still renders only closed fences, under the names Preview gives them.
+    await waitFor(() =>
+      expect(boardNames(view.dom)).toEqual([
+        ["Query board 2", "beta"],
+        ["Query board 4", "delta"],
       ]),
     );
   });

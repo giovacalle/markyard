@@ -45,7 +45,10 @@ function mountView(
   });
   const view = new EditorView({ state, parent });
   activeViews.push(view);
+  // The initial parse is time-budgeted, so under load it can stop before the fence. Finish it, then
+  // dispatch so the finished tree reaches the state and the preview field rebuilds from it.
   ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+  view.dispatch({});
   return { view, registry };
 }
 

@@ -255,11 +255,6 @@ function buildDecorations(state: EditorState): DecorationSet {
         return;
       }
       const node = ref.node;
-      const marks = node.getChildren("CodeMark");
-      // Wait until the fence is closed so typing a new query block never swallows the rest of the doc.
-      if (marks.length < 2) {
-        return false;
-      }
       const info = node.getChild("CodeInfo");
       if (info === null) {
         return false;
@@ -268,7 +263,13 @@ function buildDecorations(state: EditorState): DecorationSet {
       if (token !== "query") {
         return false;
       }
+      // Preview also numbers a fence that its blockquote or list closes, so count before skipping.
       ordinal += 1;
+      const marks = node.getChildren("CodeMark");
+      // Wait until the fence is closed so typing a new query block never swallows the rest of the doc.
+      if (marks.length < 2) {
+        return false;
+      }
 
       // Join Lezer `CodeText` children so blockquote prefixes (`> `) are cleanly excluded.
       const source = node
