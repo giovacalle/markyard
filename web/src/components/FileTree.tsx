@@ -15,6 +15,7 @@ import { readAllCachedFolders, writeCachedFolder } from "../localCache";
 import { isLocalId } from "../localIds";
 import { type OpsQueue, useOptionalOpsQueue } from "../opsQueue";
 import { useSettings } from "../settings";
+import { useViewPrefs } from "../viewPrefs";
 import {
   ancestorIdsFromPath,
   canMoveInto,
@@ -37,10 +38,11 @@ import { ChevronIcon, FileIcon, FolderIcon } from "./icons";
 import { RetryScope, type OnRetry } from "./RetryScope";
 
 const byName = new Intl.Collator("en", { sensitivity: "accent" });
-/** Folders first, then Markdown files; each group by name, ignoring case. */
-export function sortNodes(nodes: DriveNode[]): DriveNode[] {
+/** Folders first, then Markdown files; each group by name (A to Z, or Z to A), ignoring case. */
+export function sortNodes(nodes: DriveNode[], descending = false): DriveNode[] {
   const rank = (node: DriveNode) => (node.kind === "folder" ? 0 : 1);
-  return [...nodes].sort((a, b) => rank(a) - rank(b) || byName.compare(a.name, b.name));
+  const direction = descending ? -1 : 1;
+  return [...nodes].sort((a, b) => rank(a) - rank(b) || direction * byName.compare(a.name, b.name));
 }
 
 function visibleNodes(nodes: DriveNode[]): DriveNode[] {
@@ -667,6 +669,7 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
     drag,
     flashId,
   } = useTreeContext();
+  const { treeSortDesc } = useViewPrefs();
   const duplicates = duplicateNames(nodes);
   // One controller per row menu, so a right-click can open it with focus on
   // the first item, as the ⋯ button does. Its payload is the row it opened
@@ -683,7 +686,7 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
 
   return (
     <>
-      {sortNodes(nodes).map((node) => {
+      {sortNodes(nodes, treeSortDesc).map((node) => {
         const isFolder = node.kind === "folder";
         // Every folder and note has at least "Copy path".
         const hasPopover = isFolder || node.kind === "markdown";

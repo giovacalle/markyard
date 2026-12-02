@@ -69,6 +69,7 @@ import {
 } from "./components/FolderDialogs";
 import {
   CheckSquareIcon,
+  ChevronsDownUpIcon,
   FolderPlusIcon,
   GoogleLogo,
   ImageIcon,
@@ -76,6 +77,7 @@ import {
   PanelLeftIcon,
   PlusIcon,
   SearchIcon,
+  SortDescIcon,
 } from "./components/icons";
 import { RetryScope, type OnRetry } from "./components/RetryScope";
 import {
@@ -119,7 +121,8 @@ import {
   wasRestoredFile,
 } from "./openDocument";
 import { resetSettings, useSettings } from "./settings";
-import { clearExpandedFolders } from "./treeExpanded";
+import { clearExpandedFolders, writeExpandedFolders } from "./treeExpanded";
+import { setViewPref, useViewPrefs } from "./viewPrefs";
 import { SyncQueue, SyncQueueContext, useSyncQueue } from "./syncQueue";
 import { useTheme, type ThemePreference } from "./theme";
 import { useVaultSync, useVaultSyncState, VaultSync, VaultSyncContext } from "./vaultSync";
@@ -744,6 +747,7 @@ function SessionContent({
     queryFn: ({ signal }) => fetchAndCacheRoot(signal),
     enabled: rootEnabled,
   });
+  const { treeSortDesc } = useViewPrefs();
 
   /**
    * Leaves the current vault behind: its cached tree, notes and pending edits go, and every vault
@@ -1438,15 +1442,35 @@ function SessionContent({
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
                     Files
                   </span>
-                  <button
-                    type="button"
-                    aria-label="New folder"
-                    title="New folder"
-                    onClick={() => setFolderDialog({ mode: "create", parent: rootQuery.data })}
-                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-                  >
-                    <FolderPlusIcon className="size-3.5" />
-                  </button>
+                  <div className="flex items-center gap-0.5">
+                    <Toggle
+                      aria-label="Sort descending"
+                      title="Sort descending (Z to A)"
+                      pressed={treeSortDesc}
+                      onPressedChange={(pressed) => setViewPref("treeSortDesc", pressed)}
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 data-pressed:bg-neutral-200/80 data-pressed:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-pressed:bg-neutral-800 dark:data-pressed:text-neutral-100"
+                    >
+                      <SortDescIcon className="size-3.5" />
+                    </Toggle>
+                    <button
+                      type="button"
+                      aria-label="Collapse all folders"
+                      title="Collapse all folders"
+                      onClick={() => writeExpandedFolders(rootQuery.data.id, [])}
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                    >
+                      <ChevronsDownUpIcon className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="New folder"
+                      title="New folder"
+                      onClick={() => setFolderDialog({ mode: "create", parent: rootQuery.data })}
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                    >
+                      <FolderPlusIcon className="size-3.5" />
+                    </button>
+                  </div>
                 </div>
               )}
               <RootFolder

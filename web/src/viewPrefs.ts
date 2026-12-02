@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 
 // Reading and editing modes shared by the document header, the editor toolbar and the command
-// palette. Read-only, focus and typewriter modes survive reloads; the Info Drawer does not, so a
-// phone never reopens on an overlay sheet.
+// palette, plus the file tree sort order. Read-only, focus and typewriter modes and the sort order
+// survive reloads; the Info Drawer does not, so a phone never reopens on an overlay sheet.
 
 export const VIEW_PREFS_STORAGE_KEY = "markyard:view-prefs:v1";
 
@@ -11,11 +11,13 @@ export interface ViewPrefs {
   focusMode: boolean;
   typewriterMode: boolean;
   infoDrawerOpen: boolean;
+  /** File tree lists names Z to A (folders still first). */
+  treeSortDesc: boolean;
 }
 
 export type ViewPrefKey = keyof ViewPrefs;
 
-const PERSISTED_KEYS = ["readOnly", "focusMode", "typewriterMode"] as const;
+const PERSISTED_KEYS = ["readOnly", "focusMode", "typewriterMode", "treeSortDesc"] as const;
 
 let current: ViewPrefs | null = null;
 const listeners = new Set<() => void>();
@@ -26,6 +28,7 @@ function load(): ViewPrefs {
     focusMode: false,
     typewriterMode: false,
     infoDrawerOpen: false,
+    treeSortDesc: false,
   };
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "{}");

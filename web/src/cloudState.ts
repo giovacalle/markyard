@@ -45,12 +45,13 @@ import { getViewPrefs, setViewPref, subscribeViewPrefs, type ViewPrefKey } from 
 
 export const CLOUD_STATE_PUSH_DELAY_MS = 1000;
 
-const VIEW_PREF_KEYS: readonly ViewPrefKey[] = [
+// The file tree sort order (`treeSortDesc`) stays per device.
+const VIEW_PREF_KEYS = [
   "readOnly",
   "focusMode",
   "typewriterMode",
   "infoDrawerOpen",
-];
+] as const satisfies readonly ViewPrefKey[];
 
 /** Every synced field this device owns. `rootFolderId` belongs to the BFF and is only echoed. */
 type FullState = Required<Omit<CloudUserState, "rootFolderId">>;

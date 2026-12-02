@@ -716,6 +716,88 @@ describe("lazy tree expansion", () => {
     expect(screen.queryByRole("treeitem", { name: /nested/ })).not.toBeInTheDocument();
   });
 
+  it("Collapse all folders closes every expanded folder, nested ones included, and persists it", async () => {
+    signedInWithRoot();
+    server.use(
+      http.get("/api/folders/:id/children", ({ params }) => {
+        if (params.id === "root-id") {
+          return HttpResponse.json({ nodes: [node("alpha-id", "alpha", "folder")] });
+        }
+        if (params.id === "alpha-id") {
+          return HttpResponse.json({ nodes: [node("nested-id", "nested", "folder")] });
+        }
+        if (params.id === "nested-id") {
+          return HttpResponse.json({ nodes: [node("leaf-id", "leaf.md", "markdown")] });
+        }
+        return HttpResponse.json({ nodes: [] });
+      }),
+    );
+
+    const first = render(<App />);
+    const alpha = await screen.findByRole("treeitem", { name: /alpha/ });
+    fireEvent.click(alpha);
+    const nested = await within(alpha).findByRole("treeitem", { name: /nested/ });
+    fireEvent.click(nested);
+    await within(nested).findByRole("treeitem", { name: /leaf\.md/ });
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse all folders" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("treeitem", { name: /nested/ })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("treeitem", { name: /alpha/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    first.unmount();
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /alpha/ });
+    expect(screen.queryByRole("treeitem", { name: /nested/ })).not.toBeInTheDocument();
+  });
+
+  it("Sort descending reverses names in every folder, keeps folders first, and persists", async () => {
+    signedInWithRoot();
+    server.use(
+      http.get("/api/folders/:id/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("1", "b.md", "markdown"),
+            node("2", "Zeta", "folder"),
+            node("3", "A.md", "markdown"),
+            node("4", "alpha", "folder"),
+          ],
+        }),
+      ),
+    );
+
+    const first = render(<App />);
+    await screen.findByRole("tree", { name: "Notes" });
+    const ascending = rowNames("Notes");
+    expect(ascending.map((n) => n.slice(0, 5))).toEqual(["alpha", "Zeta", "A.md", "b.md"]);
+
+    const toggle = screen.getByRole("button", { name: "Sort descending" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => {
+      expect(rowNames("Notes").map((n) => n.slice(0, 5))).toEqual([
+        "Zeta",
+        "alpha",
+        "b.md",
+        "A.md",
+      ]);
+    });
+    first.unmount();
+
+    render(<App />);
+    await screen.findByRole("tree", { name: "Notes" });
+    expect(rowNames("Notes").map((n) => n.slice(0, 5))).toEqual(["Zeta", "alpha", "b.md", "A.md"]);
+    expect(screen.getByRole("button", { name: "Sort descending" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
   it("shows the root attachments folder by default and hides it (default or custom) when disabled", async () => {
     signedInWithRoot();
     server.use(
