@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import {
-  attachmentsFolderName,
+  attachmentsFolderPath,
   getAttachment,
   listAttachments,
   updateAttachmentTags,
@@ -21,12 +21,12 @@ export const AttachmentsListLive = HttpApiBuilder.group(Api, "attachments", (han
     .handle("listAttachments", () =>
       Effect.gen(function* () {
         const { token, rootFolderId } = yield* vaultAccess;
-        const folderName = yield* attachmentsFolderName(yield* queryParam("folder"));
+        const folderPath = yield* attachmentsFolderPath(yield* queryParam("folder"));
         const range = yield* uploadedRange(
           yield* queryParam("uploadedFrom"),
           yield* queryParam("uploadedBefore"),
         );
-        return yield* listAttachments(token, { rootFolderId, folderName }, range);
+        return yield* listAttachments(token, { rootFolderId, folderPath }, range);
       }),
     )
     .handle("getAttachment", () =>

@@ -87,6 +87,25 @@ export const parseFolderPath = (
   return { ok: true, normalized: segments.join("/"), segments };
 };
 
+/**
+ * Picks the first folder whose name matches `segment`: exact case first, then case-insensitive.
+ * Preserves input order on ties (so oldest-first Drive results keep the oldest live folder).
+ */
+export const matchFolderByName = <T extends { readonly name: string }>(
+  folders: ReadonlyArray<T>,
+  segment: string,
+): T | undefined => {
+  let caseInsensitiveMatch: T | undefined;
+  const targetLower = segment.toLowerCase();
+  for (const folder of folders) {
+    if (folder.name === segment) return folder;
+    if (caseInsensitiveMatch === undefined && folder.name.toLowerCase() === targetLower) {
+      caseInsensitiveMatch = folder;
+    }
+  }
+  return caseInsensitiveMatch;
+};
+
 /** serde_json rejects `\uD800`-style escapes that leave a surrogate unpaired. */
 const hasLoneSurrogate = (s: string): boolean => {
   for (let i = 0; i < s.length; i++) {

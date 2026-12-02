@@ -39,7 +39,7 @@ import {
 } from "../domain/errors.ts";
 import * as Drive from "../infrastructure/drive-client.ts";
 import { readAtMost, type SaveBody } from "./files.ts";
-import { folderNameProblem, rustTrim } from "../domain/folders.ts";
+import { matchFolderByName, parseFolderPath, rustTrim } from "../domain/folders.ts";
 import { pathToRoot } from "./move.ts";
 import { Entropy } from "./ports.ts";
 
@@ -49,16 +49,15 @@ export const EMPTY_IMAGE = "The image is empty.";
 type AttachmentFailure = Drive.DriveFailure | InvalidRequest | TooLarge;
 
 /**
- * The attachments folder name a request asked for: `_attachments` when it named none (or a blank
- * one), else its trimmed name, or 400 when that cannot be a folder name.
+ * The attachments folder path segments a request asked for: `["_attachments"]` when it named none
+ * (or a blank string), else the validated vault-relative segments, or 400 when invalid.
  */
-export const attachmentsFolderName = (
+export const attachmentsFolderPath = (
   raw: string | null | undefined,
-): Effect.Effect<string, InvalidRequest> => {
-  const name = rustTrim(raw ?? "");
-  if (name === "") return Effect.succeed(ATTACHMENTS_FOLDER);
-  const problem = folderNameProblem(name);
-  return problem === undefined ? Effect.succeed(name) : Effect.fail(invalidRequest(problem));
+): Effect.Effect<ReadonlyArray<string>, InvalidRequest> => {
+  if (rustTrim(raw ?? "") === "") return Effect.succeed([ATTACHMENTS_FOLDER]);
+  const parsed = parseFolderPath(raw ?? "", { allowEmpty: false });
+  return parsed.ok ? Effect.succeed(parsed.segments) : Effect.fail(invalidRequest(parsed.error));
 };
 
 export const BAD_UPLOADED_BOUND =
@@ -85,37 +84,83 @@ export const uploadedRange = (
   return Effect.succeed(range);
 };
 
-/** Where attachments live: the vault root and the folder name directly under it. */
+/** Where attachments live: the vault root and the vault-relative folder path segments under it. */
 export interface AttachmentsLocation {
   readonly rootFolderId: string;
-  readonly folderName: string;
+  readonly folderPath: ReadonlyArray<string>;
 }
 
-/** The id of the live attachments folder directly under the vault root, if there is one. */
-const findAttachmentsFolder = (
+const findLiveChildFolder = (
   accessToken: string,
-  { rootFolderId, folderName }: AttachmentsLocation,
+  parentId: string,
+  segment: string,
 ): Effect.Effect<string | undefined, Drive.DriveFailure, Drive.DriveR> =>
   Effect.gen(function* () {
-    const found = yield* Drive.findChildFolders(accessToken, rootFolderId, folderName);
-    return found.find((f) => f.name === folderName && isLiveFolder(f) && isValidId(f.id))?.id;
+    const found = yield* Drive.findChildFolders(accessToken, parentId);
+    const live = found.filter((f) => isLiveFolder(f) && isValidId(f.id));
+    return matchFolderByName(live, segment)?.id;
   });
 
-/** The id of the live attachments folder directly under the vault root, created when missing. */
-const attachmentsFolder = (
+/**
+ * Resolves a vault-relative folder path segment by segment under `rootFolderId`, case-insensitively
+ * with exact case preferred. Returns `undefined` when any segment is missing (never creates).
+ */
+export const resolveFolderPath = (
   accessToken: string,
-  location: AttachmentsLocation,
+  rootFolderId: string,
+  segments: ReadonlyArray<string>,
+): Effect.Effect<string | undefined, Drive.DriveFailure, Drive.DriveR> =>
+  Effect.gen(function* () {
+    let currentId = rootFolderId;
+    for (const segment of segments) {
+      const next = yield* findLiveChildFolder(accessToken, currentId, segment);
+      if (next === undefined) return undefined;
+      currentId = next;
+    }
+    return currentId;
+  });
+
+/**
+ * Resolves a vault-relative folder path under `rootFolderId`, creating any missing segments along
+ * the way.
+ */
+export const ensureFolderPath = (
+  accessToken: string,
+  rootFolderId: string,
+  segments: ReadonlyArray<string>,
 ): Effect.Effect<string, Drive.DriveFailure, Drive.DriveR> =>
   Effect.gen(function* () {
-    const live = yield* findAttachmentsFolder(accessToken, location);
-    if (live !== undefined) return live;
-    const created = yield* Drive.createFolder(
-      accessToken,
-      location.rootFolderId,
-      location.folderName,
-    );
-    return isValidId(created.id) ? created.id : yield* Effect.fail(driveUnreachable());
+    let currentId = rootFolderId;
+    let creating = false;
+    for (const segment of segments) {
+      if (!creating) {
+        const existing = yield* findLiveChildFolder(accessToken, currentId, segment);
+        if (existing !== undefined) {
+          currentId = existing;
+          continue;
+        }
+        creating = true;
+      }
+      const created = yield* Drive.createFolder(accessToken, currentId, segment);
+      if (!isValidId(created.id)) return yield* Effect.fail(driveUnreachable());
+      currentId = created.id;
+    }
+    return currentId;
   });
+
+/** The id of the live attachments folder at `folderPath`, if every segment exists. */
+const findAttachmentsFolder = (
+  accessToken: string,
+  { rootFolderId, folderPath }: AttachmentsLocation,
+): Effect.Effect<string | undefined, Drive.DriveFailure, Drive.DriveR> =>
+  resolveFolderPath(accessToken, rootFolderId, folderPath);
+
+/** The id of the live attachments folder at `folderPath`, creating any missing segments. */
+const attachmentsFolder = (
+  accessToken: string,
+  { rootFolderId, folderPath }: AttachmentsLocation,
+): Effect.Effect<string, Drive.DriveFailure, Drive.DriveR> =>
+  ensureFolderPath(accessToken, rootFolderId, folderPath);
 
 /**
  * `POST /api/attachments`: checks the type and size before Drive is asked, then one multipart

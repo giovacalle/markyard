@@ -71,14 +71,14 @@ const uploaded = (id: string, name: string, mimeType: string, size: number): R =
 const postImage = async (
   body: Uint8Array | ReadableStream<Uint8Array> | undefined,
   headers: Record<string, string>,
-  options: { cookie?: string | null; origin?: string } = {},
+  options: { cookie?: string | null; origin?: string; query?: string } = {},
 ): Promise<Request> => {
   const all: Record<string, string> = { ...headers };
   if (body instanceof Uint8Array && all["content-length"] === undefined)
     all["content-length"] = String(body.length);
   if (options.origin !== undefined) all["origin"] = options.origin;
   const cookie = options.cookie === undefined ? await signedInCookie() : options.cookie;
-  return request("POST", "/api/attachments", {
+  return request("POST", `/api/attachments${options.query ?? ""}`, {
     headers: all,
     ...(cookie === null ? {} : { cookie }),
     ...(body === undefined ? {} : { body }),
@@ -225,9 +225,7 @@ describe("POST /api/attachments", () => {
     expect(google.calls).toHaveLength(2);
     const find = google.calls[0]!;
     const q = new URL(find.url).searchParams.get("q");
-    expect(q).toBe(
-      `'root-id' in parents and name='_attachments' and mimeType='${FOLDER_MIME}' and trashed=false`,
-    );
+    expect(q).toBe(`'root-id' in parents and mimeType='${FOLDER_MIME}' and trashed=false`);
     expect(find.headers.get("authorization")).toBe(`Bearer ${AT}`);
 
     const upload = uploadCall(google);
@@ -276,7 +274,7 @@ describe("POST /api/attachments", () => {
     const google = fake([
       findAnswer([
         folder("trashed", "_attachments", ["root-id"], true),
-        folder("other", "_Attachments", ["root-id"]),
+        folder("other", "Other", ["root-id"]),
       ]),
       ["POST", `${V3}?fields=`, json(200, folder("fresh", "_attachments", ["root-id"]))],
       uploaded("img-3", "a.gif", "image/gif", 3),
@@ -801,9 +799,7 @@ describe("GET /api/attachments", () => {
     expect(google.calls).toHaveLength(1);
     expect(google.calls[0]!.method).toBe("GET");
     const q = new URL(google.calls[0]!.url).searchParams.get("q");
-    expect(q).toBe(
-      `'root-id' in parents and name='_attachments' and mimeType='${FOLDER_MIME}' and trashed=false`,
-    );
+    expect(q).toBe(`'root-id' in parents and mimeType='${FOLDER_MIME}' and trashed=false`);
   });
 
   it("lists_only_allowlisted_images_newest_first_across_pages", async () => {
@@ -878,7 +874,9 @@ describe("GET /api/attachments", () => {
         },
       ],
     });
-    const listCalls = google.calls.filter((c) => c.url.includes("pageSize=1000"));
+    const listCalls = google.calls.filter(
+      (c) => c.url.includes("pageSize=1000") && !c.url.includes(FIND),
+    );
     expect(listCalls).toHaveLength(2);
     const params = new URL(listCalls[0]!.url).searchParams;
     expect(params.get("q")).toBe("'att-folder' in parents and trashed=false");
@@ -925,7 +923,9 @@ describe("GET /api/attachments", () => {
         },
       ],
     });
-    const listCall = google.calls.find((c) => c.url.includes("pageSize=1000"))!;
+    const listCall = google.calls.find(
+      (c) => c.url.includes("pageSize=1000") && !c.url.includes(FIND),
+    )!;
     expect(new URL(listCall.url).searchParams.get("q")).toBe(
       "'att-folder' in parents and trashed=false and createdTime >= '2026-11-01T00:00:00.000Z' and createdTime < '2026-11-02T00:00:00.000Z'",
     );
@@ -1521,5 +1521,260 @@ describe("attachment tags via Drive appProperties", () => {
       expect(res.status, String(driveStatus)).toBe(expectedStatus);
       expect((await jsonBody(res))["code"], String(driveStatus)).toBe(expectedCode);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Nested vault-relative attachment folder paths & case-insensitive resolution
+// ---------------------------------------------------------------------------
+
+describe("nested attachments folder paths", () => {
+  const findIn = (parentId: string, files: ReadonlyArray<unknown>, nextPageToken?: string): R => [
+    "GET",
+    `%27${parentId}%27+in+parents+and+mimeType`,
+    json(200, nextPageToken === undefined ? { files } : { files, nextPageToken }),
+  ];
+
+  it("nested_upload_creates_missing_intermediate_and_leaf_folders", async () => {
+    const google = new FakeGoogle([
+      on("GET", "%27root-id%27+in+parents+and+mimeType", json(200, { files: [] }), {
+        contains: true,
+      }),
+      on("POST", `${V3}?fields=`, json(200, folder("assets-id", "Assets", ["root-id"])), {
+        contains: true,
+        once: true,
+      }),
+      on("POST", `${V3}?fields=`, json(200, folder("images-id", "Images", ["assets-id"])), {
+        contains: true,
+        once: true,
+      }),
+      on(
+        "POST",
+        UPLOAD,
+        json(200, {
+          id: "img-nested",
+          name: "hero.png",
+          mimeType: "image/png",
+          size: String(PNG.length),
+        }),
+        { contains: true },
+      ),
+    ]);
+
+    const res = await send(
+      await postImage(PNG, {
+        "content-type": "image/png",
+        "x-filename": "hero.png",
+        "x-attachments-folder": encodeURIComponent(" / Assets / Images / "),
+      }),
+      { google },
+    );
+
+    expect(res.status).toBe(201);
+    const creates = google.calls.filter((c) => c.method === "POST" && c.url.startsWith(`${V3}?`));
+    expect(creates).toHaveLength(2);
+    expect(JSON.parse(creates[0]!.text)).toEqual({
+      name: "Assets",
+      mimeType: FOLDER_MIME,
+      parents: ["root-id"],
+    });
+    expect(JSON.parse(creates[1]!.text)).toEqual({
+      name: "Images",
+      mimeType: FOLDER_MIME,
+      parents: ["assets-id"],
+    });
+    expect(uploadCall(google).text).toContain('"parents":["images-id"]');
+    expect(google.unexpected).toEqual([]);
+  });
+
+  it("nested_upload_reuses_existing_parent_and_creates_only_missing_leaf", async () => {
+    const google = fake([
+      findIn("root-id", [folder("assets-id", "Assets", ["root-id"])]),
+      findIn("assets-id", [folder("icons-id", "Icons", ["assets-id"])]),
+      ["POST", `${V3}?fields=`, json(200, folder("images-id", "Images", ["assets-id"]))],
+      uploaded("img-leaf", "pic.png", "image/png", PNG.length),
+    ]);
+
+    const res = await send(
+      await postImage(
+        PNG,
+        { "content-type": "image/png", "x-filename": "pic.png" },
+        { query: "?folder=Assets%2FImages" },
+      ),
+      { google },
+    );
+
+    expect(res.status).toBe(201);
+    const creates = google.calls.filter((c) => c.method === "POST" && c.url.startsWith(`${V3}?`));
+    expect(creates).toHaveLength(1);
+    expect(JSON.parse(creates[0]!.text)).toEqual({
+      name: "Images",
+      mimeType: FOLDER_MIME,
+      parents: ["assets-id"],
+    });
+    expect(uploadCall(google).text).toContain('"parents":["images-id"]');
+  });
+
+  it("nested_list_resolves_path_and_returns_images_from_leaf", async () => {
+    const google = fake([
+      findIn("root-id", [folder("assets-id", "Assets", ["root-id"])]),
+      findIn("assets-id", [folder("images-id", "Images", ["assets-id"])]),
+      [
+        "GET",
+        "%27images-id%27+in+parents+and+trashed%3Dfalse",
+        json(200, {
+          files: [
+            {
+              id: "img-nested-1",
+              name: "shot.png",
+              mimeType: "image/png",
+              modifiedTime: "2026-11-22T00:00:00.000Z",
+              size: "42",
+              trashed: false,
+            },
+          ],
+        }),
+      ],
+    ]);
+
+    const res = await send(
+      get("/api/attachments?folder=%20/%20Assets%20/%20Images%20/", {
+        cookie: await signedInCookie(),
+      }),
+      { google },
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      folderId: "images-id",
+      attachments: [
+        {
+          id: "img-nested-1",
+          name: "shot.png",
+          mimeType: "image/png",
+          size: 42,
+          modifiedTime: "2026-11-22T00:00:00.000Z",
+          url: "/api/files/img-nested-1/blob",
+        },
+      ],
+    });
+    expect(google.calls.every((c) => c.method === "GET")).toBe(true);
+  });
+
+  it("nested_list_returns_empty_without_creating_folders_when_any_segment_is_missing", async () => {
+    // Missing parent segment: stops after checking root.
+    const missingParent = fake([findIn("root-id", [])]);
+    const res1 = await send(
+      get("/api/attachments?folder=Assets/Images", { cookie: await signedInCookie() }),
+      { google: missingParent },
+    );
+    expect(res1.status).toBe(200);
+    expect(await res1.json()).toEqual({ folderId: null, attachments: [] });
+    expect(missingParent.calls).toHaveLength(1);
+    expect(missingParent.calls.every((c) => c.method === "GET")).toBe(true);
+
+    // Parent exists, leaf missing: checks root and parent, creates nothing.
+    const missingLeaf = fake([
+      findIn("root-id", [folder("assets-id", "Assets", ["root-id"])]),
+      findIn("assets-id", [folder("icons-id", "Icons", ["assets-id"])]),
+    ]);
+    const res2 = await send(
+      get("/api/attachments?folder=Assets/Images", { cookie: await signedInCookie() }),
+      { google: missingLeaf },
+    );
+    expect(res2.status).toBe(200);
+    expect(await res2.json()).toEqual({ folderId: null, attachments: [] });
+    expect(missingLeaf.calls).toHaveLength(2);
+    expect(missingLeaf.calls.every((c) => c.method === "GET")).toBe(true);
+  });
+
+  it("rejects_invalid_folder_paths_with_400_and_zero_drive_calls", async () => {
+    const badPaths = [
+      "Assets//Images",
+      "Assets/../Images",
+      "Assets/.",
+      "..",
+      ".",
+      "///",
+      `Assets/${"x".repeat(256)}`,
+    ];
+
+    for (const bad of badPaths) {
+      const googleGet = fake();
+      const getRes = await send(
+        get(`/api/attachments?folder=${encodeURIComponent(bad)}`, {
+          cookie: await signedInCookie(),
+        }),
+        { google: googleGet },
+      );
+      expect(getRes.status, `GET ${bad}`).toBe(400);
+      expect((await jsonBody(getRes))["code"], `GET ${bad}`).toBe("invalid_request");
+      expect(googleGet.calls, `GET ${bad}`).toHaveLength(0);
+
+      const googlePost = fake();
+      const postRes = await send(
+        await postImage(PNG, {
+          "content-type": "image/png",
+          "x-attachments-folder": encodeURIComponent(bad),
+        }),
+        { google: googlePost },
+      );
+      expect(postRes.status, `POST ${bad}`).toBe(400);
+      expect((await jsonBody(postRes))["code"], `POST ${bad}`).toBe("invalid_request");
+      expect(googlePost.calls, `POST ${bad}`).toHaveLength(0);
+    }
+  });
+
+  it("matches_each_segment_case_insensitively_with_exact_case_preferred_across_pages", async () => {
+    // Case-insensitive match at every level (`assets/images` -> `Assets/Images`).
+    const ciGoogle = fake([
+      findIn("root-id", [folder("assets-cap", "Assets", ["root-id"])]),
+      findIn("assets-cap", [folder("images-cap", "Images", ["assets-cap"])]),
+      uploaded("img-ci", "a.png", "image/png", PNG.length),
+    ]);
+    const ciRes = await send(
+      await postImage(PNG, {
+        "content-type": "image/png",
+        "x-attachments-folder": encodeURIComponent("assets/images"),
+      }),
+      { google: ciGoogle },
+    );
+    expect(ciRes.status).toBe(201);
+    expect(uploadCall(ciGoogle).text).toContain('"parents":["images-cap"]');
+
+    // Exact case preferred even when a case-insensitive match is older (or on an earlier page).
+    const exactGoogle = fake([
+      [
+        "GET",
+        "pageToken=p2",
+        json(200, { files: [folder("assets-exact", "Assets", ["root-id"])] }),
+      ],
+      findIn("root-id", [folder("assets-lower", "assets", ["root-id"])], "p2"),
+      findIn("assets-exact", [
+        folder("images-lower", "images", ["assets-exact"]),
+        folder("images-exact", "Images", ["assets-exact"]),
+      ]),
+      ["GET", "%27images-exact%27+in+parents+and+trashed%3Dfalse", json(200, { files: [] })],
+    ]);
+    const exactRes = await send(
+      get("/api/attachments?folder=Assets/Images", { cookie: await signedInCookie() }),
+      { google: exactGoogle },
+    );
+    expect(exactRes.status).toBe(200);
+    expect(await exactRes.json()).toEqual({ folderId: "images-exact", attachments: [] });
+
+    // When neither folder matches exact case, the oldest live match wins.
+    const oldestCiGoogle = fake([
+      findIn("root-id", [
+        folder("assets-first", "assets", ["root-id"]),
+        folder("assets-second", "Assets", ["root-id"]),
+      ]),
+      ["GET", "%27assets-first%27+in+parents+and+trashed%3Dfalse", json(200, { files: [] })],
+    ]);
+    const oldestRes = await send(
+      get("/api/attachments?folder=ASSETS", { cookie: await signedInCookie() }),
+      { google: oldestCiGoogle },
+    );
+    expect(oldestRes.status).toBe(200);
+    expect(await oldestRes.json()).toEqual({ folderId: "assets-first", attachments: [] });
   });
 });
