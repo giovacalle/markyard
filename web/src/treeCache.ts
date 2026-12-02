@@ -640,49 +640,6 @@ export function findNoteByNameInFolder(
   return list.find((node) => node.kind === "markdown" && node.name.toLowerCase() === target);
 }
 
-/** Whether `node` is the vault-root attachments folder configured in Settings. */
-export function isRootAttachmentsFolder(
-  node: Pick<DriveNode, "kind" | "name">,
-  parentId: string,
-  rootId: string,
-  attachmentsFolder: string,
-): boolean {
-  return (
-    parentId === rootId &&
-    node.kind === "folder" &&
-    attachmentsFolder.length > 0 &&
-    node.name === attachmentsFolder
-  );
-}
-
-/** Copy of `folders` without the vault-root attachments folder or any subfolder under it. */
-export function withoutRootAttachmentsFolder(
-  folders: ReadonlyMap<string, FolderEntry>,
-  rootId: string,
-  attachmentsFolder: string,
-): Map<string, FolderEntry> {
-  const hiddenIds = new Set<string>();
-  if (attachmentsFolder.length > 0) {
-    for (const folder of folders.values()) {
-      if (folder.parentId === rootId && folder.name === attachmentsFolder) {
-        hiddenIds.add(folder.id);
-      }
-    }
-  }
-  if (hiddenIds.size === 0) {
-    return new Map(folders);
-  }
-  const out = new Map<string, FolderEntry>();
-  for (const [id, folder] of folders) {
-    const chain = chainToRoot(folders, rootId, id);
-    if (chain !== null && chain.some((ancestorId) => hiddenIds.has(ancestorId))) {
-      continue;
-    }
-    out.set(id, folder);
-  }
-  return out;
-}
-
 /**
  * Readable folder path of `id` below the root (e.g. `Projects / 2026`), `""` for root-level
  * items, or `null` while its ancestor chain is not known yet.

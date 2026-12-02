@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { resetSettings, updateSettings } from "./settings";
 import { getViewPrefs, setViewPref, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
 
 const server = setupServer();
@@ -13,6 +14,7 @@ beforeAll(() => {
 
 afterEach(() => {
   server.resetHandlers();
+  resetSettings();
   history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   Reflect.deleteProperty(window, "matchMedia");
@@ -409,5 +411,47 @@ describe("Info Drawer attachments", () => {
         tags: ["Coastal", "Summer", "Sunset"],
       }),
     );
+  });
+
+  it("shows attachment filenames from a configured nested Attachments folder path", async () => {
+    updateSettings({ attachmentsFolder: "Assets/Images" });
+    const requestedFolders: (string | null)[] = [];
+    server.use(
+      http.get("/api/attachments", ({ request }) => {
+        requestedFolders.push(new URL(request.url).searchParams.get("folder"));
+        return HttpResponse.json({
+          folderId: "images-id",
+          attachments: [
+            {
+              id: "img-2",
+              name: "nested-shot.png",
+              mimeType: "image/png",
+              size: 1024,
+              modifiedTime: MODIFIED,
+              url: "/api/files/img-2/blob",
+            },
+          ],
+        });
+      }),
+    );
+
+    await openNote(IMAGE_NOTE);
+    // Load the Attachments panel once so the shared nested-folder attachments query is cached.
+    fireEvent.click(screen.getByRole("button", { name: "Attachments" }));
+    const list = await screen.findByRole("list", { name: "Attachment list" });
+    expect(within(list).getByRole("listitem", { name: "nested-shot.png" })).toBeInTheDocument();
+    expect(requestedFolders).toEqual(["Assets/Images"]);
+
+    // Return to the note and open the Document info sidebar.
+    fireEvent.click(screen.getByRole("treeitem", { name: /plan\.md/ }));
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    fireEvent.click(await within(preview).findByRole("button", { name: "Document info" }));
+    const drawer = screen.getByRole("complementary", { name: "Document info" });
+    const section = within(drawer).getByRole("region", { name: "Attachments" });
+    expect(
+      within(section)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["Beach×2", "nested-shot.png"]);
   });
 });

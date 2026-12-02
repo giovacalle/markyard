@@ -32,14 +32,10 @@ import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import { useOptionalOpsQueue } from "../opsQueue";
 import { useSettings } from "../settings";
 import { expandTemplate } from "../templates";
-import {
-  type FolderEntry,
-  knownFolders,
-  VAULT_INDEX_KEY,
-  withoutRootAttachmentsFolder,
-} from "../treeCache";
+import { type FolderEntry, knownFolders, VAULT_INDEX_KEY } from "../treeCache";
 import { useOnlineStatus } from "../useOnlineStatus";
 import { readTemplates } from "../vaultDocuments";
+import { withoutAttachmentsFolder } from "../vaultFolders";
 import { noteStem } from "../wikilinks";
 import type { FolderTarget } from "./CommandPalette";
 import { CheckIcon, ChevronsUpDownIcon, FolderIcon } from "./icons";
@@ -217,7 +213,7 @@ function OpenNewFromTemplateDialog({
     }
     const visibleFolders = showAttachmentsFolder
       ? allFolders
-      : withoutRootAttachmentsFolder(allFolders, rootFolder.id, attachmentsFolder);
+      : withoutAttachmentsFolder(allFolders, rootFolder.id, attachmentsFolder);
     return buildFolderOptions(visibleFolders, rootFolder.id);
   }, [indexQuery.data, queryClient, rootFolder, attachmentsFolder, showAttachmentsFolder]);
 

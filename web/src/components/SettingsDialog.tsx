@@ -444,7 +444,8 @@ function SettingsBody({
         settingKey="attachmentsFolder"
         label="Attachments folder"
         placeholder={DEFAULT_SETTINGS.attachmentsFolder}
-        help="Uploaded images go here, directly under the vault folder."
+        help="e.g. _attachments or Assets/Images — created automatically if missing"
+        allowPath
       />
       <SwitchRow
         label="Show attachments folder"

@@ -344,4 +344,51 @@ describe("moving notes and folders", () => {
       ]),
     );
   });
+
+  it("hides a nested attachments folder and its descendants by resolved id while keeping its parent visible", async () => {
+    updateSettings({ attachmentsFolder: "assets/images", showAttachmentsFolder: false });
+    vault();
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "assets", name: "Assets", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "images", name: "Images", parentId: "assets", modifiedTime: MODIFIED },
+            { id: "images-2026", name: "2026", parentId: "images", modifiedTime: MODIFIED },
+            { id: "icons", name: "Icons", parentId: "assets", modifiedTime: MODIFIED },
+            { id: "root-images", name: "Images", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [{ id: "note-a", name: "a.md", parentId: "root-id", modifiedTime: MODIFIED }],
+          truncated: false,
+        }),
+      ),
+    );
+    render(<App />);
+    await screen.findByText("a.md");
+
+    const dialog = await openMovePicker("a.md");
+    await vi.waitFor(() =>
+      expect(optionPaths(dialog)).toEqual([
+        "Notes / Archive",
+        "Notes / Assets",
+        "Notes / Assets / Icons",
+        "Notes / Images",
+        "Notes / Projects",
+      ]),
+    );
+
+    act(() => updateSettings({ showAttachmentsFolder: true }));
+    await vi.waitFor(() =>
+      expect(optionPaths(dialog)).toEqual([
+        "Notes / Archive",
+        "Notes / Assets",
+        "Notes / Assets / Icons",
+        "Notes / Assets / Images",
+        "Notes / Assets / Images / 2026",
+        "Notes / Images",
+        "Notes / Projects",
+      ]),
+    );
+  });
 });

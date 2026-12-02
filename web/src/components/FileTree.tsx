@@ -20,12 +20,12 @@ import {
   canMoveInto,
   childrenKey,
   indexedAncestorIds,
-  isRootAttachmentsFolder,
   knownAncestorIds,
   knownFolders,
   relativePath,
   VAULT_INDEX_KEY,
 } from "../treeCache";
+import { resolveAttachmentsFolderId } from "../vaultFolders";
 import {
   readExpandedFolders,
   subscribeExpandedFolders,
@@ -233,6 +233,7 @@ function RootFolderContent({
   revealPath?: readonly string[];
   revealRequest?: number;
 }) {
+  const queryClient = useQueryClient();
   const { attachmentsFolder, showAttachmentsFolder } = useSettings();
   const { data, error, refetch } = useChildren(folderId);
 
@@ -260,11 +261,13 @@ function RootFolderContent({
     );
   }
 
-  const visible = showAttachmentsFolder
-    ? visibleNodes(data)
-    : visibleNodes(data).filter(
-        (node) => !isRootAttachmentsFolder(node, folderId, folderId, attachmentsFolder),
-      );
+  const hiddenAttachmentsFolderId = showAttachmentsFolder
+    ? null
+    : resolveAttachmentsFolderId(queryClient, folderId, attachmentsFolder);
+  const visible =
+    hiddenAttachmentsFolderId === null
+      ? visibleNodes(data)
+      : visibleNodes(data).filter((node) => node.id !== hiddenAttachmentsFolderId);
   if (visible.length === 0) {
     return (
       <p className="px-2 py-1.5 text-sm text-neutral-500 dark:text-neutral-400">
@@ -827,7 +830,9 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
 }
 
 function FolderChildren({ folderId }: { folderId: string }) {
-  const { controller } = useTreeContext();
+  const queryClient = useQueryClient();
+  const { attachmentsFolder, showAttachmentsFolder } = useSettings();
+  const { controller, rootFolderId } = useTreeContext();
   const { data, error, refetch } = useChildren(folderId);
 
   if (data === undefined) {
@@ -859,7 +864,13 @@ function FolderChildren({ folderId }: { folderId: string }) {
     );
   }
 
-  const visible = visibleNodes(data);
+  const hiddenAttachmentsFolderId = showAttachmentsFolder
+    ? null
+    : resolveAttachmentsFolderId(queryClient, rootFolderId, attachmentsFolder);
+  const visible =
+    hiddenAttachmentsFolderId === null
+      ? visibleNodes(data)
+      : visibleNodes(data).filter((node) => node.id !== hiddenAttachmentsFolderId);
   if (visible.length === 0) {
     return (
       <p className="px-2 py-1 text-xs text-neutral-500 dark:text-neutral-400">

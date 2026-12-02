@@ -17,10 +17,15 @@ import { childrenKey, renameChild, removeChild } from "./treeCache";
 import { readTemplates } from "./vaultDocuments";
 import {
   ensureVaultFolder,
+  folderSubtreeIds,
   matchFolderChild,
+  resolveAttachmentsFolderId,
+  resolveFolderInMap,
   resolveVaultFolder,
   resolveVaultFolderSync,
+  withoutAttachmentsFolder,
 } from "./vaultFolders";
+import type { FolderEntry } from "./treeCache";
 
 const server = setupServer();
 
@@ -582,5 +587,69 @@ describe("ensureVaultFolder", () => {
       folder: remoteDaily,
       pathIds: [ROOT.id, remoteJournal.id, remoteDaily.id],
     });
+  });
+});
+
+describe("resolveFolderInMap, resolveAttachmentsFolderId and withoutAttachmentsFolder", () => {
+  function folderMap(entries: FolderEntry[]): Map<string, FolderEntry> {
+    return new Map(entries.map((entry) => [entry.id, entry]));
+  }
+
+  it("resolves nested folder paths case-insensitively with exact case preferred", () => {
+    const folders = folderMap([
+      { id: "root-id", name: "Notes", parentId: null },
+      { id: "assets-lower", name: "assets", parentId: "root-id" },
+      { id: "assets-exact", name: "Assets", parentId: "root-id" },
+      { id: "img-lower", name: "images", parentId: "assets-exact" },
+      { id: "img-exact", name: "Images", parentId: "assets-exact" },
+      { id: "img-under-lower", name: "Images", parentId: "assets-lower" },
+    ]);
+
+    expect(resolveFolderInMap(folders, "root-id", "Assets/Images")).toEqual({
+      folder: { id: "img-exact", name: "Images", parentId: "assets-exact" },
+      pathIds: ["root-id", "assets-exact", "img-exact"],
+      nodes: [
+        { id: "assets-exact", name: "Assets", parentId: "root-id" },
+        { id: "img-exact", name: "Images", parentId: "assets-exact" },
+      ],
+    });
+
+    expect(resolveFolderInMap(folders, "root-id", "ASSETS/IMAGES")?.folder.id).toBe(
+      "img-under-lower",
+    );
+    expect(resolveFolderInMap(folders, "root-id", "Assets/MISSING")).toBeNull();
+    expect(resolveFolderInMap(folders, "root-id", "Assets//Images")).toBeNull();
+  });
+
+  it("hides only the resolved nested attachments folder and its descendants while keeping parent visible", () => {
+    const folders = folderMap([
+      { id: "root-id", name: "Notes", parentId: null },
+      { id: "assets-id", name: "Assets", parentId: "root-id" },
+      { id: "images-id", name: "Images", parentId: "assets-id" },
+      { id: "sub-id", name: "2026", parentId: "images-id" },
+      { id: "icons-id", name: "Icons", parentId: "assets-id" },
+      { id: "root-images", name: "Images", parentId: "root-id" },
+    ]);
+
+    expect([...folderSubtreeIds(folders, "images-id")]).toEqual(["images-id", "sub-id"]);
+
+    const visible = withoutAttachmentsFolder(folders, "root-id", "assets/images");
+    expect([...visible.keys()]).toEqual(["root-id", "assets-id", "icons-id", "root-images"]);
+  });
+
+  it("resolves attachments folder id from cached listings even when root query is absent", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(childrenKey("root-id"), [
+      node("assets-id", "Assets"),
+      node("root-images", "Images"),
+    ]);
+    client.setQueryData(childrenKey("assets-id"), [
+      node("img-lower", "images"),
+      node("img-exact", "Images"),
+    ]);
+
+    expect(resolveAttachmentsFolderId(client, "root-id", "Assets/Images")).toBe("img-exact");
+    expect(resolveAttachmentsFolderId(client, "root-id", "assets/IMAGES")).toBe("img-lower");
+    expect(resolveAttachmentsFolderId(client, "root-id", "Assets/Missing")).toBeNull();
   });
 });
