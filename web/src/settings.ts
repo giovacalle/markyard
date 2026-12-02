@@ -47,6 +47,41 @@ export const DEFAULT_SETTINGS: Readonly<AppSettings> = Object.freeze({
 /** Every settings field, in a stable order (used for change detection). */
 export const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[];
 
+export type FolderSettingKey =
+  | "attachmentsFolder"
+  | "dailyNotesFolder"
+  | "templatesFolder"
+  | "stylesFolder";
+
+export interface FolderSettingRule {
+  /** Whether an empty value (the vault root) is accepted. */
+  readonly allowEmpty: boolean;
+}
+
+/**
+ * Validation rules for each folder setting; the picker and sanitizer both derive from this table.
+ * Every folder setting accepts a vault-relative path (e.g. `Meta/Templates`).
+ */
+export const FOLDER_SETTING_RULES: Readonly<Record<FolderSettingKey, FolderSettingRule>> =
+  Object.freeze({
+    attachmentsFolder: { allowEmpty: false },
+    dailyNotesFolder: { allowEmpty: true },
+    templatesFolder: { allowEmpty: false },
+    stylesFolder: { allowEmpty: false },
+  });
+
+const FOLDER_SETTING_KEYS = Object.keys(FOLDER_SETTING_RULES) as FolderSettingKey[];
+
+export type FolderSettingResult = { ok: true; normalized: string } | { ok: false; error: string };
+
+/** Parses, normalizes, and validates a folder setting value using the rule for `key`. */
+export function parseFolderSetting(key: FolderSettingKey, input: string): FolderSettingResult {
+  const parsed = parseFolderPath(input, FOLDER_SETTING_RULES[key]);
+  return parsed.ok
+    ? { ok: true, normalized: parsed.normalized }
+    : { ok: false, error: parsed.error };
+}
+
 /** Settings fields synced to the cloud (`/api/state`), in a stable order. */
 export const SYNCED_SETTINGS_KEYS = [
   "attachmentsFolder",
@@ -132,23 +167,16 @@ export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
   }
   const input = raw as Record<string, unknown>;
   const out: Partial<AppSettings> = {};
-  const folderPath = (
-    key: "attachmentsFolder" | "dailyNotesFolder" | "templatesFolder" | "stylesFolder",
-    allowEmpty: boolean,
-  ) => {
+  for (const key of FOLDER_SETTING_KEYS) {
     const value = input[key];
     if (typeof value !== "string") {
-      return;
+      continue;
     }
-    const parsed = parseFolderPath(value, { allowEmpty });
+    const parsed = parseFolderSetting(key, value);
     if (parsed.ok) {
       out[key] = parsed.normalized;
     }
-  };
-  folderPath("attachmentsFolder", false);
-  folderPath("dailyNotesFolder", true);
-  folderPath("templatesFolder", false);
-  folderPath("stylesFolder", false);
+  }
   if (typeof input.customCss === "boolean") {
     out.customCss = input.customCss;
   }

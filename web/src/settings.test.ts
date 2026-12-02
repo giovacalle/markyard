@@ -2,10 +2,12 @@ import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   DEFAULT_SETTINGS,
+  FOLDER_SETTING_RULES,
   SETTINGS_STORAGE_KEY,
   SYNCED_SETTINGS_KEYS,
   applyLayout,
   getSettings,
+  parseFolderSetting,
   pickSyncedSettings,
   resetSettings,
   subscribeSettings,
@@ -320,5 +322,43 @@ describe("validateFolderSetting", () => {
     expect(validateFolderSetting("a".repeat(256))).not.toBeNull();
     // "é" is 2 bytes in UTF-8.
     expect(validateFolderSetting("é".repeat(128))).not.toBeNull();
+  });
+});
+
+describe("parseFolderSetting", () => {
+  it("accepts vault-relative paths for every key and empty only for daily notes", () => {
+    expect(FOLDER_SETTING_RULES).toEqual({
+      attachmentsFolder: { allowEmpty: false },
+      dailyNotesFolder: { allowEmpty: true },
+      templatesFolder: { allowEmpty: false },
+      stylesFolder: { allowEmpty: false },
+    });
+
+    expect(parseFolderSetting("dailyNotesFolder", "  ")).toEqual({ ok: true, normalized: "" });
+    expect(parseFolderSetting("dailyNotesFolder", "/Journal/Daily/")).toEqual({
+      ok: true,
+      normalized: "Journal/Daily",
+    });
+    expect(parseFolderSetting("templatesFolder", " / Meta / Templates / ")).toEqual({
+      ok: true,
+      normalized: "Meta/Templates",
+    });
+    expect(parseFolderSetting("templatesFolder", "")).toMatchObject({ ok: false });
+    expect(parseFolderSetting("templatesFolder", "Meta//Templates")).toMatchObject({ ok: false });
+
+    expect(parseFolderSetting("attachmentsFolder", " Media ")).toEqual({
+      ok: true,
+      normalized: "Media",
+    });
+    expect(parseFolderSetting("attachmentsFolder", "/Assets/Images/")).toEqual({
+      ok: true,
+      normalized: "Assets/Images",
+    });
+    expect(parseFolderSetting("attachmentsFolder", "")).toMatchObject({ ok: false });
+    expect(parseFolderSetting("stylesFolder", " Meta / Styles ")).toEqual({
+      ok: true,
+      normalized: "Meta/Styles",
+    });
+    expect(parseFolderSetting("stylesFolder", "Meta/../Styles")).toMatchObject({ ok: false });
   });
 });
