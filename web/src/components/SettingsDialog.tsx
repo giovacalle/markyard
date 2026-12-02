@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
 import {
   Dialog,
   DialogBackdrop,
@@ -9,23 +10,97 @@ import {
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab, TabsTabIcon } from "@ui-sdk/react/tabs";
-import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { useCustomCssStatus } from "../customCss";
-import { parseFolderPath } from "../folderPath";
 import {
-  type AppSettings,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { type DriveNode, fetchVaultIndex } from "../api";
+import { useCustomCssStatus } from "../customCss";
+import { useOptionalOpsQueue } from "../opsQueue";
+import {
   DEFAULT_SETTINGS,
   type DefaultMode,
   type LayoutPreference,
   updateSettings,
   useSettings,
-  validateFolderSetting,
 } from "../settings";
 import type { ThemePreference } from "../theme";
+import { knownFolders, VAULT_INDEX_KEY } from "../treeCache";
+import { useOnlineStatus } from "../useOnlineStatus";
+import { listVaultFolderPaths } from "../vaultFolders";
 import { setViewPref, useViewPrefs, type ViewPrefKey } from "../viewPrefs";
+import { FolderPicker } from "./FolderPicker";
 import { ChevronIcon, CloseIcon } from "./icons";
 
-type FolderKey = "attachmentsFolder" | "dailyNotesFolder" | "templatesFolder" | "stylesFolder";
+// Disabled stand-in for renders outside a QueryClientProvider (standalone unit tests).
+let detachedClient: QueryClient | null = null;
+function detached(): QueryClient {
+  detachedClient ??= new QueryClient();
+  return detachedClient;
+}
+
+function useVaultFolderPaths(enabled: boolean): { paths: string[]; loading: boolean } {
+  const client = useContext(QueryClientContext);
+  const opsQueue = useOptionalOpsQueue();
+  const online = useOnlineStatus();
+  const active =
+    enabled &&
+    client !== undefined &&
+    online &&
+    (typeof navigator === "undefined" || navigator.onLine !== false);
+
+  const indexQuery = useQuery(
+    {
+      queryKey: VAULT_INDEX_KEY,
+      queryFn: async ({ signal }) => {
+        const raw = await fetchVaultIndex(signal);
+        return opsQueue !== null ? opsQueue.overlayVaultIndex(raw) : raw;
+      },
+      enabled: active,
+      staleTime: 60_000,
+      retry: false,
+    },
+    client ?? detached(),
+  );
+
+  const [cacheVersion, setCacheVersion] = useState(0);
+  useEffect(() => {
+    if (client === undefined) {
+      return;
+    }
+    return client.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" && event.type !== "removed") {
+        return;
+      }
+      const key = event.query.queryKey;
+      if (key[0] === "root" || key[0] === "folders" || (key[0] === "vault" && key[1] === "index")) {
+        setCacheVersion((v) => v + 1);
+      }
+    });
+  }, [client]);
+
+  const paths = useMemo(() => {
+    void indexQuery.data;
+    void cacheVersion;
+    if (client === undefined) {
+      return [];
+    }
+    const root = client.getQueryData<DriveNode>(["root"]);
+    const rootId = root?.id ?? indexQuery.data?.rootId;
+    if (rootId === undefined) {
+      return [];
+    }
+    return listVaultFolderPaths(knownFolders(client), rootId);
+  }, [client, indexQuery.data, cacheVersion]);
+
+  return { paths, loading: indexQuery.isFetching };
+}
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
@@ -39,104 +114,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       </h3>
       {children}
     </section>
-  );
-}
-
-const INPUT_CLASS =
-  "w-full rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm placeholder:text-neutral-400 focus:border-blue-500 focus:outline-2 focus:outline-blue-500/30 aria-invalid:border-red-500 dark:border-neutral-700 dark:bg-neutral-950 dark:placeholder:text-neutral-500";
-
-/** A folder setting: edited as a draft, saved on blur or Enter when valid. */
-function FolderField({
-  settingKey,
-  label,
-  placeholder,
-  help,
-  allowEmpty = false,
-  allowPath = false,
-}: {
-  settingKey: FolderKey;
-  label: string;
-  placeholder?: string;
-  help?: string;
-  allowEmpty?: boolean;
-  allowPath?: boolean;
-}) {
-  const settings = useSettings();
-  const saved = settings[settingKey];
-  const fallback = DEFAULT_SETTINGS[settingKey];
-  const inputId = useId();
-  const helpId = useId();
-  const errorId = useId();
-  const [draft, setDraft] = useState<string | null>(null);
-  const value = draft ?? saved;
-  const parsedPath = draft !== null && allowPath ? parseFolderPath(draft, { allowEmpty }) : null;
-  const error =
-    draft === null
-      ? null
-      : parsedPath !== null
-        ? parsedPath.ok
-          ? null
-          : parsedPath.error
-        : validateFolderSetting(draft, { allowEmpty });
-
-  const commit = () => {
-    if (draft !== null && error === null) {
-      const normalized = parsedPath?.ok ? parsedPath.normalized : draft.trim();
-      updateSettings({ [settingKey]: normalized } as Partial<AppSettings>);
-      setDraft(null);
-    }
-  };
-
-  return (
-    <div className="space-y-1">
-      <label
-        htmlFor={inputId}
-        className="block text-sm font-medium text-neutral-800 dark:text-neutral-200"
-      >
-        {label}
-      </label>
-      <div className="flex items-center gap-2">
-        <input
-          id={inputId}
-          type="text"
-          value={value}
-          placeholder={placeholder}
-          spellCheck={false}
-          aria-invalid={error !== null}
-          aria-describedby={error !== null ? errorId : help ? helpId : undefined}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              commit();
-            }
-          }}
-          className={INPUT_CLASS}
-        />
-        {saved !== fallback && draft === null && (
-          <button
-            type="button"
-            aria-label={`Reset ${label.toLowerCase()}`}
-            onClick={() => updateSettings({ [settingKey]: fallback } as Partial<AppSettings>)}
-            className="shrink-0 rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-          >
-            Reset
-          </button>
-        )}
-      </div>
-      {error !== null ? (
-        <p id={errorId} role="alert" className="text-xs text-red-600 dark:text-red-400">
-          {error}
-        </p>
-      ) : (
-        help && (
-          <p id={helpId} className="text-xs text-neutral-500 dark:text-neutral-400">
-            {help}
-          </p>
-        )
-      )}
-    </div>
   );
 }
 
@@ -373,6 +350,7 @@ function SettingsBody({
   const settings = useSettings();
   const customCssStatus = useCustomCssStatus();
   const viewPrefs = useViewPrefs();
+  const { paths: vaultFolderPaths, loading: loadingFolders } = useVaultFolderPaths(true);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);
@@ -440,12 +418,13 @@ function SettingsBody({
           Change vault…
         </button>
       </div>
-      <FolderField
+      <FolderPicker
         settingKey="attachmentsFolder"
         label="Attachments folder"
         placeholder={DEFAULT_SETTINGS.attachmentsFolder}
         help="e.g. _attachments or Assets/Images — created automatically if missing"
-        allowPath
+        folderPaths={vaultFolderPaths}
+        loadingFolders={loadingFolders}
       />
       <SwitchRow
         label="Show attachments folder"
@@ -453,20 +432,21 @@ function SettingsBody({
         checked={settings.showAttachmentsFolder}
         onChange={(showAttachmentsFolder) => updateSettings({ showAttachmentsFolder })}
       />
-      <FolderField
+      <FolderPicker
         settingKey="dailyNotesFolder"
         label="Daily notes folder"
         placeholder="Vault root (leave empty)"
         help="e.g. Daily or Journal/Daily — created automatically if missing"
-        allowEmpty
-        allowPath
+        folderPaths={vaultFolderPaths}
+        loadingFolders={loadingFolders}
       />
-      <FolderField
+      <FolderPicker
         settingKey="templatesFolder"
         label="Templates folder"
         placeholder={DEFAULT_SETTINGS.templatesFolder}
         help="e.g. Templates or Meta/Templates. Notes here become / templates; Daily.md shapes new daily notes."
-        allowPath
+        folderPaths={vaultFolderPaths}
+        loadingFolders={loadingFolders}
       />
     </>
   );
@@ -607,12 +587,13 @@ function SettingsBody({
         checked={settings.customCss}
         onChange={(customCss) => updateSettings({ customCss })}
       />
-      <FolderField
+      <FolderPicker
         settingKey="stylesFolder"
         label="Styles folder"
         placeholder={DEFAULT_SETTINGS.stylesFolder}
         help="e.g. _styles or Meta/Styles. Notes here provide custom CSS."
-        allowPath
+        folderPaths={vaultFolderPaths}
+        loadingFolders={loadingFolders}
       />
       <p
         role="status"

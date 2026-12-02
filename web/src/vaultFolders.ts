@@ -26,6 +26,55 @@ export function matchFolderByName<T extends { name: string }>(
   return caseInsensitiveMatch;
 }
 
+const FOLDER_PATH_COLLATOR = new Intl.Collator("en", { sensitivity: "accent", numeric: true });
+
+/**
+ * Lists every addressable vault folder below `rootId` as a sorted, deduplicated vault-relative
+ * path (e.g. `Meta`, `Meta/Templates`). Skips the vault root itself, disconnected or cyclic
+ * entries, and folders whose names contain `/` or fail the shared path validator.
+ */
+export function listVaultFolderPaths(
+  folders: ReadonlyMap<string, FolderEntry>,
+  rootId: string,
+): string[] {
+  const unique = new Set<string>();
+  for (const folder of folders.values()) {
+    if (folder.id === rootId) {
+      continue;
+    }
+    const segments: string[] = [];
+    const visited = new Set<string>();
+    let current: FolderEntry | undefined = folder;
+    let reachesRoot = false;
+    let valid = true;
+    while (current !== undefined) {
+      if (visited.has(current.id)) {
+        break;
+      }
+      visited.add(current.id);
+      if (current.name.includes("/") || current.name.trim() !== current.name) {
+        valid = false;
+        break;
+      }
+      segments.push(current.name);
+      if (current.parentId === rootId) {
+        reachesRoot = true;
+        break;
+      }
+      current = current.parentId !== null ? folders.get(current.parentId) : undefined;
+    }
+    if (!reachesRoot || !valid) {
+      continue;
+    }
+    segments.reverse();
+    const parsed = parseFolderPath(segments.join("/"), { allowEmpty: false });
+    if (parsed.ok) {
+      unique.add(parsed.normalized);
+    }
+  }
+  return Array.from(unique).sort((a, b) => FOLDER_PATH_COLLATOR.compare(a, b));
+}
+
 /**
  * Finds the child folder matching `segment`: exact case first, then case-insensitive.
  * Only `kind === "folder"` nodes match.

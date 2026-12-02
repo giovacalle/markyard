@@ -13,11 +13,12 @@ import {
 import { makeLocalId } from "./localIds";
 import { OpsQueue } from "./opsQueue";
 import { SyncQueue } from "./syncQueue";
-import { childrenKey, renameChild, removeChild } from "./treeCache";
+import { childrenKey, type FolderEntry, renameChild, removeChild } from "./treeCache";
 import { readTemplates } from "./vaultDocuments";
 import {
   ensureVaultFolder,
   folderSubtreeIds,
+  listVaultFolderPaths,
   matchFolderChild,
   resolveAttachmentsFolderId,
   resolveFolderInMap,
@@ -25,7 +26,6 @@ import {
   resolveVaultFolderSync,
   withoutAttachmentsFolder,
 } from "./vaultFolders";
-import type { FolderEntry } from "./treeCache";
 
 const server = setupServer();
 
@@ -717,5 +717,44 @@ describe("resolveFolderInMap, resolveAttachmentsFolderId and withoutAttachmentsF
     expect(resolveAttachmentsFolderId(client, "root-id", "Assets/Images")).toBe("img-exact");
     expect(resolveAttachmentsFolderId(client, "root-id", "assets/IMAGES")).toBe("img-lower");
     expect(resolveAttachmentsFolderId(client, "root-id", "Assets/Missing")).toBeNull();
+  });
+});
+
+describe("listVaultFolderPaths", () => {
+  it("lists root and nested folders as sorted vault-relative paths without the vault root", () => {
+    const folders = new Map<string, FolderEntry>([
+      [ROOT.id, { id: ROOT.id, name: ROOT.name, parentId: null }],
+      ["meta", { id: "meta", name: "Meta", parentId: ROOT.id }],
+      ["tpl", { id: "tpl", name: "Templates", parentId: "meta" }],
+      ["journal", { id: "journal", name: "Journal", parentId: ROOT.id }],
+      ["daily", { id: "daily", name: "Daily", parentId: "journal" }],
+      ["att", { id: "att", name: "_attachments", parentId: ROOT.id }],
+      ["deep", { id: "deep", name: "2026", parentId: "daily" }],
+    ]);
+
+    expect(listVaultFolderPaths(folders, ROOT.id)).toEqual([
+      "_attachments",
+      "Journal",
+      "Journal/Daily",
+      "Journal/Daily/2026",
+      "Meta",
+      "Meta/Templates",
+    ]);
+  });
+
+  it("works when rootId is absent from the map, deduplicates identical paths, and skips orphans, cycles, and unaddressable names", () => {
+    const folders = new Map<string, FolderEntry>([
+      ["meta", { id: "meta", name: "Meta", parentId: ROOT.id }],
+      ["meta-dup", { id: "meta-dup", name: "Meta", parentId: ROOT.id }],
+      ["slash", { id: "slash", name: "A/B", parentId: ROOT.id }],
+      ["slash-child", { id: "slash-child", name: "Sub", parentId: "slash" }],
+      ["padded", { id: "padded", name: " Padded ", parentId: ROOT.id }],
+      ["dot", { id: "dot", name: "..", parentId: ROOT.id }],
+      ["orphan", { id: "orphan", name: "Orphan", parentId: "missing-parent" }],
+      ["cyc-a", { id: "cyc-a", name: "A", parentId: "cyc-b" }],
+      ["cyc-b", { id: "cyc-b", name: "B", parentId: "cyc-a" }],
+    ]);
+
+    expect(listVaultFolderPaths(folders, ROOT.id)).toEqual(["Meta"]);
   });
 });
