@@ -14,6 +14,8 @@ import { isPermanentSyncError, useSyncStates, type FileSyncState } from "../sync
 import { findNode, VAULT_INDEX_KEY } from "../treeCache";
 import { useVaultSyncState } from "../vaultSync";
 import { CloudIcon, CloudOffIcon } from "./icons";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 type QueuedState = Exclude<FileSyncState, { status: "idle" } | { status: "synced" }>;
 
@@ -160,25 +162,32 @@ export function SyncInspector({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        type="button"
-        aria-label={`Sync status: ${summary}`}
-        title="Sync & offline"
-        data-state={failed > 0 ? "error" : totalQueued > 0 || syncing ? "pending" : "idle"}
-        className={`relative size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 data-[open]:bg-neutral-100 data-[state=error]:text-red-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-[open]:bg-neutral-800 dark:data-[state=error]:text-red-400 ${className}`}
-      >
-        {offline ? <CloudOffIcon className="size-4" /> : <CloudIcon className="size-4" />}
-        {totalQueued > 0 && (
-          <span
-            aria-hidden="true"
-            className={`absolute -top-0.5 -right-0.5 flex min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9px] leading-3.5 font-semibold text-white ${
-              failed > 0 ? "bg-red-600" : "bg-amber-500"
-            }`}
-          >
-            {totalQueued}
-          </span>
-        )}
-      </PopoverTrigger>
+      <Tooltip type="label">
+        <TooltipTrigger
+          render={
+            <PopoverTrigger
+              type="button"
+              data-state={failed > 0 ? "error" : totalQueued > 0 || syncing ? "pending" : "idle"}
+              className={`relative size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 data-[open]:bg-neutral-100 data-[state=error]:text-red-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-[open]:bg-neutral-800 dark:data-[state=error]:text-red-400 ${className}`}
+            />
+          }
+        >
+          {offline ? <CloudOffIcon className="size-4" /> : <CloudIcon className="size-4" />}
+          {totalQueued > 0 && (
+            <span
+              aria-hidden="true"
+              className={`absolute -top-0.5 -right-0.5 flex min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9px] leading-3.5 font-semibold text-white ${
+                failed > 0 ? "bg-red-600" : "bg-amber-500"
+              }`}
+            >
+              {totalQueued}
+            </span>
+          )}
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className={TOOLTIP_CONTENT_CLASS}>
+          Sync status: {summary}
+        </TooltipContent>
+      </Tooltip>
 
       <PopoverContent
         side="bottom"

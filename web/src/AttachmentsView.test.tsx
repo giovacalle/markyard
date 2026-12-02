@@ -156,11 +156,11 @@ describe("AttachmentsPanel", () => {
     expect(thumb).toHaveAttribute("src", "/api/files/img-a/thumb?size=640");
     expect(thumb).toHaveAttribute("loading", "lazy");
     expect(within(diagram).getByText("diagram.png")).toBeInTheDocument();
-    expect(
-      within(diagram)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["Details for diagram.png", "Copy diagram.png", "Delete diagram.png"]);
+    expect(within(diagram).getAllByRole("button")).toEqual(
+      ["Details for diagram.png", "Copy diagram.png", "Delete diagram.png"].map((name) =>
+        within(diagram).getByRole("button", { name }),
+      ),
+    );
     expect(within(diagram).queryByText(/KB|Used in|Unused/)).toBeNull();
   });
 

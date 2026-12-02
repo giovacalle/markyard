@@ -46,6 +46,7 @@ import { CommandPalette, type FolderTarget } from "./components/CommandPalette";
 import { DeleteFileDialog } from "./components/DeleteFileDialog";
 import { DocumentView, type DocumentHandle, preloadPreview } from "./components/DocumentView";
 import { FileTree } from "./components/FileTree";
+import { IconTooltip } from "./components/IconTooltip";
 import { MoveDialog } from "./components/MoveDialog";
 import {
   NewFromTemplateDialog,
@@ -1286,17 +1287,20 @@ function SessionContent({
     const rootTitle = rootQuery.data?.name ?? "Drive";
 
     const mainSidebarToggle = (
-      <button
-        type="button"
-        aria-label="Open sidebar"
-        title="Open sidebar"
-        onClick={handleShowSidebar}
-        className={`${
-          sidebarCollapsed ? "inline-flex" : "inline-flex md:hidden"
-        } size-7 shrink-0 items-center justify-center rounded-md text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100`}
+      <IconTooltip
+        label="Open sidebar"
+        render={
+          <button
+            type="button"
+            onClick={handleShowSidebar}
+            className={`${
+              sidebarCollapsed ? "inline-flex" : "inline-flex md:hidden"
+            } size-7 shrink-0 items-center justify-center rounded-md text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100`}
+          />
+        }
       >
         <PanelLeftIcon className="size-4" />
-      </button>
+      </IconTooltip>
     );
 
     const openPalette = (initialQuery = "") => {
@@ -1326,17 +1330,21 @@ function SessionContent({
     };
 
     const headerSearchButton = (
-      <button
-        type="button"
-        aria-label="Search notes and commands"
-        title={`Search notes and commands (${modShortcut("K")})`}
-        {...paletteTriggerProps}
-        className={`${
-          sidebarCollapsed ? "inline-flex" : "inline-flex md:hidden"
-        } size-7 shrink-0 items-center justify-center rounded-md text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100`}
+      <IconTooltip
+        label="Search notes and commands"
+        hint={modShortcut("K")}
+        render={
+          <button
+            type="button"
+            {...paletteTriggerProps}
+            className={`${
+              sidebarCollapsed ? "inline-flex" : "inline-flex md:hidden"
+            } size-7 shrink-0 items-center justify-center rounded-md text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100`}
+          />
+        }
       >
         <SearchIcon className="size-4" />
-      </button>
+      </IconTooltip>
     );
 
     // The sidebar shows the sync status; the main header shows it when the sidebar is away.
@@ -1390,15 +1398,18 @@ function SessionContent({
                   className="hidden md:inline-flex"
                 />
               </div>
-              <button
-                type="button"
-                aria-label="Collapse sidebar"
-                title="Collapse sidebar"
-                onClick={handleHideSidebar}
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+              <IconTooltip
+                label="Collapse sidebar"
+                render={
+                  <button
+                    type="button"
+                    onClick={handleHideSidebar}
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                  />
+                }
               >
                 <PanelLeftIcon className="size-4" />
-              </button>
+              </IconTooltip>
             </div>
 
             <div
@@ -1450,33 +1461,45 @@ function SessionContent({
                     Files
                   </span>
                   <div className="flex items-center gap-0.5">
-                    <Toggle
-                      aria-label="Sort descending"
-                      title="Sort descending (Z to A)"
-                      pressed={treeSortDesc}
-                      onPressedChange={(pressed) => setViewPref("treeSortDesc", pressed)}
-                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 data-pressed:bg-neutral-200/80 data-pressed:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-pressed:bg-neutral-800 dark:data-pressed:text-neutral-100"
+                    <IconTooltip
+                      label="Sort descending"
+                      hint="Z to A"
+                      render={
+                        <Toggle
+                          pressed={treeSortDesc}
+                          onPressedChange={(pressed) => setViewPref("treeSortDesc", pressed)}
+                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 data-pressed:bg-neutral-200/80 data-pressed:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-pressed:bg-neutral-800 dark:data-pressed:text-neutral-100"
+                        />
+                      }
                     >
                       <SortDescIcon className="size-3.5" />
-                    </Toggle>
-                    <button
-                      type="button"
-                      aria-label="Collapse all folders"
-                      title="Collapse all folders"
-                      onClick={() => writeExpandedFolders(rootQuery.data.id, [])}
-                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                    </IconTooltip>
+                    <IconTooltip
+                      label="Collapse all folders"
+                      render={
+                        <button
+                          type="button"
+                          onClick={() => writeExpandedFolders(rootQuery.data.id, [])}
+                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                        />
+                      }
                     >
                       <ChevronsDownUpIcon className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="New folder"
-                      title="New folder"
-                      onClick={() => setFolderDialog({ mode: "create", parent: rootQuery.data })}
-                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                    </IconTooltip>
+                    <IconTooltip
+                      label="New folder"
+                      render={
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFolderDialog({ mode: "create", parent: rootQuery.data })
+                          }
+                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                        />
+                      }
                     >
                       <FolderPlusIcon className="size-3.5" />
-                    </button>
+                    </IconTooltip>
                   </div>
                 </div>
               )}

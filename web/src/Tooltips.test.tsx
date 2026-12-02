@@ -1,0 +1,127 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { App } from "./App";
+import { resetSettings } from "./settings";
+
+const server = setupServer();
+
+beforeAll(() => {
+  server.listen({ onUnhandledFrame: "error" });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  server.resetHandlers();
+  resetSettings();
+});
+
+afterAll(() => {
+  server.close();
+});
+
+const MODIFIED = "2026-11-01T10:00:00.000Z";
+const LONG_NAME = "A very long meeting note title that the sidebar cuts off.md";
+
+function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
+  return { id, name, kind, modifiedTime: MODIFIED };
+}
+
+function signedInWithRootNodes(nodes: ReturnType<typeof node>[]) {
+  server.use(
+    http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+    http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+    http.get("/api/folders/:id/children", () => HttpResponse.json({ nodes })),
+  );
+}
+
+/** jsdom has no layout: make the name report the widths of a cut-off (or fitting) label. */
+function layOut(name: HTMLElement, { cutOff }: { cutOff: boolean }) {
+  Object.defineProperty(name, "clientWidth", { configurable: true, value: 120 });
+  Object.defineProperty(name, "scrollWidth", { configurable: true, value: cutOff ? 300 : 120 });
+}
+
+/** ui-sdk tooltips open at once from keyboard focus: a Tab press sets keyboard modality first. */
+function keyboardFocus(element: HTMLElement) {
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  act(() => {
+    element.focus();
+  });
+}
+
+describe("file tree row names", () => {
+  it("shows a cut-off name in full after the pointer rests on it, and hides it on leave", async () => {
+    signedInWithRootNodes([node("1", LONG_NAME, "markdown")]);
+    render(<App />);
+    const name = await screen.findByText(LONG_NAME);
+    layOut(name, { cutOff: true });
+
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(name, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(599);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByRole("tooltip")).toHaveTextContent(LONG_NAME);
+
+    fireEvent.pointerLeave(name, { pointerType: "mouse" });
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("shows no tooltip for a name that fits, and keeps rows free of tooltip ARIA", async () => {
+    signedInWithRootNodes([node("1", "short.md", "markdown")]);
+    render(<App />);
+    const name = await screen.findByText("short.md");
+    layOut(name, { cutOff: false });
+
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(name, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    const row = screen.getByRole("treeitem", { name: "short.md" });
+    expect(row.querySelector("[aria-describedby], [aria-labelledby]")).toBeNull();
+  });
+});
+
+describe("icon buttons", () => {
+  it("names the sync button with a tooltip that shows the live sync status", async () => {
+    signedInWithRootNodes([]);
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary", { name: "Sidebar" });
+    const sync = within(sidebar).getByRole("button", { name: /^Sync status: / });
+    expect(sync).not.toHaveAttribute("title");
+
+    keyboardFocus(sync);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent(/^Sync status: /);
+    expect(sync).toHaveAccessibleName(tooltip.textContent ?? "");
+  });
+
+  it("names the sidebar and file-list buttons with their tooltips, keeping hints out of the name", async () => {
+    signedInWithRootNodes([]);
+    render(<App />);
+    const sidebar = await screen.findByRole("complementary", { name: "Sidebar" });
+
+    for (const name of ["Collapse sidebar", "Collapse all folders", "New folder"]) {
+      const button = await within(sidebar).findByRole("button", { name });
+      expect(button).not.toHaveAttribute("title");
+      expect(button).not.toHaveAttribute("aria-label");
+      keyboardFocus(button);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(name);
+    }
+
+    const sort = within(sidebar).getByRole("button", { name: "Sort descending" });
+    expect(sort).toHaveAttribute("aria-pressed", "false");
+    keyboardFocus(sort);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Sort descendingZ to A");
+  });
+});

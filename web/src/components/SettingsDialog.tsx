@@ -48,6 +48,8 @@ import {
   MoveAttachmentsDialog,
   startAttachmentsMove,
 } from "./MoveAttachmentsDialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 // Disabled stand-in for renders outside a QueryClientProvider (standalone unit tests).
 let detachedClient: QueryClient | null = null;
@@ -323,13 +325,19 @@ export function SettingsDialog({
               Vault folders, editor defaults and local storage.
             </DialogDescription>
           </div>
-          <DialogClose
-            type="button"
-            aria-label="Close settings"
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-          >
-            <CloseIcon className="size-4" />
-          </DialogClose>
+          <Tooltip type="label">
+            <TooltipTrigger
+              render={
+                <DialogClose
+                  type="button"
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                />
+              }
+            >
+              <CloseIcon className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent className={TOOLTIP_CONTENT_CLASS}>Close settings</TooltipContent>
+          </Tooltip>
         </div>
         <SettingsBody
           vaultName={vaultName}

@@ -22,6 +22,8 @@ import { addAttachmentTags, isValidAttachmentTag, removeAttachmentTag } from "..
 import { canCopyImages, copyImage } from "../copyImage";
 import { ATTACHMENTS_QUERY_KEY, AttachmentThumb } from "./AttachmentDialogs";
 import { CloseIcon, CopyIcon, ImageIcon } from "./icons";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 const MODAL_THUMB_PX = 800;
 const FEEDBACK_MS = 2_500;
@@ -311,14 +313,15 @@ export function AttachmentTagsEditor({
               <span className="truncate">#{tag}</span>
             )}
             {!disabled && (
-              <button
-                type="button"
-                aria-label={`Remove tag ${tag}`}
-                onClick={() => handleRemove(tag, true)}
-                className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full text-blue-600/80 transition-colors hover:bg-blue-200/80 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-blue-300/80 dark:hover:bg-blue-900 dark:hover:text-blue-100"
-              >
-                ×
-              </button>
+              <Tooltip type="label">
+                <TooltipTrigger
+                  onClick={() => handleRemove(tag, true)}
+                  className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full text-blue-600/80 transition-colors hover:bg-blue-200/80 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-blue-300/80 dark:hover:bg-blue-900 dark:hover:text-blue-100"
+                >
+                  <span aria-hidden="true">×</span>
+                </TooltipTrigger>
+                <TooltipContent className={TOOLTIP_CONTENT_CLASS}>Remove tag {tag}</TooltipContent>
+              </Tooltip>
             )}
           </span>
         ))}
@@ -570,13 +573,21 @@ export function AttachmentInfoDialog({
           <DialogTitle className="min-w-0 truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100">
             {title}
           </DialogTitle>
-          <DialogClose
-            type="button"
-            aria-label="Close attachment details"
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-          >
-            <CloseIcon className="size-4" />
-          </DialogClose>
+          <Tooltip type="label">
+            <TooltipTrigger
+              render={
+                <DialogClose
+                  type="button"
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                />
+              }
+            >
+              <CloseIcon className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent className={TOOLTIP_CONTENT_CLASS}>
+              Close attachment details
+            </TooltipContent>
+          </Tooltip>
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">

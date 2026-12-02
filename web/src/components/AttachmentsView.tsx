@@ -16,6 +16,8 @@ import { AttachmentTagsEditor } from "./AttachmentTags";
 import { CloseIcon, CopyIcon, ImageIcon, TrashIcon } from "./icons";
 import { COPY_MENU_CONTENT_CLASS, MENU_ITEM_CLASS } from "./menuStyles";
 import { type DayRange, UploadDateFilter } from "./UploadDateFilter";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 const FEEDBACK_MS = 3_000;
 /** Thumbnail sizes (longest edge, px): grid cards and the info sidebar, both at 2x density. */
@@ -177,20 +179,23 @@ function AttachmentCard({
       }`}
     >
       <div className="relative border-b border-neutral-200 dark:border-neutral-800">
-        <button
-          type="button"
-          aria-label={`Details for ${attachment.name}`}
-          aria-expanded={selected}
-          aria-controls={selected ? detailsId : undefined}
-          onClick={onSelect}
-          className="block w-full cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600"
-        >
-          <AttachmentThumb
-            src={attachmentThumbUrl(attachment.id, CARD_THUMB_PX)}
-            alt=""
-            className="aspect-video w-full"
-          />
-        </button>
+        <Tooltip type="label">
+          <TooltipTrigger
+            aria-expanded={selected}
+            aria-controls={selected ? detailsId : undefined}
+            onClick={onSelect}
+            className="block w-full cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600"
+          >
+            <AttachmentThumb
+              src={attachmentThumbUrl(attachment.id, CARD_THUMB_PX)}
+              alt=""
+              className="aspect-video w-full"
+            />
+          </TooltipTrigger>
+          <TooltipContent className={TOOLTIP_CONTENT_CLASS}>
+            Details for {attachment.name}
+          </TooltipContent>
+        </Tooltip>
         <div className="absolute right-1.5 bottom-1.5 flex gap-1">
           <CopyMenu attachment={attachment} onFeedback={onFeedback} />
           <button
