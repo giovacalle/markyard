@@ -4,15 +4,16 @@ Markyard lets you restyle the app using plain Markdown notes in your vault—wit
 
 ## How it works
 
-1. Create a folder named `_styles` at the root of your vault (configurable in **Settings → Appearance → Styles folder**).
-2. Add one or more `.md` notes inside `_styles` containing fenced `css` code blocks (either triple backticks ```` ```css ```` or triple tildes `~~~css`).
+1. Create a styles folder in your vault—`_styles` at the vault root by default, or any vault-relative path with `/` between folder names such as `Meta/Styles` (configurable in **Settings → Appearance → Styles folder**).
+2. Add one or more `.md` notes inside that folder containing fenced `css` code blocks (either triple backticks ```` ```css ```` or triple tildes `~~~css`).
 3. Save the note. Markyard extracts every `css` fenced block and applies it immediately—no reload needed.
 
+- **Path matching**: **Styles folder** accepts either a single root-level folder name or a nested vault-relative path (such as `Meta/Styles`). Leading and trailing slashes and whitespace around segments are trimmed automatically; empty middle segments, `.`/`..`, and folder names longer than 255 UTF-8 bytes are rejected. Matching is case-insensitive at every level, with exact case preferred when multiple folders differ only by case. Folder names that themselves contain `/` cannot be addressed by a configured path. Markyard only reads the configured styles folder and never creates it automatically.
 - **Load order**: notes in the styles folder are sorted alphabetically by filename (`localeCompare`), and blocks within each note are applied in document order. To disable a style note without deleting it, move it out of the styles folder.
-- **Live updates**: saving a style note in Markyard or receiving a Drive sync change updates the active stylesheet in place.
+- **Live updates**: saving a style note in Markyard, receiving a Drive sync change for a style note, or renaming, moving, creating, or deleting the styles folder or any ancestor folder along its path re-resolves the path and updates the active stylesheet in place.
 - **No flash on reload**: the compiled CSS is cached in IndexedDB on the device and applied before first paint at boot.
-- **Synced settings**: the **Styles folder** path and the **Custom CSS** switch sync across your devices via Cloud State, like the other settings. Turning the switch off turns custom CSS off on every device. The `_styles` notes themselves live in Google Drive and sync with your vault like any other note.
-- **Errors**: there is no CSS validator; browsers ignore invalid rules. **Settings → Appearance** displays a status line listing which style notes are currently loaded (or why custom CSS is off).
+- **Synced settings**: the **Styles folder** path and the **Custom CSS** switch sync across your devices via Cloud State, like the other settings. Turning the switch off turns custom CSS off on every device. The style notes themselves live in Google Drive and sync with your vault like any other note.
+- **Errors**: there is no CSS validator; browsers ignore invalid rules. **Settings → Appearance** displays a status line listing which style notes are currently loaded, whether the configured path has no style notes or does not exist, or why custom CSS is off.
 
 ## Stable styling surface
 

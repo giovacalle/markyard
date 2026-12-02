@@ -314,13 +314,13 @@ describe("cloud state sync", () => {
     });
   });
 
-  it("adopts stylesFolder, customCss and layout from /api/state and applies data-layout", async () => {
+  it("adopts stylesFolder (including nested paths), customCss and layout from /api/state and applies data-layout", async () => {
     vault({ cloudSync: true });
     cloud({
       state: {
         theme: "light",
         rootFolderId: "root-id",
-        stylesFolder: "theme",
+        stylesFolder: "/Meta/Styles/",
         customCss: false,
         layout: "borderless",
       },
@@ -330,7 +330,7 @@ describe("cloud state sync", () => {
     await screen.findByRole("treeitem", { name: /a\.md/ });
     await vi.waitFor(() =>
       expect(getSettings()).toMatchObject({
-        stylesFolder: "theme",
+        stylesFolder: "Meta/Styles",
         customCss: false,
         layout: "borderless",
       }),
@@ -350,7 +350,7 @@ describe("cloud state sync", () => {
         rootFolderId: "root-id",
         templatesFolder: "Tpl",
         ...({
-          stylesFolder: "a/b",
+          stylesFolder: "Meta//Styles",
           customCss: "nope",
           layout: "floating",
         } as unknown as Partial<CloudUserState>),

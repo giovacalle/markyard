@@ -129,19 +129,33 @@ describe("settings store", () => {
     });
   });
 
-  it("persists and sanitizes stylesFolder and customCss across reloads", () => {
+  it("persists and sanitizes stylesFolder (including nested paths) and customCss across reloads", () => {
     updateSettings({ stylesFolder: "CustomTheme", customCss: false });
     expect(getSettings()).toMatchObject({ stylesFolder: "CustomTheme", customCss: false });
 
     resetSettings({ keepStorage: true });
     expect(getSettings()).toMatchObject({ stylesFolder: "CustomTheme", customCss: false });
 
+    updateSettings({ stylesFolder: " / Meta / Styles / " });
+    expect(getSettings().stylesFolder).toBe("Meta/Styles");
+
+    resetSettings({ keepStorage: true });
+    expect(getSettings().stylesFolder).toBe("Meta/Styles");
+
+    // Slashes-only, empty middle segment, dot segments, and >255 byte segment are rejected.
+    updateSettings({ stylesFolder: "///" });
+    expect(getSettings().stylesFolder).toBe("Meta/Styles");
+
     localStorage.setItem(
       SETTINGS_STORAGE_KEY,
-      JSON.stringify({ stylesFolder: "a/b", customCss: "nope" }),
+      JSON.stringify({ stylesFolder: "Meta//Styles", customCss: "nope" }),
     );
     resetSettings({ keepStorage: true });
     expect(getSettings()).toMatchObject({ stylesFolder: "_styles", customCss: true });
+
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ stylesFolder: "Meta/../Styles" }));
+    resetSettings({ keepStorage: true });
+    expect(getSettings().stylesFolder).toBe("_styles");
   });
 
   it("persists, sanitizes and applies layout on documentElement and theme-color", () => {

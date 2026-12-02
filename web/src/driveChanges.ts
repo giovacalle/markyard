@@ -257,12 +257,36 @@ export class DriveChanges {
    */
   private apply(changes: readonly DriveChange[]): string | null {
     const folders = knownFolders(this.queryClient);
+    const deduped = lastPerFile(changes);
+    // Include folders created or moved into the vault in the same poll batch so files changed
+    // inside them in that batch are also recognized as in-vault.
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const change of deduped) {
+        if (
+          !change.removed &&
+          change.node?.kind === "folder" &&
+          !folders.has(change.fileId) &&
+          change.parentIds.some((id) => folders.has(id))
+        ) {
+          const parentId = change.parentIds.find((id) => folders.has(id)) ?? null;
+          folders.set(change.fileId, {
+            id: change.fileId,
+            name: change.node.name,
+            parentId,
+          });
+          grew = true;
+        }
+      }
+    }
+
     const stale = new Set<string>();
     const added: RecentDriveChange[] = [];
     const removed = new Set<string>();
     let openChanged: string | null = null;
 
-    for (const change of lastPerFile(changes)) {
+    for (const change of deduped) {
       const oldParents = listingsContaining(this.queryClient, change.fileId);
       const newParents = change.parentIds.filter((id) => folders.has(id));
       const inVault =

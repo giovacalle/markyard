@@ -559,7 +559,7 @@ describe("Settings dialog", () => {
     expect(await screen.findByRole("treeitem", { name: /a\.md/ })).toBeInTheDocument();
   });
 
-  it("controls custom CSS via the Appearance switch and Styles folder and shows all four status states", async () => {
+  it("controls custom CSS via the Appearance switch and Styles folder and shows all status states", async () => {
     vault({}, [node("a-id", "a.md", "markdown"), node("styles-dir", "_styles", "folder")]);
     server.use(
       http.get("/api/folders/styles-dir/children", () =>
@@ -585,7 +585,7 @@ describe("Settings dialog", () => {
       "status",
     );
 
-    // Edit Styles folder and turn Custom CSS off: sheet empties and both persist across reload.
+    // Edit Styles folder to a missing folder and turn Custom CSS off: sheet empties and both persist.
     const stylesInput = within(dialog).getByLabelText("Styles folder");
     expect(stylesInput).toHaveValue("_styles");
     fireEvent.change(stylesInput, { target: { value: "MyStyles" } });
@@ -593,7 +593,7 @@ describe("Settings dialog", () => {
     expect(getSettings().stylesFolder).toBe("MyStyles");
     await vi.waitFor(() => {
       expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
-        "No style notes in MyStyles",
+        "MyStyles does not exist",
       );
     });
 
@@ -622,11 +622,14 @@ describe("Settings dialog", () => {
     expect(getSettings()).toMatchObject({ customCss: false, stylesFolder: "theme" });
     unmount();
 
-    // No style notes when _styles is absent in a listed root.
+    // Existing _styles folder with no style notes reports "No style notes in _styles".
     resetSettings();
     server.resetHandlers();
-    vault();
-    const { unmount: unmountEmpty } = render(<App />);
+    vault({}, [node("a-id", "a.md", "markdown"), node("styles-empty", "_styles", "folder")]);
+    server.use(
+      http.get("/api/folders/styles-empty/children", () => HttpResponse.json({ nodes: [] })),
+    );
+    const { unmount: unmountNoNotes } = render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
     dialog = await openSettingsFromAccount();
     await vi.waitFor(() => {
@@ -634,7 +637,21 @@ describe("Settings dialog", () => {
         "No style notes in _styles",
       );
     });
-    unmountEmpty();
+    unmountNoNotes();
+
+    // Absent _styles folder in a listed root reports that the folder does not exist.
+    resetSettings();
+    server.resetHandlers();
+    vault();
+    const { unmount: unmountMissing } = render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    dialog = await openSettingsFromAccount();
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
+        "_styles does not exist",
+      );
+    });
+    unmountMissing();
 
     // Disabled by ?nocss=1.
     history.replaceState(null, "", "/?nocss=1");
@@ -645,6 +662,80 @@ describe("Settings dialog", () => {
     expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
       "Disabled for this load by ?nocss=1",
     );
+  });
+
+  it("validates and normalizes vault-relative Styles folder paths and reports missing vs empty vs loaded nested paths", async () => {
+    vault({}, [node("a-id", "a.md", "markdown"), node("meta-dir", "Meta", "folder")]);
+    server.use(
+      http.get("/api/folders/meta-dir/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("styles-dir", "Styles", "folder"),
+            node("empty-styles-dir", "EmptyStyles", "folder"),
+          ],
+        }),
+      ),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/folders/empty-styles-dir/children", () => HttpResponse.json({ nodes: [] })),
+      http.get("/api/files/look-id/content", () =>
+        markdown("```css\n.nested-style { color: rgb(12, 34, 56); }\n```", "e1"),
+      ),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    const dialog = await openSettingsFromAccount();
+    const stylesInput = within(dialog).getByLabelText("Styles folder");
+
+    // Rejects invalid paths without updating settings.
+    fireEvent.change(stylesInput, { target: { value: "Meta//Styles" } });
+    expect(stylesInput).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/empty/i);
+    fireEvent.blur(stylesInput);
+    expect(getSettings().stylesFolder).toBe("_styles");
+
+    fireEvent.change(stylesInput, { target: { value: "Meta/../Styles" } });
+    expect(stylesInput).toHaveAttribute("aria-invalid", "true");
+    fireEvent.keyDown(stylesInput, { key: "Enter" });
+    expect(getSettings().stylesFolder).toBe("_styles");
+
+    fireEvent.change(stylesInput, { target: { value: `Meta/${"a".repeat(256)}` } });
+    expect(stylesInput).toHaveAttribute("aria-invalid", "true");
+
+    // Missing nested path reports that it does not exist.
+    fireEvent.change(stylesInput, { target: { value: " / Meta / Missing / " } });
+    expect(stylesInput).toHaveAttribute("aria-invalid", "false");
+    fireEvent.blur(stylesInput);
+    expect(getSettings().stylesFolder).toBe("Meta/Missing");
+    expect(stylesInput).toHaveValue("Meta/Missing");
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
+        "Meta/Missing does not exist",
+      );
+    });
+
+    // Existing nested path with no style notes reports "No style notes in Meta/EmptyStyles".
+    fireEvent.change(stylesInput, { target: { value: "/Meta/EmptyStyles/" } });
+    fireEvent.keyDown(stylesInput, { key: "Enter" });
+    expect(getSettings().stylesFolder).toBe("Meta/EmptyStyles");
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
+        "No style notes in Meta/EmptyStyles",
+      );
+    });
+
+    // Existing nested path with a style note loads and applies its CSS.
+    fireEvent.change(stylesInput, { target: { value: " / Meta / Styles / " } });
+    fireEvent.blur(stylesInput);
+    expect(getSettings().stylesFolder).toBe("Meta/Styles");
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
+        "Loaded: look.md",
+      );
+    });
+    expect(getCustomCssSheet()!.cssRules[0]?.cssText).toContain("rgb(12, 34, 56)");
   });
 });
 

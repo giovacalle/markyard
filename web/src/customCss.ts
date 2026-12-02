@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { QueryObserver, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { DriveNode } from "./api";
 import { useOptionalDriveChanges } from "./driveChanges";
@@ -9,10 +9,11 @@ import {
   readCachedCustomCss,
   writeCachedCustomCss,
 } from "./localCache";
+import { useOptionalOpsQueue } from "./opsQueue";
 import { type AppSettings, getSettings, useSettings } from "./settings";
 import { childrenKey } from "./treeCache";
-import { readRootFolderNotes } from "./vaultDocuments";
-import { matchFolderChild } from "./vaultFolders";
+import { readFolderNotes } from "./vaultDocuments";
+import { resolveVaultFolderSync } from "./vaultFolders";
 
 // Applies user-authored CSS from vault notes under the strict CSP (default-src 'self'):
 // one shared constructable CSSStyleSheet updated via replaceSync() and appended last to
@@ -168,7 +169,13 @@ export function setCustomCss(css: string): void {
   }
 }
 
-let loadedNotes: readonly string[] = [];
+interface CustomCssStatusSnapshot {
+  readonly notes: readonly string[];
+  /** Configured styles folder path known to be missing in the vault, or `null`. */
+  readonly missingFolder: string | null;
+}
+
+let statusSnapshot: CustomCssStatusSnapshot = { notes: [], missingFolder: null };
 const statusListeners = new Set<() => void>();
 
 function emitStatus(): void {
@@ -177,8 +184,8 @@ function emitStatus(): void {
   }
 }
 
-function getLoadedNotes(): readonly string[] {
-  return loadedNotes;
+function getStatusSnapshot(): CustomCssStatusSnapshot {
+  return statusSnapshot;
 }
 
 export function subscribeCustomCssStatus(listener: () => void): () => void {
@@ -186,14 +193,19 @@ export function subscribeCustomCssStatus(listener: () => void): () => void {
   return () => statusListeners.delete(listener);
 }
 
-export function setCustomCssLoadedNotes(notes: readonly string[]): void {
+export function setCustomCssLoadedNotes(
+  notes: readonly string[],
+  options?: { missingFolder?: string | null },
+): void {
+  const missingFolder = options?.missingFolder ?? null;
   if (
-    notes.length === loadedNotes.length &&
-    notes.every((name, index) => name === loadedNotes[index])
+    statusSnapshot.missingFolder === missingFolder &&
+    notes.length === statusSnapshot.notes.length &&
+    notes.every((name, index) => name === statusSnapshot.notes[index])
   ) {
     return;
   }
-  loadedNotes = [...notes];
+  statusSnapshot = { notes: [...notes], missingFolder };
   emitStatus();
 }
 
@@ -206,15 +218,18 @@ export function getCustomCssStatusText(
   if (!settings.customCss) {
     return "Custom CSS is off";
   }
-  if (loadedNotes.length > 0) {
-    return `Loaded: ${loadedNotes.join(", ")}`;
+  if (statusSnapshot.notes.length > 0) {
+    return `Loaded: ${statusSnapshot.notes.join(", ")}`;
+  }
+  if (statusSnapshot.missingFolder === settings.stylesFolder) {
+    return `${settings.stylesFolder} does not exist`;
   }
   return `No style notes in ${settings.stylesFolder}`;
 }
 
 export function useCustomCssStatus(): string {
   const settings = useSettings();
-  useSyncExternalStore(subscribeCustomCssStatus, getLoadedNotes, getLoadedNotes);
+  useSyncExternalStore(subscribeCustomCssStatus, getStatusSnapshot, getStatusSnapshot);
   return getCustomCssStatusText(settings);
 }
 
@@ -279,7 +294,7 @@ export function resetCustomCssForTests(): void {
       );
     }
   }
-  loadedNotes = [];
+  statusSnapshot = { notes: [], missingFolder: null };
   cachedNoCss = null;
   emitStatus();
 }
@@ -297,6 +312,7 @@ export function useCustomCss({
 }): void {
   const queryClient = useQueryClient();
   const driveChanges = useOptionalDriveChanges();
+  const opsQueue = useOptionalOpsQueue();
   const settings = useSettings();
   const disabledByQuery = customCssDisabledByQuery();
   const enabled = !disabledByQuery && settings.customCss && !signedOut;
@@ -305,6 +321,7 @@ export function useCustomCss({
   const [accountEpoch, setAccountEpoch] = useState(0);
   const lastRootIdRef = useRef<string | null>(null);
   const rootEpochRef = useRef(0);
+  const watchedFolderIdsRef = useRef<Set<string>>(new Set());
   const stylesFolderIdRef = useRef<string | null>(null);
   const stylesNoteIdsRef = useRef<Set<string>>(new Set());
   const lastModifiedByIdRef = useRef<Map<string, string>>(new Map());
@@ -315,6 +332,7 @@ export function useCustomCss({
   const resetTracking = useCallback((nextRootId: string | null = null) => {
     rootEpochRef.current += 1;
     lastRootIdRef.current = nextRootId;
+    watchedFolderIdsRef.current = new Set();
     stylesFolderIdRef.current = null;
     stylesNoteIdsRef.current = new Set();
     lastModifiedByIdRef.current = new Map();
@@ -354,8 +372,40 @@ export function useCustomCss({
     let scheduled = false;
     let ignoreSelfQueryUpdates = false;
     const pendingForceIds = new Set<string>();
-    const folderName = settings.stylesFolder;
+    const pinnedWatchers = new Map<string, () => void>();
+    const folderPath = settings.stylesFolder;
 
+    const syncPinnedWatchers = (nextIds: ReadonlySet<string>): void => {
+      for (const [id, unsubscribe] of pinnedWatchers) {
+        if (!nextIds.has(id)) {
+          unsubscribe();
+          pinnedWatchers.delete(id);
+        }
+      }
+      for (const id of nextIds) {
+        if (!pinnedWatchers.has(id)) {
+          // A disabled observer prevents TanStack Query from garbage-collecting collapsed path
+          // listings after gcTime while keeping query.isActive() false and triggering no fetches.
+          const observer = new QueryObserver(queryClient, {
+            queryKey: childrenKey(id),
+            enabled: false,
+          });
+          pinnedWatchers.set(
+            id,
+            observer.subscribe(() => {}),
+          );
+        }
+      }
+    };
+
+    const clearPinnedWatchers = (): void => {
+      for (const unsubscribe of pinnedWatchers.values()) {
+        unsubscribe();
+      }
+      pinnedWatchers.clear();
+    };
+
+    watchedFolderIdsRef.current = new Set();
     stylesFolderIdRef.current = null;
     stylesNoteIdsRef.current = new Set();
     lastModifiedByIdRef.current = new Map();
@@ -379,22 +429,56 @@ export function useCustomCss({
       });
     };
 
+    const collectRelevantDriveChanges = (): boolean => {
+      if (driveChanges === null || !seenHydratedRef.current) {
+        return false;
+      }
+      let relevant = false;
+      for (const entry of driveChanges.getSnapshot().recent) {
+        const seenKey = `${entry.id}:${entry.time}`;
+        if (seenChangesRef.current.has(seenKey)) {
+          continue;
+        }
+        const inStylesFolder =
+          stylesNoteIdsRef.current.has(entry.id) ||
+          (stylesFolderIdRef.current !== null && entry.parentId === stylesFolderIdRef.current);
+        // Leave non-matching entries unmarked: if a single Drive poll moves a folder into the
+        // configured styles path and edits a note inside it, the post-recompute pass needs to
+        // still see that note entry once stylesFolderIdRef resolves to the moved folder.
+        if (inStylesFolder) {
+          seenChangesRef.current.add(seenKey);
+          pendingForceIds.add(entry.id);
+          lastForcedTimeByIdRef.current.set(entry.id, entry.time);
+          relevant = true;
+        }
+      }
+      return relevant;
+    };
+
     const syncFolderRefs = (detectModifiedChanges: boolean): void => {
-      const root = queryClient.getQueryData<DriveNode>(["root"]);
-      if (root === undefined) {
+      const resolution = resolveVaultFolderSync(queryClient, folderPath);
+      if (resolution.pathIds.length === 0) {
+        if (resolution.status === "missing") {
+          watchedFolderIdsRef.current = new Set();
+          syncPinnedWatchers(watchedFolderIdsRef.current);
+          stylesFolderIdRef.current = null;
+          stylesNoteIdsRef.current = new Set();
+          lastModifiedByIdRef.current = new Map();
+        }
         return;
       }
-      const rootList = queryClient.getQueryData<DriveNode[]>(childrenKey(root.id));
-      if (rootList === undefined) {
-        return;
-      }
-      const folder = matchFolderChild(rootList, folderName.trim());
-      if (folder === undefined) {
+
+      watchedFolderIdsRef.current = new Set(resolution.pathIds);
+      syncPinnedWatchers(watchedFolderIdsRef.current);
+
+      if (resolution.status !== "found") {
         stylesFolderIdRef.current = null;
         stylesNoteIdsRef.current = new Set();
         lastModifiedByIdRef.current = new Map();
         return;
       }
+
+      const folder = resolution.folder;
       if (stylesFolderIdRef.current !== folder.id) {
         stylesFolderIdRef.current = folder.id;
         stylesNoteIdsRef.current = new Set();
@@ -436,6 +520,7 @@ export function useCustomCss({
       if (lastRootIdRef.current !== null && lastRootIdRef.current !== root.id) {
         activeController?.abort();
         activeController = null;
+        clearPinnedWatchers();
         resetTracking(root.id);
         pendingForceIds.clear();
         setCustomCss("");
@@ -467,9 +552,11 @@ export function useCustomCss({
       const token = customCssCacheToken();
 
       try {
-        const result = await readRootFolderNotes(queryClient, folderName, {
+        const result = await readFolderNotes(queryClient, folderPath, {
           signal: controller.signal,
           forceIds,
+          opsQueue: opsQueue ?? undefined,
+          requireRootListing: true,
           onCacheWrite: (write) => {
             ignoreSelfQueryUpdates = true;
             try {
@@ -483,6 +570,7 @@ export function useCustomCss({
           return;
         }
         syncFolderRefs(false);
+        collectRelevantDriveChanges();
         if (result.state === "unknown") {
           return;
         }
@@ -492,7 +580,9 @@ export function useCustomCss({
         }
         const { css, noteNames } = compileCustomCssWithNotes(result.notes);
         setCustomCss(css);
-        setCustomCssLoadedNotes(noteNames);
+        setCustomCssLoadedNotes(noteNames, {
+          missingFolder: result.resolution.status === "missing" ? folderPath : null,
+        });
         await writeCachedCustomCss({ css, notes: noteNames }, token);
       } finally {
         if (activeController === controller) {
@@ -533,6 +623,12 @@ export function useCustomCss({
       if (cancelled || event.type !== "updated") {
         return;
       }
+      const isDataChange =
+        event.action.type === "success" ||
+        (event.action.type === "invalidate" && !event.query.isActive());
+      if (!isDataChange) {
+        return;
+      }
       const key = event.query.queryKey;
       if (key[0] === "root") {
         if (handleRootCheck()) {
@@ -543,6 +639,9 @@ export function useCustomCss({
       }
       if (key[0] === "folders" && key[2] === "children") {
         const folderId = key[1];
+        if (typeof folderId !== "string" || ignoreSelfQueryUpdates) {
+          return;
+        }
         const root = queryClient.getQueryData<DriveNode>(["root"]);
         if (root !== undefined && folderId === root.id) {
           handleRootCheck();
@@ -550,11 +649,10 @@ export function useCustomCss({
           scheduleRecompute();
           return;
         }
-        if (stylesFolderIdRef.current !== null && folderId === stylesFolderIdRef.current) {
-          if (ignoreSelfQueryUpdates) {
-            return;
-          }
-          syncFolderRefs(true);
+        if (watchedFolderIdsRef.current.has(folderId)) {
+          const isTarget =
+            stylesFolderIdRef.current !== null && folderId === stylesFolderIdRef.current;
+          syncFolderRefs(isTarget);
           scheduleRecompute();
         }
         return;
@@ -574,26 +672,10 @@ export function useCustomCss({
 
     const unsubscribeChanges =
       driveChanges?.subscribe(() => {
-        if (cancelled || !seenHydratedRef.current) {
+        if (cancelled) {
           return;
         }
-        let relevant = false;
-        for (const entry of driveChanges.getSnapshot().recent) {
-          const seenKey = `${entry.id}:${entry.time}`;
-          if (seenChangesRef.current.has(seenKey)) {
-            continue;
-          }
-          seenChangesRef.current.add(seenKey);
-          const inStylesFolder =
-            stylesNoteIdsRef.current.has(entry.id) ||
-            (stylesFolderIdRef.current !== null && entry.parentId === stylesFolderIdRef.current);
-          if (inStylesFolder) {
-            pendingForceIds.add(entry.id);
-            lastForcedTimeByIdRef.current.set(entry.id, entry.time);
-            relevant = true;
-          }
-        }
-        if (relevant) {
+        if (collectRelevantDriveChanges()) {
           scheduleRecompute();
         }
       }) ?? null;
@@ -601,12 +683,14 @@ export function useCustomCss({
     return () => {
       cancelled = true;
       activeController?.abort();
+      clearPinnedWatchers();
       unsubscribeQuery();
       unsubscribeChanges?.();
     };
   }, [
     queryClient,
     driveChanges,
+    opsQueue,
     enabled,
     signedOut,
     settings.stylesFolder,

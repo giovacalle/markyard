@@ -20,7 +20,7 @@ export interface AppSettings {
   dailyNotesFolder: string;
   /** Vault-relative folder path whose notes are templates (e.g. `Templates` or `Meta/Templates`). */
   templatesFolder: string;
-  /** Root subfolder whose notes provide custom CSS. */
+  /** Vault-relative folder path whose notes provide custom CSS (e.g. `_styles` or `Meta/Styles`). */
   stylesFolder: string;
   /** Whether custom CSS from `stylesFolder` is applied. */
   customCss: boolean;
@@ -132,14 +132,8 @@ export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
   }
   const input = raw as Record<string, unknown>;
   const out: Partial<AppSettings> = {};
-  const folderName = (key: "stylesFolder") => {
-    const value = input[key];
-    if (typeof value === "string" && validateFolderSetting(value) === null) {
-      out[key] = value.trim();
-    }
-  };
   const folderPath = (
-    key: "attachmentsFolder" | "dailyNotesFolder" | "templatesFolder",
+    key: "attachmentsFolder" | "dailyNotesFolder" | "templatesFolder" | "stylesFolder",
     allowEmpty: boolean,
   ) => {
     const value = input[key];
@@ -154,7 +148,7 @@ export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
   folderPath("attachmentsFolder", false);
   folderPath("dailyNotesFolder", true);
   folderPath("templatesFolder", false);
-  folderName("stylesFolder");
+  folderPath("stylesFolder", false);
   if (typeof input.customCss === "boolean") {
     out.customCss = input.customCss;
   }

@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
@@ -339,6 +339,72 @@ describe("resolveVaultFolder", () => {
 
     const notes = await readTemplates(client, undefined, "Meta/Templates");
     expect(notes).toEqual([{ id: brief.id, name: "Brief.md", text: "# Cached brief\n" }]);
+  });
+
+  it("defers root fetches under requireRootListing when unloaded or actively observed, but refetches an inactive invalidated root", async () => {
+    const meta = node("meta-id", "Meta");
+    const templates = node("tpl-id", "Templates");
+    let rootFetches = 0;
+
+    server.use(
+      http.get("/api/folders/root-id/children", () => {
+        rootFetches += 1;
+        return HttpResponse.json({ nodes: [node("meta-id", "Archive")] });
+      }),
+    );
+
+    // 1. Unloaded root listing defers with zero fetches.
+    const unloadedClient = makeClient();
+    const unloaded = await resolveVaultFolder(unloadedClient, "Meta/Templates", {
+      requireRootListing: true,
+    });
+    expect(unloaded).toMatchObject({ status: "unknown", unloadedFolderId: ROOT.id });
+    expect(rootFetches).toBe(0);
+
+    // 2. Actively observed invalidated root listing defers to the active observer instead of
+    // issuing a duplicate fetch.
+    const activeClient = makeClient([meta]);
+    activeClient.setQueryData(childrenKey(meta.id), [templates]);
+    let releaseObserverFetch: (() => void) | null = null;
+    const activeObserver = new QueryObserver(activeClient, {
+      queryKey: childrenKey(ROOT.id),
+      queryFn: async () => {
+        await new Promise<void>((resolve) => {
+          releaseObserverFetch = resolve;
+        });
+        return [meta];
+      },
+    });
+    const unsub = activeObserver.subscribe(() => {});
+    try {
+      const invalidatePromise = activeClient.invalidateQueries({
+        queryKey: childrenKey(ROOT.id),
+        exact: true,
+      });
+      await vi.waitFor(() => {
+        expect(releaseObserverFetch).not.toBeNull();
+      });
+      const whileActive = await resolveVaultFolder(activeClient, "Meta/Templates", {
+        requireRootListing: true,
+      });
+      expect(whileActive).toMatchObject({ status: "found", folder: templates });
+      expect(rootFetches).toBe(0);
+      releaseObserverFetch!();
+      await invalidatePromise;
+    } finally {
+      unsub();
+    }
+
+    // 3. Inactive invalidated root listing is refetched so ancestor renames are picked up.
+    const inactiveClient = makeClient([meta]);
+    inactiveClient.setQueryData(childrenKey(meta.id), [templates]);
+    await inactiveClient.invalidateQueries({ queryKey: childrenKey(ROOT.id), exact: true });
+
+    const afterRename = await resolveVaultFolder(inactiveClient, "Meta/Templates", {
+      requireRootListing: true,
+    });
+    expect(rootFetches).toBe(1);
+    expect(afterRename).toMatchObject({ status: "missing", missingSegment: "Meta" });
   });
 });
 

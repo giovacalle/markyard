@@ -32,7 +32,7 @@ export interface UserState {
   readonly dailyNotesFolder?: string;
   /** Vault-relative folder path whose notes provide templates. */
   readonly templatesFolder?: string;
-  /** The folder directly under the vault root whose notes provide custom CSS. */
+  /** Vault-relative folder path whose notes provide custom CSS. */
   readonly stylesFolder?: string;
   /** Whether custom CSS from `stylesFolder` is applied. */
   readonly customCss?: boolean;
@@ -70,7 +70,7 @@ const FOLDER_SETTINGS = [
   ["attachmentsFolder", false, true],
   ["dailyNotesFolder", true, true],
   ["templatesFolder", false, true],
-  ["stylesFolder", false, false],
+  ["stylesFolder", false, true],
 ] as const;
 
 const isDriveId = (u: unknown): u is string => typeof u === "string" && isValidId(u);
