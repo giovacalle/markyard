@@ -59,8 +59,8 @@ import {
 import { renameChild, useNodeFolderPath, useNodeName } from "../treeCache";
 import type { HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
-import { modShortcut } from "../platform";
 import { CopyRichTextButton } from "./CopyRichTextButton";
+import { IconTooltip } from "./IconTooltip";
 import type { EditorHandle } from "./Editor";
 import { HistoryIcon, LockIcon, PanelRightIcon, UnlockIcon } from "./icons";
 import { InfoDrawer } from "./InfoDrawer";
@@ -1600,17 +1600,21 @@ function DocumentSession({
             >
               {readOnly ? <LockIcon className="size-4" /> : <UnlockIcon className="size-4" />}
             </Toggle>
-            <button
-              type="button"
-              aria-label="Document info"
-              aria-expanded={prefs.infoDrawerOpen}
-              aria-controls={prefs.infoDrawerOpen ? drawerId : undefined}
-              title={`Document info (${modShortcut("⇧I")})`}
-              onClick={() => toggleViewPref("infoDrawerOpen")}
-              className={HEADER_ICON_BUTTON_CLASS}
+            <IconTooltip
+              label="Document info"
+              shortcut="mod+shift+i"
+              render={
+                <button
+                  type="button"
+                  aria-expanded={prefs.infoDrawerOpen}
+                  aria-controls={prefs.infoDrawerOpen ? drawerId : undefined}
+                  onClick={() => toggleViewPref("infoDrawerOpen")}
+                  className={HEADER_ICON_BUTTON_CLASS}
+                />
+              }
             >
               <PanelRightIcon className="size-4" />
-            </button>
+            </IconTooltip>
             {trailingControl}
           </div>
         </header>

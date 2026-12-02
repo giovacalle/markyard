@@ -1289,6 +1289,7 @@ function SessionContent({
     const mainSidebarToggle = (
       <IconTooltip
         label="Open sidebar"
+        shortcut={"mod+\\"}
         render={
           <button
             type="button"
@@ -1332,7 +1333,7 @@ function SessionContent({
     const headerSearchButton = (
       <IconTooltip
         label="Search notes and commands"
-        hint={modShortcut("K")}
+        shortcut="mod+k"
         render={
           <button
             type="button"
@@ -1400,6 +1401,7 @@ function SessionContent({
               </div>
               <IconTooltip
                 label="Collapse sidebar"
+                shortcut={"mod+\\"}
                 render={
                   <button
                     type="button"

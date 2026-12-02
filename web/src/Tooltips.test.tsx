@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { Editor } from "./components/Editor";
 import { resetSettings } from "./settings";
 
 const server = setupServer();
@@ -33,6 +34,7 @@ function signedInWithRootNodes(nodes: ReturnType<typeof node>[]) {
     http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
     http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
     http.get("/api/folders/:id/children", () => HttpResponse.json({ nodes })),
+    http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "1" })),
   );
 }
 
@@ -40,6 +42,11 @@ function signedInWithRootNodes(nodes: ReturnType<typeof node>[]) {
 function layOut(name: HTMLElement, { cutOff }: { cutOff: boolean }) {
   Object.defineProperty(name, "clientWidth", { configurable: true, value: 120 });
   Object.defineProperty(name, "scrollWidth", { configurable: true, value: cutOff ? 300 : 120 });
+}
+
+/** A tooltip's text without the bidi isolates ui-sdk puts around shortcut keys. */
+function tooltipText(tooltip: HTMLElement): string {
+  return (tooltip.textContent ?? "").replace(/[\u2066\u2069]/g, "");
 }
 
 /** ui-sdk tooltips open at once from keyboard focus: a Tab press sets keyboard modality first. */
@@ -92,6 +99,35 @@ describe("file tree row names", () => {
   });
 });
 
+describe("editor toolbar", () => {
+  it("shows each formatting shortcut in its tooltip, out of the button's name", async () => {
+    render(<Editor initialText="Body" onChange={() => {}} />);
+    const toolbar = screen.getByRole("toolbar", { name: "Markdown formatting" });
+    for (const [name, keys, aria] of [
+      ["Bold", "Ctrl+B", "Control+B"],
+      ["Inline code", "Ctrl+E", "Control+E"],
+      ["Link", "Ctrl+Shift+K", "Control+Shift+K"],
+    ]) {
+      const button = within(toolbar).getByRole("button", { name });
+      expect(button).not.toHaveAttribute("title");
+      expect(button).toHaveAttribute("aria-keyshortcuts", aria);
+      keyboardFocus(button);
+      expect(tooltipText(await screen.findByRole("tooltip"))).toBe(`${name}${keys}`);
+    }
+  });
+
+  it("explains the writing modes in their tooltips and accessible descriptions", async () => {
+    render(<Editor initialText="Body" onChange={() => {}} />);
+    const focus = screen.getByRole("button", { name: "Focus mode" });
+    expect(focus).toHaveAttribute("aria-pressed", "false");
+    expect(focus).toHaveAccessibleDescription("Dims everything but the current paragraph");
+    keyboardFocus(focus);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Focus modeDims everything but the current paragraph",
+    );
+  });
+});
+
 describe("icon buttons", () => {
   it("names the sync button with a tooltip that shows the live sync status", async () => {
     signedInWithRootNodes([]);
@@ -118,6 +154,11 @@ describe("icon buttons", () => {
       keyboardFocus(button);
       expect(await screen.findByRole("tooltip")).toHaveTextContent(name);
     }
+
+    const collapse = within(sidebar).getByRole("button", { name: "Collapse sidebar" });
+    expect(collapse).toHaveAttribute("aria-keyshortcuts", "Control+\\");
+    keyboardFocus(collapse);
+    expect(tooltipText(await screen.findByRole("tooltip"))).toBe("Collapse sidebarCtrl+\\");
 
     const sort = within(sidebar).getByRole("button", { name: "Sort descending" });
     expect(sort).toHaveAttribute("aria-pressed", "false");

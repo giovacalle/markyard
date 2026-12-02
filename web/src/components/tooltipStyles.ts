@@ -10,3 +10,6 @@ export const TOOLTIP_CONTENT_CLASS =
 
 /** The platform keys (⌘S, Ctrl+S) next to a tooltip's text. */
 export const TOOLTIP_SHORTCUT_CLASS = "ml-2 text-neutral-400 dark:text-neutral-500";
+
+/** A second line under a tooltip's label that says more about the control. */
+export const TOOLTIP_DESCRIPTION_CLASS = "block font-normal text-neutral-300 dark:text-neutral-600";

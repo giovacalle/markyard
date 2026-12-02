@@ -58,6 +58,7 @@ import type { TemplateNote } from "../templates";
 import { getViewPrefs, setViewPref, useViewPrefs } from "../viewPrefs";
 import { noteStem } from "../wikilinks";
 import { AccessoryBar, type AccessoryAction } from "./AccessoryBar";
+import { IconTooltip } from "./IconTooltip";
 import { QueryBlock, QueryVaultDocumentsProvider } from "./QueryBlock";
 import {
   BoldIcon,
@@ -854,175 +855,230 @@ export function Editor({
         aria-label="Markdown formatting"
         className="sticky top-0 z-10 flex items-center gap-0.5 overflow-x-auto rounded-lg border border-neutral-200 bg-neutral-50/95 p-1 backdrop-blur-xs dark:border-neutral-800 dark:bg-neutral-900/95"
       >
-        <ToolbarButton
-          type="button"
-          aria-label="Heading 1"
-          title="Heading 1"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => toggleHeading(v, 1))}
-          className={TOOLBAR_BUTTON_CLASS}
+        <IconTooltip
+          label="Heading 1"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => toggleHeading(v, 1))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           H1
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Heading 2"
-          title="Heading 2"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => toggleHeading(v, 2))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Heading 2"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => toggleHeading(v, 2))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           H2
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Heading 3"
-          title="Heading 3"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => toggleHeading(v, 3))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Heading 3"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => toggleHeading(v, 3))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           H3
-        </ToolbarButton>
+        </IconTooltip>
 
         <ToolbarSeparator className="mx-1 h-4 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" />
 
-        <ToolbarButton
-          type="button"
-          aria-label="Bold"
-          title="Bold (Cmd/Ctrl+B)"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => wrapSelection(v, "**", "**", "bold"))}
-          className={TOOLBAR_BUTTON_CLASS}
+        <IconTooltip
+          label="Bold"
+          shortcut="mod+b"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => wrapSelection(v, "**", "**", "bold"))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <BoldIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Italic"
-          title="Italic (Cmd/Ctrl+I)"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => wrapSelection(v, "*", "*", "italic"))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Italic"
+          shortcut="mod+i"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => wrapSelection(v, "*", "*", "italic"))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <ItalicIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Strikethrough"
-          title="Strikethrough"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => wrapSelection(v, "~~", "~~", "text"))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Strikethrough"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => wrapSelection(v, "~~", "~~", "text"))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <StrikethroughIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Inline code"
-          title="Inline code (Cmd/Ctrl+E)"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => wrapSelection(v, "`", "`", "code"))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Inline code"
+          shortcut="mod+e"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => wrapSelection(v, "`", "`", "code"))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <CodeIcon className="size-3.5" />
-        </ToolbarButton>
+        </IconTooltip>
 
         <ToolbarSeparator className="mx-1 h-4 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" />
 
-        <ToolbarButton
-          type="button"
-          aria-label="Bullet list"
-          title="Bullet list"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => toggleLinePrefix(v, "- "))}
-          className={TOOLBAR_BUTTON_CLASS}
+        <IconTooltip
+          label="Bullet list"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => toggleLinePrefix(v, "- "))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <ListIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Numbered list"
-          title="Numbered list"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => toggleLinePrefix(v, "1. ", true))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Numbered list"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => toggleLinePrefix(v, "1. ", true))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <ListOrderedIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Task list"
-          title="Task list"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => toggleLinePrefix(v, "- [ ] "))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Task list"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => toggleLinePrefix(v, "- [ ] "))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <CheckSquareIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Quote"
-          title="Quote"
-          onMouseDown={keepFocus}
-          onClick={() => run((v) => toggleLinePrefix(v, "> "))}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Quote"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run((v) => toggleLinePrefix(v, "> "))}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <QuoteIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Code block"
-          title="Code block"
-          onMouseDown={keepFocus}
-          onClick={() => run(insertCodeBlock)}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Code block"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run(insertCodeBlock)}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <CodeBlockIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Link"
-          title="Link (Cmd/Ctrl+Shift+K)"
-          onMouseDown={keepFocus}
-          onClick={() => run(insertLink)}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Link"
+          shortcut="mod+shift+k"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={() => run(insertLink)}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <LinkIcon className="size-3.5" />
-        </ToolbarButton>
-        <ToolbarButton
-          type="button"
-          aria-label="Insert image"
-          title="Insert image (or paste / drop one)"
-          onMouseDown={keepFocus}
-          onClick={pickImage}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Insert image"
+          description="Or paste or drop one into the note"
+          render={
+            <ToolbarButton
+              type="button"
+              onMouseDown={keepFocus}
+              onClick={pickImage}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <ImageIcon className="size-3.5" />
-        </ToolbarButton>
+        </IconTooltip>
 
         <ToolbarSeparator className="mx-1 h-4 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" />
 
-        <Toggle
-          aria-label="Focus mode"
-          title="Focus mode: dim everything but the current paragraph"
-          pressed={prefs.focusMode}
-          onPressedChange={(pressed) => setViewPref("focusMode", pressed)}
-          onMouseDown={keepFocus}
-          className={TOOLBAR_BUTTON_CLASS}
+        <IconTooltip
+          label="Focus mode"
+          description="Dims everything but the current paragraph"
+          render={
+            <Toggle
+              pressed={prefs.focusMode}
+              onPressedChange={(pressed) => setViewPref("focusMode", pressed)}
+              onMouseDown={keepFocus}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <FocusIcon className="size-3.5" />
-        </Toggle>
-        <Toggle
-          aria-label="Typewriter mode"
-          title="Typewriter mode: keep the current line centered"
-          pressed={prefs.typewriterMode}
-          onPressedChange={(pressed) => setViewPref("typewriterMode", pressed)}
-          onMouseDown={keepFocus}
-          className={TOOLBAR_BUTTON_CLASS}
+        </IconTooltip>
+        <IconTooltip
+          label="Typewriter mode"
+          description="Keeps the current line centered"
+          render={
+            <Toggle
+              pressed={prefs.typewriterMode}
+              onPressedChange={(pressed) => setViewPref("typewriterMode", pressed)}
+              onMouseDown={keepFocus}
+              className={TOOLBAR_BUTTON_CLASS}
+            />
+          }
         >
           <TypewriterIcon className="size-3.5" />
-        </Toggle>
+        </IconTooltip>
       </Toolbar>
 
       {aboveEditor}
