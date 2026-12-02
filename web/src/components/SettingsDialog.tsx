@@ -408,7 +408,8 @@ function useAttachmentsMoveOffer(saved: string): {
           setOffer(found);
         });
       },
-      () => true,
+      // Drive could not be checked: save, unless Settings closed meanwhile (that is a Cancel).
+      () => mounted.current,
     );
   };
   return { beforeSave, offer, choose };

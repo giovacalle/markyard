@@ -477,7 +477,9 @@ describe("moving attachments when the Attachments path changes", () => {
     setOnline(true);
     // The trash step checks Drive at replay time, finds dog.jpg still there and stands down:
     // the folder comes back in the tree and a notice says why it was kept.
-    expect(await screen.findByText("Kept _attachments: it is not empty")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Kept _attachments: it still had items in it"),
+    ).toBeInTheDocument();
     await vi.waitFor(async () => {
       const ops = await readAllPendingOps();
       expect(ops.map((op) => op.kind)).toEqual(["move_file"]);
@@ -538,6 +540,22 @@ describe("moving attachments when the Attachments path changes", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByRole("alertdialog", { name: "Move attachments?" })).toBeNull();
     expect(getSettings().attachmentsFolder).toBe("_attachments");
+  });
+
+  it("offers nothing when another folder setting names the old folder itself", async () => {
+    localStorage.setItem("markyard:settings", JSON.stringify({ templatesFolder: "_ATTACHMENTS" }));
+    const { calls } = drive({
+      "root-id": [node("att", "_attachments", "folder")],
+      att: IMAGES,
+    });
+    render(<App />);
+    await screen.findByText("_attachments");
+
+    const settings = await openVaultSettings();
+    await changeAttachmentsPath(settings, "Media");
+    await vi.waitFor(() => expect(getSettings().attachmentsFolder).toBe("Media"));
+    expect(screen.queryByRole("alertdialog", { name: "Move attachments?" })).toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it("leaves other configured folders inside the old folder where they are", async () => {

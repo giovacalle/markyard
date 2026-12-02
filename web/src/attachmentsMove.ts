@@ -81,6 +81,7 @@ export interface PinnedFolder {
 }
 
 export interface KeptChild {
+  id: string;
   name: string;
   label: string;
 }
@@ -113,12 +114,12 @@ function pinnedChildren(
     }
     const childName = segments[fromSegments.length];
     for (const child of children) {
-      if (
-        child.kind === "folder" &&
-        (childName === undefined || child.name.toLowerCase() === childName) &&
-        !kept.has(child.id)
-      ) {
-        kept.set(child.id, { name: child.name, label: setting.label });
+      // The setting names the old folder itself: everything in it belongs to that setting too.
+      const pinsChild =
+        childName === undefined ||
+        (child.kind === "folder" && child.name.toLowerCase() === childName);
+      if (pinsChild && !kept.has(child.id)) {
+        kept.set(child.id, { id: child.id, name: child.name, label: setting.label });
       }
     }
   }

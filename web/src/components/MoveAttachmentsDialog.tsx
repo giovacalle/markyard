@@ -74,7 +74,7 @@ export function MoveAttachmentsDialog({
           {offer.kept.length > 0 && (
             <ul className="space-y-0.5 text-sm text-neutral-600 dark:text-neutral-300">
               {offer.kept.map((child) => (
-                <li key={child.name}>
+                <li key={child.id}>
                   <code className={PATH_CLASS}>{child.name}</code> stays: it holds your{" "}
                   {child.label}.
                 </li>
@@ -116,7 +116,7 @@ let runs = 0;
 
 /** Reports that a queued trash of the old attachments folder stood down: Drive still lists items in it. */
 export function showAttachmentsFolderKept(folderName: string): void {
-  notices.warning(`Kept ${folderName}: it is not empty`, { duration: Infinity });
+  notices.warning(`Kept ${folderName}: it still had items in it`, { duration: Infinity });
 }
 
 /** Closes every move notice, e.g. when they no longer describe the current vault. */
