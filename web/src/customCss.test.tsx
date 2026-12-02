@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
@@ -20,7 +20,9 @@ import {
   renderAfterCustomCss,
   resetCustomCssForTests,
   setCustomCss,
+  useCustomCss,
 } from "./customCss";
+import { DriveChanges, DriveChangesContext } from "./driveChanges";
 import {
   clearLocalCache,
   clearVaultCache,
@@ -37,7 +39,7 @@ import {
 import { updateSettings } from "./settings";
 import { clearSelfWrites } from "./selfWrites";
 import { childrenKey } from "./treeCache";
-import { readRootFolderNotes } from "./vaultDocuments";
+import { readFolderNotes } from "./vaultDocuments";
 
 const server = setupServer();
 
@@ -584,8 +586,9 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
       http.get("/api/files/look-id/content", () => new HttpResponse(null, { status: 500 })),
     );
 
-    const result = await readRootFolderNotes(queryClient, "_styles", {
+    const result = await readFolderNotes(queryClient, "_styles", {
       forceIds: new Set(["look-id"]),
+      requireRootListing: true,
     });
     expect(result.state).toBe("known");
     expect(compileCustomCssWithNotes(result.notes).css).toContain("rgb(1, 2, 3)");
@@ -879,5 +882,797 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     });
     expect(replaceSpy).not.toHaveBeenCalledWith("");
     expect(sheetCssText()).toContain("rgb(200, 10, 10)");
+  });
+});
+
+describe("nested Styles folder paths and live path-watching sync", () => {
+  it("loads CSS from a nested Styles folder preferring exact case, and updates live after editing and saving", async () => {
+    updateSettings({ stylesFolder: "Meta/Styles" });
+    let savedText = "```css\n.nested-exact { color: rgb(25, 50, 75); }\n```";
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [node("meta-lower", "meta", "folder"), node("meta-exact", "Meta", "folder")],
+        }),
+      ),
+      http.get("/api/folders/meta-lower/children", () =>
+        HttpResponse.json({ nodes: [node("styles-lower-branch", "Styles", "folder")] }),
+      ),
+      http.get("/api/folders/styles-lower-branch/children", () =>
+        HttpResponse.json({ nodes: [node("wrong-1", "wrong.md", "markdown")] }),
+      ),
+      http.get("/api/folders/meta-exact/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("styles-lower", "styles", "folder"),
+            node("styles-exact", "Styles", "folder"),
+          ],
+        }),
+      ),
+      http.get("/api/folders/styles-lower/children", () =>
+        HttpResponse.json({ nodes: [node("wrong-2", "wrong2.md", "markdown")] }),
+      ),
+      http.get("/api/folders/styles-exact/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/files/wrong-1/content", () =>
+        markdown("```css\n.wrong-1 { color: rgb(1, 1, 1); }\n```", "w1"),
+      ),
+      http.get("/api/files/wrong-2/content", () =>
+        markdown("```css\n.wrong-2 { color: rgb(2, 2, 2); }\n```", "w2"),
+      ),
+      http.get("/api/files/look-id/content", () => markdown(savedText, "e1")),
+      http.put("/api/files/look-id/content", async ({ request }) => {
+        savedText = await request.text();
+        return HttpResponse.json(
+          { id: "look-id", modifiedTime: MODIFIED },
+          { headers: { ETag: '"e2"' } },
+        );
+      }),
+    );
+
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(25, 50, 75)");
+    });
+    expect(sheetCssText()).not.toContain("rgb(1, 1, 1)");
+    expect(sheetCssText()).not.toContain("rgb(2, 2, 2)");
+    expect(getCustomCssStatusText()).toBe("Loaded: look.md");
+
+    // Expand Meta -> Styles, open look.md, edit and save -> CSS updates live.
+    const metaTreeItem = await screen.findByRole("treeitem", { name: /^Meta$/ });
+    fireEvent.click(metaTreeItem);
+    const stylesTreeItem = await within(metaTreeItem).findByRole("treeitem", { name: /^Styles$/ });
+    fireEvent.click(stylesTreeItem);
+    fireEvent.click(await within(stylesTreeItem).findByRole("treeitem", { name: /look\.md/ }));
+
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    fireEvent.click(await within(preview).findByTestId("editor-canvas"));
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await getEditorView(editor);
+
+    act(() => {
+      view.dispatch({
+        changes: {
+          from: 0,
+          to: view.state.doc.length,
+          insert: "```css\n.nested-exact { color: rgb(75, 150, 225); }\n```",
+        },
+      });
+    });
+    pressSave();
+
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(75, 150, 225)");
+    });
+    expect(sheetCssText()).not.toContain("rgb(25, 50, 75)");
+  });
+
+  it("updates CSS live from Drive changes for a style note in a nested Styles folder", async () => {
+    updateSettings({ stylesFolder: "meta/styles" });
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await writeCachedFolder("root-id", [node("meta-dir", "Meta", "folder")]);
+    await writeCachedFolder("meta-dir", [node("styles-dir", "Styles", "folder")]);
+    await writeCachedFolder("styles-dir", [node("look-id", "look.md", "markdown")]);
+    await writeCachedFile("look-id", "```css\n.v1 { color: rgb(3, 3, 3); }\n```", '"r1"');
+    await updateChangesState({
+      startPageToken: "t1",
+      recent: [
+        {
+          id: "look-id",
+          name: "look.md",
+          parentId: "styles-dir",
+          time: "2026-11-20T12:00:00.000Z",
+        },
+      ],
+    });
+
+    let lookRequests = 0;
+    let queuedChanges: unknown[] = [];
+    let poll = 0;
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("meta-dir", "Meta", "folder")] }),
+      ),
+      http.get("/api/folders/meta-dir/children", () =>
+        HttpResponse.json({ nodes: [node("styles-dir", "Styles", "folder")] }),
+      ),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/changes", () => {
+        const changes = queuedChanges;
+        queuedChanges = [];
+        poll += 1;
+        return HttpResponse.json({ nextPageToken: `t${poll + 1}`, hasMore: false, changes });
+      }),
+      http.get("/api/files/look-id/content", () => {
+        lookRequests += 1;
+        return markdown("```css\n.v2 { color: rgb(4, 4, 4); }\n```", "r2");
+      }),
+    );
+
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(3, 3, 3)");
+    });
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThanOrEqual(1);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(lookRequests).toBe(0);
+
+    queuedChanges = [
+      {
+        fileId: "look-id",
+        removed: false,
+        time: "2026-11-20T13:00:00.000Z",
+        node: node("look-id", "look.md", "markdown", "2026-11-20T13:00:00.000Z"),
+        parentIds: ["styles-dir"],
+      },
+    ];
+    const pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(4, 4, 4)");
+    });
+    expect(lookRequests).toBe(1);
+  });
+
+  it("re-resolves and recomputes CSS when a nested Styles folder is renamed or recreated inside a collapsed ancestor via Drive changes", async () => {
+    updateSettings({ stylesFolder: "Meta/Styles" });
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await updateChangesState({ startPageToken: "t1", recent: [] });
+
+    let metaChildren = [node("styles-dir", "Styles", "folder")];
+    let queuedChanges: unknown[] = [];
+    let poll = 0;
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("meta-dir", "Meta", "folder")] }),
+      ),
+      http.get("/api/folders/meta-dir/children", () => HttpResponse.json({ nodes: metaChildren })),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/folders/styles-2/children", () =>
+        HttpResponse.json({ nodes: [node("fresh-id", "fresh.md", "markdown")] }),
+      ),
+      http.get("/api/files/look-id/content", () =>
+        markdown("```css\n.inner-v1 { color: rgb(70, 80, 90); }\n```", "e1"),
+      ),
+      http.get("/api/files/fresh-id/content", () =>
+        markdown("```css\n.inner-v2 { color: rgb(91, 92, 93); }\n```", "e2"),
+      ),
+      http.get("/api/changes", () => {
+        const changes = queuedChanges;
+        queuedChanges = [];
+        poll += 1;
+        return HttpResponse.json({ nextPageToken: `t${poll + 1}`, hasMore: false, changes });
+      }),
+    );
+
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(70, 80, 90)");
+    });
+    expect(getCustomCssStatusText()).toBe("Loaded: look.md");
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThanOrEqual(1);
+    });
+
+    // Meta stays collapsed (not expanded in FileTree). Rename Styles -> OldStyles on Drive.
+    metaChildren = [node("styles-dir", "OldStyles", "folder", "2026-11-20T13:00:00.000Z")];
+    queuedChanges = [
+      {
+        fileId: "styles-dir",
+        removed: false,
+        time: "2026-11-20T13:00:00.000Z",
+        node: node("styles-dir", "OldStyles", "folder", "2026-11-20T13:00:00.000Z"),
+        parentIds: ["meta-dir"],
+      },
+    ];
+    let pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(getCustomCssSheet()!.cssRules.length).toBe(0);
+    });
+    expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
+
+    // Recreate Styles inside the still-collapsed Meta folder on Drive.
+    metaChildren = [
+      node("styles-dir", "OldStyles", "folder", "2026-11-20T13:00:00.000Z"),
+      node("styles-2", "Styles", "folder", "2026-11-20T14:00:00.000Z"),
+    ];
+    queuedChanges = [
+      {
+        fileId: "styles-2",
+        removed: false,
+        time: "2026-11-20T14:00:00.000Z",
+        node: node("styles-2", "Styles", "folder", "2026-11-20T14:00:00.000Z"),
+        parentIds: ["meta-dir"],
+      },
+    ];
+    pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(91, 92, 93)");
+    });
+    expect(getCustomCssStatusText()).toBe("Loaded: fresh.md");
+  });
+
+  it("removes and restores CSS when an ancestor folder is renamed, deleted, and recreated via Drive changes", async () => {
+    updateSettings({ stylesFolder: "Meta/Styles" });
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await updateChangesState({ startPageToken: "t1", recent: [] });
+
+    let rootChildren = [node("meta-dir", "Meta", "folder")];
+    let queuedChanges: unknown[] = [];
+    let poll = 0;
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () => HttpResponse.json({ nodes: rootChildren })),
+      http.get("/api/folders/meta-dir/children", () =>
+        HttpResponse.json({ nodes: [node("styles-dir", "Styles", "folder")] }),
+      ),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/folders/meta-2/children", () =>
+        HttpResponse.json({ nodes: [node("styles-2", "Styles", "folder")] }),
+      ),
+      http.get("/api/folders/styles-2/children", () =>
+        HttpResponse.json({ nodes: [node("recreated-id", "recreated.md", "markdown")] }),
+      ),
+      http.get("/api/files/look-id/content", () =>
+        markdown("```css\n.anc-v1 { color: rgb(15, 25, 35); }\n```", "e1"),
+      ),
+      http.get("/api/files/recreated-id/content", () =>
+        markdown("```css\n.anc-v2 { color: rgb(45, 55, 65); }\n```", "e2"),
+      ),
+      http.get("/api/changes", () => {
+        const changes = queuedChanges;
+        queuedChanges = [];
+        poll += 1;
+        return HttpResponse.json({ nextPageToken: `t${poll + 1}`, hasMore: false, changes });
+      }),
+    );
+
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(15, 25, 35)");
+    });
+    expect(getCustomCssStatusText()).toBe("Loaded: look.md");
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThanOrEqual(1);
+    });
+
+    // Rename ancestor Meta -> Archive on Drive.
+    rootChildren = [node("meta-dir", "Archive", "folder", "2026-11-20T13:00:00.000Z")];
+    queuedChanges = [
+      {
+        fileId: "meta-dir",
+        removed: false,
+        time: "2026-11-20T13:00:00.000Z",
+        node: node("meta-dir", "Archive", "folder", "2026-11-20T13:00:00.000Z"),
+        parentIds: ["root-id"],
+      },
+    ];
+    let pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(getCustomCssSheet()!.cssRules.length).toBe(0);
+    });
+    expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
+
+    // Rename Archive back to Meta on Drive -> CSS restored.
+    rootChildren = [node("meta-dir", "Meta", "folder", "2026-11-20T13:30:00.000Z")];
+    queuedChanges = [
+      {
+        fileId: "meta-dir",
+        removed: false,
+        time: "2026-11-20T13:30:00.000Z",
+        node: node("meta-dir", "Meta", "folder", "2026-11-20T13:30:00.000Z"),
+        parentIds: ["root-id"],
+      },
+    ];
+    pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(15, 25, 35)");
+    });
+    expect(getCustomCssStatusText()).toBe("Loaded: look.md");
+
+    // Delete ancestor Meta on Drive -> CSS removed.
+    rootChildren = [];
+    queuedChanges = [
+      {
+        fileId: "meta-dir",
+        removed: true,
+        time: "2026-11-20T14:00:00.000Z",
+        parentIds: [],
+      },
+    ];
+    pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(getCustomCssSheet()!.cssRules.length).toBe(0);
+    });
+    expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
+
+    // Recreate Meta/Styles/recreated.md on Drive -> new CSS applied.
+    rootChildren = [node("meta-2", "Meta", "folder", "2026-11-20T15:00:00.000Z")];
+    queuedChanges = [
+      {
+        fileId: "meta-2",
+        removed: false,
+        time: "2026-11-20T15:00:00.000Z",
+        node: node("meta-2", "Meta", "folder", "2026-11-20T15:00:00.000Z"),
+        parentIds: ["root-id"],
+      },
+    ];
+    pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(45, 55, 65)");
+    });
+    expect(getCustomCssStatusText()).toBe("Loaded: recreated.md");
+  });
+
+  it("updates CSS live when renaming an ancestor or Styles folder locally in the FileTree", async () => {
+    updateSettings({ stylesFolder: "Meta/Styles" });
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("meta-dir", "Meta", "folder")] }),
+      ),
+      http.get("/api/folders/meta-dir/children", () =>
+        HttpResponse.json({ nodes: [node("styles-dir", "Styles", "folder")] }),
+      ),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/files/look-id/content", () =>
+        markdown("```css\n.local-anc { color: rgb(21, 31, 41); }\n```", "e1"),
+      ),
+      http.patch("/api/folders/:id", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string };
+        return HttpResponse.json(node(String(params.id), body.name, "folder"));
+      }),
+    );
+
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(21, 31, 41)");
+    });
+
+    // Expand Meta so we can rename Styles directly in the tree.
+    const metaItem = await screen.findByRole("treeitem", { name: /^Meta$/ });
+    fireEvent.click(metaItem);
+    await within(metaItem).findByRole("treeitem", { name: /^Styles$/ });
+
+    // Rename Styles -> OldStyles -> CSS clears and status says missing.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Styles" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    let dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Folder name"), {
+      target: { value: "OldStyles" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => {
+      expect(getCustomCssSheet()!.cssRules.length).toBe(0);
+    });
+    expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
+
+    // Rename OldStyles back to Styles -> CSS restored.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for OldStyles" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Folder name"), {
+      target: { value: "Styles" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(21, 31, 41)");
+    });
+    expect(getCustomCssStatusText()).toBe("Loaded: look.md");
+  });
+
+  it("force-fetches a style note when a single Drive poll moves its folder into the configured path and edits the note", async () => {
+    updateSettings({ stylesFolder: "Meta/Styles" });
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await writeCachedFile("look-id", "```css\n.stale-css { color: rgb(1, 2, 3); }\n```", '"r1"');
+    await updateChangesState({ startPageToken: "t1", recent: [] });
+
+    let metaChildren: ReturnType<typeof node>[] = [];
+    let queuedChanges: unknown[] = [];
+    let poll = 0;
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("meta-dir", "Meta", "folder")] }),
+      ),
+      http.get("/api/folders/meta-dir/children", () => HttpResponse.json({ nodes: metaChildren })),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({
+          nodes: [node("look-id", "look.md", "markdown", "2026-11-20T13:00:00.000Z")],
+        }),
+      ),
+      http.get("/api/files/look-id/content", () =>
+        markdown("```css\n.moved-fresh { color: rgb(4, 5, 6); }\n```", "r2"),
+      ),
+      http.get("/api/changes", () => {
+        const changes = queuedChanges;
+        queuedChanges = [];
+        poll += 1;
+        return HttpResponse.json({ nextPageToken: `t${poll + 1}`, hasMore: false, changes });
+      }),
+    );
+
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
+    });
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThanOrEqual(1);
+    });
+
+    // Single poll moves Styles into Meta AND reports a fresh edit on look.md inside Styles.
+    metaChildren = [node("styles-dir", "Styles", "folder", "2026-11-20T13:00:00.000Z")];
+    queuedChanges = [
+      {
+        fileId: "styles-dir",
+        removed: false,
+        time: "2026-11-20T13:00:00.000Z",
+        node: node("styles-dir", "Styles", "folder", "2026-11-20T13:00:00.000Z"),
+        parentIds: ["meta-dir"],
+      },
+      {
+        fileId: "look-id",
+        removed: false,
+        time: "2026-11-20T13:00:00.000Z",
+        node: node("look-id", "look.md", "markdown", "2026-11-20T13:00:00.000Z"),
+        parentIds: ["styles-dir"],
+      },
+    ];
+    const pollsBefore = poll;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    await vi.waitFor(() => {
+      expect(poll).toBeGreaterThan(pollsBefore);
+    });
+    await vi.waitFor(() => {
+      expect(sheetCssText()).toContain("rgb(4, 5, 6)");
+    });
+    expect(sheetCssText()).not.toContain("rgb(1, 2, 3)");
+  });
+
+  it("keeps collapsed watched path listings pinned past gcTime so live Drive edits, renames, and recreations still apply", async () => {
+    updateSettings({ stylesFolder: "Meta/Styles" });
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await updateChangesState({ startPageToken: "t1", recent: [] });
+
+    let metaChildren = [node("styles-dir", "Styles", "folder")];
+    let lookCss = "```css\n.gc-v1 { color: rgb(10, 20, 30); }\n```";
+    let lookRev = "r1";
+    let queuedChanges: unknown[] = [];
+    let poll = 0;
+
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "t1" })),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("meta-dir", "Meta", "folder")] }),
+      ),
+      http.get("/api/folders/meta-dir/children", () => HttpResponse.json({ nodes: metaChildren })),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/folders/styles-2/children", () =>
+        HttpResponse.json({ nodes: [node("recreated-id", "recreated.md", "markdown")] }),
+      ),
+      http.get("/api/files/look-id/content", () => markdown(lookCss, lookRev)),
+      http.get("/api/files/recreated-id/content", () =>
+        markdown("```css\n.gc-v3 { color: rgb(30, 40, 50); }\n```", "r3"),
+      ),
+      http.get("/api/changes", () => {
+        const changes = queuedChanges;
+        queuedChanges = [];
+        poll += 1;
+        return HttpResponse.json({ nextPageToken: `t${poll + 1}`, hasMore: false, changes });
+      }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 25 } },
+    });
+    const rootNode = node("root-id", "Notes", "folder");
+    queryClient.setQueryData(["root"], rootNode);
+    queryClient.setQueryData(childrenKey("root-id"), [node("meta-dir", "Meta", "folder")]);
+    // Keep only root and the root listing observed, matching App + FileTree when Meta/Styles is
+    // collapsed.
+    const rootQueryObserver = new QueryObserver(queryClient, {
+      queryKey: ["root"],
+      queryFn: async () => rootNode,
+    });
+    const unsubRootQuery = rootQueryObserver.subscribe(() => {});
+    const rootObserver = new QueryObserver(queryClient, {
+      queryKey: childrenKey("root-id"),
+      queryFn: async () => [node("meta-dir", "Meta", "folder")],
+    });
+    const unsubRoot = rootObserver.subscribe(() => {});
+    const driveChanges = new DriveChanges(queryClient);
+
+    function Harness() {
+      useCustomCss({ accountEmail: "owner@example.com", signedOut: false });
+      return null;
+    }
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <DriveChangesContext.Provider value={driveChanges}>
+          <Harness />
+        </DriveChangesContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        expect(sheetCssText()).toContain("rgb(10, 20, 30)");
+      });
+      await driveChanges.poll();
+
+      // Wait past TanStack Query gcTime so unpinned inactive listings would be collected.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+
+      // 1. Remote edit to look.md inside collapsed Meta/Styles still updates CSS.
+      lookCss = "```css\n.gc-v2 { color: rgb(20, 30, 40); }\n```";
+      lookRev = "r2";
+      queuedChanges = [
+        {
+          fileId: "look-id",
+          removed: false,
+          time: "2026-11-20T13:00:00.000Z",
+          node: node("look-id", "look.md", "markdown", "2026-11-20T13:00:00.000Z"),
+          parentIds: ["styles-dir"],
+        },
+      ];
+      await driveChanges.poll();
+      await vi.waitFor(() => {
+        expect(sheetCssText()).toContain("rgb(20, 30, 40)");
+      });
+
+      // Wait past gcTime again before renaming Styles under collapsed Meta.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+
+      // 2. Remote rename Styles -> OldStyles under collapsed Meta clears CSS.
+      metaChildren = [node("styles-dir", "OldStyles", "folder", "2026-11-20T14:00:00.000Z")];
+      queuedChanges = [
+        {
+          fileId: "styles-dir",
+          removed: false,
+          time: "2026-11-20T14:00:00.000Z",
+          node: node("styles-dir", "OldStyles", "folder", "2026-11-20T14:00:00.000Z"),
+          parentIds: ["meta-dir"],
+        },
+      ];
+      await driveChanges.poll();
+      await vi.waitFor(() => {
+        expect(getCustomCssSheet()!.cssRules.length).toBe(0);
+      });
+      expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
+
+      // Wait past gcTime again while Styles is missing; ancestor Meta must remain pinned.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+
+      // 3. Remote creation of Styles under collapsed Meta restores CSS.
+      metaChildren = [
+        node("styles-dir", "OldStyles", "folder", "2026-11-20T14:00:00.000Z"),
+        node("styles-2", "Styles", "folder", "2026-11-20T15:00:00.000Z"),
+      ];
+      queuedChanges = [
+        {
+          fileId: "styles-2",
+          removed: false,
+          time: "2026-11-20T15:00:00.000Z",
+          node: node("styles-2", "Styles", "folder", "2026-11-20T15:00:00.000Z"),
+          parentIds: ["meta-dir"],
+        },
+      ];
+      await driveChanges.poll();
+      await vi.waitFor(() => {
+        expect(sheetCssText()).toContain("rgb(30, 40, 50)");
+      });
+      expect(getCustomCssStatusText()).toBe("Loaded: recreated.md");
+    } finally {
+      unmount();
+      unsubRoot();
+      unsubRootQuery();
+      driveChanges.dispose();
+    }
+
+    // After unmount, pinned observers are released so listings can be garbage-collected.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    expect(queryClient.getQueryData(childrenKey("meta-dir"))).toBeUndefined();
+    expect(queryClient.getQueryData(childrenKey("styles-2"))).toBeUndefined();
+  });
+
+  it("ignores active invalidate/fetch cache events so expanded folders are not refetched twice", async () => {
+    updateSettings({ stylesFolder: "Meta/Styles" });
+
+    let metaFetches = 0;
+    let releaseSecondMetaFetch: (() => void) | null = null;
+
+    server.use(
+      http.get("/api/folders/meta-dir/children", async () => {
+        metaFetches += 1;
+        if (metaFetches === 2) {
+          await new Promise<void>((resolve) => {
+            releaseSecondMetaFetch = resolve;
+          });
+        }
+        return HttpResponse.json({ nodes: [node("styles-dir", "Styles", "folder")] });
+      }),
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/files/look-id/content", () =>
+        markdown("```css\n.active-obs { color: rgb(7, 8, 9); }\n```", "e1"),
+      ),
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["root"], node("root-id", "Notes", "folder"));
+    queryClient.setQueryData(childrenKey("root-id"), [node("meta-dir", "Meta", "folder")]);
+
+    // Simulate FileTree having Meta expanded (an active observer on meta-dir).
+    const metaObserver = new QueryObserver(queryClient, {
+      queryKey: childrenKey("meta-dir"),
+      staleTime: 60_000,
+      queryFn: async () => {
+        const res = await fetch("/api/folders/meta-dir/children");
+        const body = (await res.json()) as { nodes: ReturnType<typeof node>[] };
+        return body.nodes;
+      },
+    });
+    const unsubMeta = metaObserver.subscribe(() => {});
+    await vi.waitFor(() => {
+      expect(metaFetches).toBe(1);
+      expect(queryClient.getQueryData(childrenKey("meta-dir"))).toBeDefined();
+    });
+
+    function Harness() {
+      useCustomCss({ accountEmail: "owner@example.com", signedOut: false });
+      return null;
+    }
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        expect(sheetCssText()).toContain("rgb(7, 8, 9)");
+      });
+      expect(metaFetches).toBe(1);
+
+      // Invalidate the actively observed Meta listing. Only the active observer should fetch;
+      // useCustomCss must wait for the success event instead of issuing a parallel fetch on
+      // invalidate/fetch.
+      const invalidatePromise = queryClient.invalidateQueries({
+        queryKey: childrenKey("meta-dir"),
+        exact: true,
+      });
+      await vi.waitFor(() => {
+        expect(releaseSecondMetaFetch).not.toBeNull();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+      expect(metaFetches).toBe(2);
+
+      releaseSecondMetaFetch!();
+      await invalidatePromise;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+      expect(metaFetches).toBe(2);
+    } finally {
+      unmount();
+      unsubMeta();
+    }
   });
 });

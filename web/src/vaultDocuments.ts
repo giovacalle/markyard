@@ -117,16 +117,13 @@ export function saveVaultDocument(syncQueue: SyncQueue, doc: VaultDocument, text
   syncQueue.enqueueSave(doc.id, text, doc.revision, doc.baseText);
 }
 
-export interface RootFolderNotesResult {
+export interface FolderNotesResult {
   state: "known" | "unknown";
   notes: TemplateNote[];
-}
-
-export interface FolderNotesResult extends RootFolderNotesResult {
   resolution: VaultFolderResolution;
 }
 
-export interface ReadRootFolderNotesOptions {
+export interface ReadFolderNotesOptions {
   signal?: AbortSignal;
   /** File ids to fetch fresh from Drive even when a local copy exists (unless a write is pending). */
   forceIds?: ReadonlySet<string>;
@@ -134,7 +131,10 @@ export interface ReadRootFolderNotesOptions {
   onCacheWrite?: (write: () => void) => void;
   /** When provided, newly fetched listings are overlaid with pending offline ops. */
   opsQueue?: OpsQueue;
-  /** When true, return `"unknown"` instead of fetching if the root listing is not loaded yet. */
+  /**
+   * When true, defer fetching the vault root's listing while it has not been loaded yet or is
+   * actively observed, while still refetching an already-loaded inactive stale/invalidated root.
+   */
   requireRootListing?: boolean;
 }
 
@@ -150,7 +150,7 @@ export interface ReadRootFolderNotesOptions {
 export async function readFolderNotes(
   queryClient: QueryClient,
   folderPath: string,
-  options?: ReadRootFolderNotesOptions,
+  options?: ReadFolderNotesOptions,
 ): Promise<FolderNotesResult> {
   const signal = options?.signal;
   const forceIds = options?.forceIds;
@@ -269,22 +269,6 @@ export async function readFolderNotes(
     .filter((entry): entry is TemplateNote => entry !== null)
     .sort((a, b) => a.name.localeCompare(b.name));
   return { state: missing || listingFallback ? "unknown" : "known", notes: resolved, resolution };
-}
-
-/**
- * Reads every `.md` note in the root subfolder `folderName` (case-insensitive), waiting for the
- * root listing to load first so boot does not duplicate the tree's initial listing request.
- */
-export async function readRootFolderNotes(
-  queryClient: QueryClient,
-  folderName: string,
-  options?: ReadRootFolderNotesOptions,
-): Promise<RootFolderNotesResult> {
-  const { state, notes } = await readFolderNotes(queryClient, folderName, {
-    ...options,
-    requireRootListing: true,
-  });
-  return { state, notes };
 }
 
 /**

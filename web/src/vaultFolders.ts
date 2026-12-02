@@ -378,8 +378,10 @@ export interface ResolveVaultFolderOptions extends LoadFolderChildrenOptions {
   /** Override online detection (defaults to `navigator.onLine !== false`). */
   online?: boolean;
   /**
-   * When true, return `"unknown"` instead of fetching when the vault root's own listing has not
-   * been loaded yet (avoids duplicating the tree's initial boot fetch).
+   * When true, defer fetching the vault root's listing while it has not been loaded yet (returning
+   * `"unknown"`) or while it is actively observed (using the cached listing so the tree's own
+   * fetch/refetch is not duplicated). An already-loaded, inactive stale/invalidated root listing
+   * is still refetched.
    */
   requireRootListing?: boolean;
 }
@@ -438,7 +440,14 @@ export async function resolveVaultFolder(
     const segment = parsed.segments[i];
     const cachedChildren = queryClient.getQueryData<DriveNode[]>(childrenKey(current.id));
     let children = cachedChildren;
-    const deferRootListing = i === 0 && options?.requireRootListing === true;
+    const rootQuery =
+      i === 0 && options?.requireRootListing === true
+        ? queryClient.getQueryCache().find({ queryKey: childrenKey(current.id), exact: true })
+        : undefined;
+    const deferRootListing =
+      i === 0 &&
+      options?.requireRootListing === true &&
+      (cachedChildren === undefined || rootQuery?.isActive() === true);
     const stale = online && !deferRootListing && isListingStale(queryClient, current.id);
     let refreshFailed = false;
 

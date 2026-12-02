@@ -261,4 +261,56 @@ describe("DriveChanges", () => {
     changes.reset();
     expect(changes.getSnapshot().recent).toEqual([]);
   });
+
+  it("recognizes notes inside folders added to the vault in the same poll batch", async () => {
+    await updateChangesState({ startPageToken: "t1" });
+    server.use(
+      http.get("/api/changes", () =>
+        HttpResponse.json({
+          nextPageToken: "t2",
+          hasMore: false,
+          changes: [
+            // Intentionally ordered child-before-parent to verify order independence.
+            change("look", ["styles"], { name: "look.md", time: "2026-11-20T12:00:00.000Z" }),
+            {
+              fileId: "styles",
+              removed: false,
+              time: "2026-11-20T12:00:00.000Z",
+              parentIds: ["meta"],
+              node: {
+                id: "styles",
+                name: "Styles",
+                kind: "folder",
+                modifiedTime: "2026-11-20T12:00:00.000Z",
+              },
+            },
+            {
+              fileId: "meta",
+              removed: false,
+              time: "2026-11-20T12:00:00.000Z",
+              parentIds: ["root"],
+              node: {
+                id: "meta",
+                name: "Meta",
+                kind: "folder",
+                modifiedTime: "2026-11-20T12:00:00.000Z",
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    await changes.poll();
+    expect(changes.getSnapshot().recent).toEqual([
+      {
+        id: "look",
+        name: "look.md",
+        parentId: "styles",
+        time: "2026-11-20T12:00:00.000Z",
+      },
+    ]);
+    expect(client.getQueryState(childrenKey("root"))?.isInvalidated).toBe(true);
+  });
 });
