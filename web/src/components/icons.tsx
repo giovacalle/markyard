@@ -63,6 +63,22 @@ export function FolderPlusIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
+export function ChevronsDownUpIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Icon {...props}>
+      <path d="m7 20 5-5 5 5M7 4l5 5 5-5" />
+    </Icon>
+  );
+}
+
+export function SortDescIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Icon {...props}>
+      <path d="M3 7h11M3 12h7M3 17h4M18 5v14M15 16l3 3 3-3" />
+    </Icon>
+  );
+}
+
 export function FileIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <Icon {...props}>

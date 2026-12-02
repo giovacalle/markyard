@@ -16,17 +16,20 @@ describe("view preferences", () => {
       focusMode: false,
       typewriterMode: false,
       infoDrawerOpen: false,
+      treeSortDesc: false,
     });
   });
 
-  it("persists read-only, focus and typewriter modes in localStorage but not the drawer", () => {
+  it("persists read-only, focus, typewriter modes and tree sort in localStorage but not the drawer", () => {
     toggleViewPref("readOnly");
+    setViewPref("treeSortDesc", true);
     setViewPref("typewriterMode", true);
     toggleViewPref("infoDrawerOpen");
     expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "null")).toEqual({
       readOnly: true,
       focusMode: false,
       typewriterMode: true,
+      treeSortDesc: true,
     });
 
     resetViewPrefs();
@@ -35,6 +38,7 @@ describe("view preferences", () => {
       focusMode: false,
       typewriterMode: true,
       infoDrawerOpen: false,
+      treeSortDesc: true,
     });
   });
 
