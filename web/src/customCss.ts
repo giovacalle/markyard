@@ -10,9 +10,9 @@ import {
   writeCachedCustomCss,
 } from "./localCache";
 import { type AppSettings, getSettings, useSettings } from "./settings";
-import { isTemplatesFolder } from "./templates";
 import { childrenKey } from "./treeCache";
 import { readRootFolderNotes } from "./vaultDocuments";
+import { matchFolderChild } from "./vaultFolders";
 
 // Applies user-authored CSS from vault notes under the strict CSP (default-src 'self'):
 // one shared constructable CSSStyleSheet updated via replaceSync() and appended last to
@@ -388,9 +388,7 @@ export function useCustomCss({
       if (rootList === undefined) {
         return;
       }
-      const folder = rootList.find(
-        (node) => node.kind === "folder" && isTemplatesFolder([node.name], folderName),
-      );
+      const folder = matchFolderChild(rootList, folderName.trim());
       if (folder === undefined) {
         stylesFolderIdRef.current = null;
         stylesNoteIdsRef.current = new Set();

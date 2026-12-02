@@ -64,6 +64,7 @@ import {
   upsertVaultIndexNode,
 } from "./treeCache";
 import { remapExpandedFolder } from "./treeExpanded";
+import { matchFolderChild } from "./vaultFolders";
 
 export type OpRuntimeStatus =
   | { status: "pending" }
@@ -805,9 +806,7 @@ export class OpsQueue {
           const children = this.overlayListing(parentId, rawChildren);
           this.queryClient.setQueryData(childrenKey(parentId), children);
           void writeCachedFolder(parentId, children);
-          const existing = children.find(
-            (n) => n.kind === "folder" && n.name.toLowerCase() === name.toLowerCase(),
-          );
+          const existing = matchFolderChild(children, name);
           if (existing !== undefined) {
             return { status: "synced", node: existing, created: false };
           }
@@ -1492,21 +1491,36 @@ export class OpsQueue {
         }
 
         case "create_folder": {
-          let realNode: DriveNode;
-          try {
-            realNode = await apiCreateFolder(op.parentId, op.name);
-          } catch (err) {
-            if (isNameExists(err) && op.adoptExistingOnConflict) {
-              const children = await fetchChildren(op.parentId);
-              const existing = children.find(
-                (n) => n.kind === "folder" && n.name.toLowerCase() === op.name.toLowerCase(),
-              );
-              if (existing === undefined) {
+          let realNode: DriveNode | undefined;
+          let fetchedParentChildren: DriveNode[] | undefined;
+          let adoptedExisting = false;
+          const parentState = this.queryClient.getQueryState<DriveNode[]>(childrenKey(op.parentId));
+          const parentListingUnknown =
+            parentState === undefined ||
+            parentState.data === undefined ||
+            parentState.dataUpdatedAt <= CACHE_STALE_TIMESTAMP;
+          if (op.adoptExistingOnConflict && parentListingUnknown) {
+            // When the parent's remote listing was not loaded before queueing, check it
+            // case-insensitively first because the BFF conflict check is case-sensitive.
+            fetchedParentChildren = await fetchChildren(op.parentId);
+            realNode = matchFolderChild(fetchedParentChildren, op.name);
+            adoptedExisting = realNode !== undefined;
+          }
+          if (realNode === undefined) {
+            try {
+              realNode = await apiCreateFolder(op.parentId, op.name);
+            } catch (err) {
+              if (isNameExists(err) && op.adoptExistingOnConflict) {
+                fetchedParentChildren = await fetchChildren(op.parentId);
+                const existing = matchFolderChild(fetchedParentChildren, op.name);
+                if (existing === undefined) {
+                  throw err;
+                }
+                realNode = existing;
+                adoptedExisting = true;
+              } else {
                 throw err;
               }
-              realNode = existing;
-            } else {
-              throw err;
             }
           }
 
@@ -1514,7 +1528,35 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
+          const realStateBeforeRemap = this.queryClient.getQueryState<DriveNode[]>(
+            childrenKey(realNode.id),
+          );
+          const hadFreshRealListing =
+            realStateBeforeRemap !== undefined &&
+            realStateBeforeRemap.data !== undefined &&
+            !realStateBeforeRemap.isInvalidated &&
+            realStateBeforeRemap.dataUpdatedAt > CACHE_STALE_TIMESTAMP;
           await this.commitFolderRemap(op, realNode);
+          if (adoptedExisting && !hadFreshRealListing && this.isEpochCurrent(epoch)) {
+            // Remapping transferred only locally queued children onto the adopted remote folder;
+            // keep its listing stale so queued child ops and lookups fetch its real Drive children.
+            const remappedChildren = this.queryClient.getQueryData<DriveNode[]>(
+              childrenKey(realNode.id),
+            );
+            if (remappedChildren !== undefined) {
+              this.queryClient.setQueryData(childrenKey(realNode.id), remappedChildren, {
+                updatedAt: CACHE_STALE_TIMESTAMP,
+              });
+            }
+          }
+          if (fetchedParentChildren !== undefined && this.isEpochCurrent(epoch)) {
+            const merged = fetchedParentChildren.some((n) => n.id === realNode.id)
+              ? fetchedParentChildren
+              : [...fetchedParentChildren, realNode];
+            const overlaid = this.overlayListing(op.parentId, merged);
+            this.queryClient.setQueryData(childrenKey(op.parentId), overlaid);
+            void writeCachedFolder(op.parentId, overlaid);
+          }
           return "ok";
         }
 

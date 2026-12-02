@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
@@ -5,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/
 import { App } from "./App";
 import { formatLocalDate, todayNoteName } from "./commandSearch";
 import { writeCachedFile } from "./localCache";
+import { resetSettings, updateSettings } from "./settings";
 import { setViewPref } from "./viewPrefs";
 
 const server = setupServer();
@@ -15,6 +17,7 @@ beforeAll(() => {
 
 afterEach(() => {
   server.resetHandlers();
+  resetSettings();
   history.replaceState(null, "", "/");
 });
 
@@ -229,5 +232,125 @@ describe("Today's note", () => {
         },
       ]),
     );
+  });
+
+  it("uses Daily.md from a nested Templates folder and feeds '/' slash commands from it", async () => {
+    updateSettings({
+      templatesFolder: "Meta/Templates",
+      dailyNotesFolder: "Journal/Daily",
+      defaultMode: "edit",
+    });
+    const createdFolders: { parentId: string; name: string }[] = [];
+    const createdFiles: { folderId: string; name: string; content: string }[] = [];
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "t1" })),
+      http.get("/api/attachments", () => HttpResponse.json({ attachments: [] })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/:id/children", ({ params }) => {
+        if (params.id === "root-id") {
+          return HttpResponse.json({
+            nodes: [node("meta-id", "Meta", "folder"), node("a-id", "alpha.md")],
+          });
+        }
+        if (params.id === "meta-id") {
+          return HttpResponse.json({
+            nodes: [node("nested-tpl-id", "Templates", "folder")],
+          });
+        }
+        if (params.id === "nested-tpl-id") {
+          return HttpResponse.json({
+            nodes: [node("daily-tpl-id", "Daily.md"), node("meet-tpl-id", "Standup.md")],
+          });
+        }
+        return HttpResponse.json({ nodes: [] });
+      }),
+      http.get("/api/files/:id/content", ({ params }) => {
+        const texts: Record<string, string> = {
+          "a-id": "",
+          "daily-tpl-id": "# {{title}} ({{folder}})\n\n{{cursor}}",
+          "meet-tpl-id": "## Standup {{date}}\n- ",
+        };
+        return new HttpResponse(texts[String(params.id)] ?? "", {
+          status: 200,
+          headers: { ETag: `"etag-${String(params.id)}"` },
+        });
+      }),
+      http.post("/api/folders/:id/folders", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string };
+        createdFolders.push({ parentId: String(params.id), name: body.name });
+        const id = body.name === "Journal" ? "journal-id" : "daily-dir-id";
+        return HttpResponse.json(node(id, body.name, "folder"), { status: 201 });
+      }),
+      http.post("/api/folders/:id/files", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string; content: string };
+        createdFiles.push({
+          folderId: String(params.id),
+          name: body.name,
+          content: body.content,
+        });
+        return HttpResponse.json(node("today-note-id", body.name), {
+          status: 201,
+          headers: { ETag: '"etag-today"' },
+        });
+      }),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /alpha\.md/ });
+
+    // 1. Open Today's note -> creates Journal + Journal/Daily and uses Meta/Templates/Daily.md
+    //    with {{folder}} equal to the daily folder's own name ("Daily").
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const dialog = await screen.findByRole("dialog", { name: /command palette/i });
+    fireEvent.click(await within(dialog).findByRole("option", { name: /Today's note/ }));
+
+    const name = todayNoteName();
+    const stem = name.replace(/\.md$/, "");
+    await waitFor(() =>
+      expect(createdFiles).toEqual([
+        {
+          folderId: "daily-dir-id",
+          name,
+          content: `# ${stem} (Daily)\n\n`,
+        },
+      ]),
+    );
+    expect(createdFolders).toEqual([
+      { parentId: "root-id", name: "Journal" },
+      { parentId: "journal-id", name: "Daily" },
+    ]);
+
+    // 2. Typing `/sta` in the editor lists Standup from Meta/Templates and inserts it.
+    const editorHost = await screen.findByTestId("editor-host");
+    const shadow = editorHost.shadowRoot;
+    const textbox = shadow?.querySelector<HTMLElement>('[role="textbox"]');
+    const view = textbox ? EditorView.findFromDOM(textbox) : null;
+    if (!shadow || !view) {
+      throw new Error("EditorView not found");
+    }
+    act(() => {
+      const at = view.state.selection.main.head;
+      view.dispatch({
+        changes: { from: at, insert: "/sta" },
+        selection: { anchor: at + 4 },
+        userEvent: "input.type",
+      });
+    });
+    await waitFor(() => {
+      const listbox = shadow.querySelector<HTMLElement>('[role="listbox"]:not([hidden])');
+      const labels = Array.from(listbox?.querySelectorAll('[role="option"]') ?? []).map(
+        (o) => o.textContent,
+      );
+      expect(labels).toContain("/StandupTemplate");
+    });
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+    });
+    expect(view.state.doc.toString()).toContain(`## Standup ${formatLocalDate()}\n- `);
   });
 });

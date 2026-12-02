@@ -21,7 +21,6 @@ import {
 import { flushSync } from "react-dom";
 import {
   ApiError,
-  fetchChildren,
   fetchRoot,
   fetchSession,
   isNotFound,
@@ -85,6 +84,7 @@ import { findHeading, updateLinksAfterRename } from "./linkIndex";
 import { type PkmApi, PkmContext } from "./pkm";
 import { dailyNoteTemplate } from "./templates";
 import { readTemplates, useVaultNotes } from "./vaultDocuments";
+import { ensureVaultFolder, loadFolderChildren } from "./vaultFolders";
 import { moveErrorMessage, useMoveNode } from "./moveItem";
 import {
   CACHE_STALE_TIMESTAMP,
@@ -93,7 +93,6 @@ import {
   hasPersistedPendingWork,
   hydrateQueryClient,
   requestPersistentStorage,
-  writeCachedFolder,
   writeCachedRoot,
   writeCachedSession,
   type PendingOp,
@@ -119,7 +118,7 @@ import { clearExpandedFolders } from "./treeExpanded";
 import { SyncQueue, SyncQueueContext, useSyncQueue } from "./syncQueue";
 import { useTheme, type ThemePreference } from "./theme";
 import { useVaultSync, useVaultSyncState, VaultSync, VaultSyncContext } from "./vaultSync";
-import { childrenKey, findNode, findNoteByNameInFolder, knownParentId } from "./treeCache";
+import { findNode, findNoteByNameInFolder, knownParentId } from "./treeCache";
 
 type WorkspacePanel = "tasks" | "attachments";
 
@@ -438,59 +437,6 @@ function SessionGate({
       )}
     </RetryScope>
   );
-}
-
-/** `folderId`'s children: the cached listing, else fetched from Drive and cached. */
-async function folderChildren(
-  queryClient: QueryClient,
-  opsQueue: OpsQueue,
-  folderId: string,
-): Promise<DriveNode[]> {
-  const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(folderId));
-  if (cached !== undefined) {
-    return cached;
-  }
-  if (isLocalId(folderId)) {
-    return [];
-  }
-  return refreshFolderChildren(queryClient, opsQueue, folderId);
-}
-
-async function refreshFolderChildren(
-  queryClient: QueryClient,
-  opsQueue: OpsQueue,
-  folderId: string,
-): Promise<DriveNode[]> {
-  if (isLocalId(folderId)) {
-    return queryClient.getQueryData<DriveNode[]>(childrenKey(folderId)) ?? [];
-  }
-  const raw = await fetchChildren(folderId);
-  const children = opsQueue.overlayListing(folderId, raw);
-  queryClient.setQueryData(childrenKey(folderId), children);
-  void writeCachedFolder(folderId, children);
-  return children;
-}
-
-/** The live folder `name` directly under `root` (case-insensitive), created when missing. */
-async function ensureRootSubfolder(
-  queryClient: QueryClient,
-  opsQueue: OpsQueue,
-  root: DriveNode,
-  name: string,
-): Promise<DriveNode> {
-  const target = name.toLowerCase();
-  const find = (nodes: DriveNode[]) =>
-    nodes.find((node) => node.kind === "folder" && node.name.toLowerCase() === target);
-  const existing = find(await folderChildren(queryClient, opsQueue, root.id));
-  if (existing !== undefined) {
-    return existing;
-  }
-  const result = await opsQueue.createFolder({
-    parentId: root.id,
-    name,
-    adoptExistingOnConflict: true,
-  });
-  return result.node;
 }
 
 function SessionContent({
@@ -1111,15 +1057,18 @@ function SessionContent({
       }
       const now = new Date();
       const name = todayNoteName(now);
-      // The vault root, or the daily notes folder from Settings (created when missing).
-      const dailyFolderName = settings.dailyNotesFolder.trim();
+      // The vault root, or the daily notes folder path from Settings (missing segments created).
+      const dailyFolderPath = settings.dailyNotesFolder.trim();
       let folder: FolderTarget = root;
-      if (dailyFolderName !== "") {
+      if (dailyFolderPath !== "") {
         try {
-          folder = await ensureRootSubfolder(queryClient, opsQueue, root, dailyFolderName);
+          const ensured = await ensureVaultFolder(queryClient, opsQueue, root, dailyFolderPath, {
+            online: !isOffline,
+          });
+          folder = ensured.folder;
           if (!isOffline) {
             try {
-              await folderChildren(queryClient, opsQueue, folder.id);
+              await loadFolderChildren(queryClient, folder.id, { opsQueue });
             } catch (err) {
               if (!isTransientError(err)) {
                 throw err;
@@ -1128,7 +1077,7 @@ function SessionContent({
           }
         } catch (err) {
           setLinkNotice(
-            `Could not open the “${dailyFolderName}” folder: ${createErrorMessage(err)}`,
+            `Could not open the “${dailyFolderPath}” folder: ${createErrorMessage(err)}`,
           );
           return;
         }
@@ -1142,10 +1091,13 @@ function SessionContent({
         return;
       }
       // `<templates folder>/Daily.md`, when the vault has one, gives the new note its body.
-      const templates = await readTemplates(queryClient, undefined, settings.templatesFolder).catch(
-        () => [],
-      );
-      const dailyTemplateFolder = dailyFolderName !== "" ? folder.name : "";
+      const templates = await readTemplates(
+        queryClient,
+        undefined,
+        settings.templatesFolder,
+        opsQueue,
+      ).catch(() => []);
+      const dailyTemplateFolder = dailyFolderPath !== "" ? folder.name : "";
       const dailyExpanded = dailyNoteTemplate(
         templates,
         now,
@@ -1218,7 +1170,8 @@ function SessionContent({
       vaultPinned: vaultState.pinned,
       openNote: handleOpenNoteFromLink,
       createNote: handleCreateLinkedNote,
-      loadTemplates: () => readTemplates(queryClient, undefined, settings.templatesFolder),
+      loadTemplates: () =>
+        readTemplates(queryClient, undefined, settings.templatesFolder, opsQueue),
     };
 
     const handleToggleSidebar = () => {

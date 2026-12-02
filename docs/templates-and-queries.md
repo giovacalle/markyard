@@ -4,13 +4,15 @@ Markyard supports reusable Markdown templates with dynamic placeholders and live
 
 ## Templates
 
-Create plain `.md` files inside your vault's `Templates/` folder (configurable in **Settings → Vault → Templates folder**). Templates are ordinary Google Drive Markdown files, so they sync across devices and remain portable.
+Create plain `.md` files inside your vault's templates folder (`Templates` by default, configurable in **Settings → Vault → Templates folder**). Templates are ordinary Google Drive Markdown files, so they sync across devices and remain portable.
+
+Both **Templates folder** and **Daily notes folder** accept a vault-relative path with `/` between folder names (for example `Meta/Templates` or `Journal/Daily`), as well as a single root-level folder name. Leading and trailing slashes and whitespace around segments are trimmed automatically; empty middle segments, `.`/`..`, and folder names longer than 255 UTF-8 bytes are rejected. Matching is case-insensitive at every level, with exact case preferred when multiple folders differ only by case. Folder names that themselves contain `/` cannot be addressed by a configured path.
 
 ### Using templates
 
-- **Slash menu (`/`)**: Type `/` at the start of a line or after whitespace in the editor to insert built-in blocks (`/today`, `/time`, `/task`, `/callout`, `/table`, `/code`, `/divider`) or any note from your `Templates/` folder.
+- **Slash menu (`/`)**: Type `/` at the start of a line or after whitespace in the editor to insert built-in blocks (`/today`, `/time`, `/task`, `/callout`, `/table`, `/code`, `/divider`) or any note from your configured templates folder.
 - **Command palette (`Cmd+K`)**: Run **New note from template…** to pick a template, enter a title, and choose any destination folder (defaulting to the current folder or vault root) with all placeholders expanded automatically.
-- **Daily notes (`Templates/Daily.md`)**: When a note named `Daily.md` exists in your `Templates/` folder, opening today's daily note uses it as the initial body for a newly created daily note (placing the editor caret at `{{cursor}}` when present).
+- **Daily notes (`Daily.md`)**: When a note named `Daily.md` exists in your configured templates folder, opening today's daily note uses it as the initial body for a newly created daily note (placing the editor caret at `{{cursor}}` when present). If the configured **Daily notes folder** (or any parent folder along its path, such as `Journal` in `Journal/Daily`) does not exist yet, Markyard creates the missing folders automatically—including offline through the operations queue—and expands `{{folder}}` to the daily folder's own name (or `""` at the vault root).
 
 ### Template tokens
 

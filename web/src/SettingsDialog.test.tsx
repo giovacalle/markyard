@@ -373,6 +373,52 @@ describe("Settings dialog", () => {
     });
   });
 
+  it("validates and normalizes vault-relative paths for Templates and Daily notes folders", async () => {
+    vault();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    const templates = within(dialog).getByLabelText("Templates folder");
+    fireEvent.change(templates, { target: { value: "Meta//Templates" } });
+    expect(templates).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/empty/i);
+    fireEvent.blur(templates);
+    expect(getSettings().templatesFolder).toBe("Templates");
+
+    fireEvent.change(templates, { target: { value: "Meta/../Templates" } });
+    expect(templates).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).getByRole("alert")).toBeInTheDocument();
+    fireEvent.keyDown(templates, { key: "Enter" });
+    expect(getSettings().templatesFolder).toBe("Templates");
+
+    fireEvent.change(templates, { target: { value: `Meta/${"a".repeat(256)}` } });
+    expect(templates).toHaveAttribute("aria-invalid", "true");
+
+    fireEvent.change(templates, { target: { value: "/Meta/Templates/" } });
+    expect(templates).toHaveAttribute("aria-invalid", "false");
+    fireEvent.blur(templates);
+    expect(getSettings().templatesFolder).toBe("Meta/Templates");
+    expect(templates).toHaveValue("Meta/Templates");
+
+    const daily = within(dialog).getByLabelText("Daily notes folder");
+    fireEvent.change(daily, { target: { value: "Journal/./Daily" } });
+    expect(daily).toHaveAttribute("aria-invalid", "true");
+    fireEvent.blur(daily);
+    expect(getSettings().dailyNotesFolder).toBe("");
+
+    fireEvent.change(daily, { target: { value: " / Journal / Daily / " } });
+    expect(daily).toHaveAttribute("aria-invalid", "false");
+    fireEvent.keyDown(daily, { key: "Enter" });
+    expect(getSettings().dailyNotesFolder).toBe("Journal/Daily");
+    expect(daily).toHaveValue("Journal/Daily");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset daily notes folder" }));
+    expect(getSettings().dailyNotesFolder).toBe("");
+    expect(daily).toHaveValue("");
+  });
+
   it("toggles theme, default mode, link previews and view modes", async () => {
     vault();
     render(<App />);
@@ -667,5 +713,78 @@ describe("daily notes folder", () => {
       await within(preview).findByRole("heading", { name: "Already here" }),
     ).toBeInTheDocument();
     expect(new URLSearchParams(location.search).get("file")).toBe("today-id");
+  });
+
+  it("creates missing nested Journal/Daily folders online and puts today's note inside", async () => {
+    updateSettings({ dailyNotesFolder: "Journal/Daily" });
+    const today = todayNoteName();
+    const folderPosts: { parentId: string; name: string }[] = [];
+    const filePosts: { folderId: string; name: string }[] = [];
+    vault();
+    server.use(
+      http.post("/api/folders/:id/folders", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string };
+        folderPosts.push({ parentId: String(params.id), name: body.name });
+        const id = body.name === "Journal" ? "journal-folder" : "daily-folder";
+        return HttpResponse.json(node(id, body.name, "folder"), { status: 201 });
+      }),
+      http.post("/api/folders/:id/files", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string };
+        filePosts.push({ folderId: String(params.id), name: body.name });
+        return HttpResponse.json(node("today-id", body.name, "markdown"), {
+          status: 201,
+          headers: { ETag: '"etag-today"' },
+        });
+      }),
+    );
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    pressCmdK();
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">today" } });
+    fireEvent.click(within(palette).getByRole("option", { name: /Today's note/ }));
+
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    expect(within(editor).getByRole("heading", { level: 2, name: today })).toBeInTheDocument();
+    expect(folderPosts).toEqual([
+      { parentId: "root-id", name: "Journal" },
+      { parentId: "journal-folder", name: "Daily" },
+    ]);
+    expect(filePosts).toEqual([{ folderId: "daily-folder", name: today }]);
+  });
+
+  it("opens today's note inside an existing nested Daily folder, preferring exact case", async () => {
+    updateSettings({ dailyNotesFolder: "Journal/Daily" });
+    const today = todayNoteName();
+    vault({}, [
+      node("a-id", "a.md", "markdown"),
+      node("journal-lower", "journal", "folder"),
+      node("journal-exact", "Journal", "folder"),
+    ]);
+    server.use(
+      http.get("/api/folders/journal-exact/children", () =>
+        HttpResponse.json({
+          nodes: [node("daily-lower", "daily", "folder"), node("daily-exact", "Daily", "folder")],
+        }),
+      ),
+      http.get("/api/folders/daily-exact/children", () =>
+        HttpResponse.json({ nodes: [node("today-nested", today, "markdown")] }),
+      ),
+      http.get("/api/files/today-nested/content", () => markdown("# Nested daily", "et-nested")),
+    );
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    pressCmdK();
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">today" } });
+    fireEvent.click(within(palette).getByRole("option", { name: /Today's note/ }));
+
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    expect(
+      await within(preview).findByRole("heading", { name: "Nested daily" }),
+    ).toBeInTheDocument();
+    expect(new URLSearchParams(location.search).get("file")).toBe("today-nested");
   });
 });
