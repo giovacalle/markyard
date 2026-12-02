@@ -774,10 +774,17 @@ function SessionContent({
         prev === undefined ? prev : { ...prev, needsVaultSetup: false },
       );
     }
-    await queryClient.resetQueries({ predicate: (query) => query.queryKey[0] !== "session" });
     if (root !== undefined) {
+      await queryClient.resetQueries({ predicate: (query) => query.queryKey[0] !== "session" });
       queryClient.setQueryData(["root"], root);
       void writeCachedRoot(root);
+    } else {
+      // Same vault: keep the root while it reloads in the background, so the tree stays mounted
+      // and lists its folder once instead of being torn down and listed again mid-refetch.
+      await queryClient.resetQueries({
+        predicate: (query) => query.queryKey[0] !== "session" && query.queryKey[0] !== "root",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["root"], exact: true });
     }
     if (vaultSync?.getSnapshot().pinned) {
       void vaultSync.run();

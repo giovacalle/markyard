@@ -565,10 +565,11 @@ describe("Settings dialog", () => {
     const confirm = within(dialog).getByRole("group", { name: "Confirm clearing the local cache" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Clear cache" }));
     expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
-    // Resetting the queries can remount the tree mid-refetch, so Drive may be listed more than
-    // once; what matters is that the tree is reloaded from Drive rather than the cleared cache.
-    await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));
+    // Reloaded from Drive (not the cleared cache), and listed exactly once.
     expect(await screen.findByRole("treeitem", { name: /a\.md/ })).toBeInTheDocument();
+    await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(listings).toBe(2);
   });
 
   it("controls custom CSS via the Appearance switch and Styles folder and shows all status states", async () => {
