@@ -319,29 +319,20 @@ export const getFile = (accessToken: string, id: string): DriveEffect<DriveFile>
   );
 
 /**
- * v3 `files.list` for the live folders named `name` directly inside `parentId`, oldest first.
- * `parentId` is spliced into `q`, so callers must have checked it with `isValidId`.
+ * v3 `files.list` for all live subfolders directly inside `parentId`, oldest first, following
+ * `nextPageToken` to the end. Callers match segment names in memory (case-insensitively with exact
+ * case preferred) because Drive's `name='...'` query is case-sensitive. `parentId` is spliced into
+ * `q`, so callers must have checked it with `isValidId`.
  */
 export const findChildFolders = (
   accessToken: string,
   parentId: string,
-  name: string,
 ): DriveEffect<ReadonlyArray<DriveFile>> =>
-  Effect.gen(function* () {
-    const base = yield* driveBase;
-    const q = `'${parentId}' in parents and name='${escapeQueryLiteral(name)}' and mimeType='${FOLDER_MIME}' and trashed=false`;
-    const query = new URLSearchParams([
-      ["q", q],
-      ["pageSize", "10"],
-      ["orderBy", "createdTime"],
-      ["fields", "files(id,name,mimeType,modifiedTime,trashed,parents)"],
-    ]).toString();
-    const page = yield* call(
-      bearerGet(`${base}/drive/v3/files?${query}`, accessToken),
-      decodeFileList,
-    );
-    return page.files;
-  });
+  listAll(
+    accessToken,
+    `'${parentId}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`,
+    "createdTime",
+  );
 
 /** v3 `files.create` of a subfolder inside `parentId`; returns the new node. */
 export const createFolder = (
@@ -464,7 +455,11 @@ export const searchFiles = (
   });
 
 /** v3 `files.list` for query `q`, following `nextPageToken` to the end. */
-const listAll = (accessToken: string, q: string): DriveEffect<ReadonlyArray<DriveFile>> =>
+const listAll = (
+  accessToken: string,
+  q: string,
+  orderBy?: string,
+): DriveEffect<ReadonlyArray<DriveFile>> =>
   Effect.gen(function* () {
     const base = yield* driveBase;
     const children: Array<DriveFile> = [];
@@ -473,8 +468,9 @@ const listAll = (accessToken: string, q: string): DriveEffect<ReadonlyArray<Driv
       const fields: Array<[string, string]> = [
         ["q", q],
         ["pageSize", "1000"],
-        ["fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"],
       ];
+      if (orderBy !== undefined) fields.push(["orderBy", orderBy]);
+      fields.push(["fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"]);
       if (pageToken !== undefined) fields.push(["pageToken", pageToken]);
       const query = new URLSearchParams(fields).toString();
       const page = yield* call(

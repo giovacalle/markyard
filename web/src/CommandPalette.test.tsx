@@ -634,6 +634,57 @@ describe("Command Palette (Cmd+K)", () => {
     await vi.waitFor(() => expect(fetchedFolders).toContain("att-root"));
   });
 
+  it("skips warming a hidden nested attachments folder and omits it from folder commands while keeping its parent visible", async () => {
+    updateSettings({ attachmentsFolder: "assets/images", showAttachmentsFolder: false });
+    const fetchedFolders: string[] = [];
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/:id/children", ({ params }) => {
+        const id = String(params.id);
+        fetchedFolders.push(id);
+        if (id === "root-id") {
+          return HttpResponse.json({
+            nodes: [node("assets-id", "Assets", "folder"), node("a-id", "alpha.md", "markdown")],
+          });
+        }
+        if (id === "assets-id") {
+          return HttpResponse.json({
+            nodes: [node("images-id", "Images", "folder"), node("icons-id", "Icons", "folder")],
+          });
+        }
+        return HttpResponse.json({ nodes: [] });
+      }),
+      http.get("/api/search", () => HttpResponse.json({ results: [] })),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /alpha\.md/ });
+
+    // Expand Assets first so Images and Icons are in the cached tree (Images unloaded).
+    fireEvent.click(screen.getByRole("treeitem", { name: /Assets/ }));
+    await screen.findByRole("treeitem", { name: /Icons/ });
+
+    pressCmdK();
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    await vi.waitFor(() => expect(fetchedFolders).toContain("icons-id"));
+    expect(fetchedFolders).not.toContain("images-id");
+
+    // Parent Assets and sibling Icons appear in folder commands; nested Images is omitted.
+    fireEvent.change(input, { target: { value: ">Assets" } });
+    expect(within(dialog).getByRole("option", { name: /New note in Assets/ })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: ">Images" } });
+    expect(within(dialog).queryByRole("option", { name: /New note in Images/ })).toBeNull();
+
+    // Turning showAttachmentsFolder back on includes Images in commands and warming.
+    act(() => updateSettings({ showAttachmentsFolder: true }));
+    expect(within(dialog).getByRole("option", { name: /New note in Images/ })).toBeInTheDocument();
+    await vi.waitFor(() => expect(fetchedFolders).toContain("images-id"));
+  });
+
   it("searches frontmatter tags via `tag:` operator and regular local search", async () => {
     await writeCachedFile(
       "work-id",

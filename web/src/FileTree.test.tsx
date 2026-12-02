@@ -771,4 +771,57 @@ describe("lazy tree expansion", () => {
     expect(await screen.findByText("This folder is empty.")).toBeInTheDocument();
     expect(screen.queryByRole("tree", { name: "Notes" })).not.toBeInTheDocument();
   });
+
+  it("hides a nested attachments folder by resolved id (case-insensitive, exact case preferred) while keeping its parent visible", async () => {
+    updateSettings({ attachmentsFolder: "assets/Images", showAttachmentsFolder: false });
+    signedInWithRoot();
+    server.use(
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("assets-id", "Assets", "folder"),
+            node("root-images", "Images", "folder"),
+            node("only-att-parent", "Solo", "folder"),
+          ],
+        }),
+      ),
+      http.get("/api/folders/assets-id/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("img-lower", "images", "folder"),
+            node("img-exact", "Images", "folder"),
+            node("icons-id", "Icons", "folder"),
+          ],
+        }),
+      ),
+      http.get("/api/folders/only-att-parent/children", () =>
+        HttpResponse.json({
+          nodes: [node("solo-att", "Media", "folder")],
+        }),
+      ),
+    );
+
+    render(<App />);
+    await screen.findByRole("tree", { name: "Notes" });
+
+    // Parent `Assets` and root `Images` stay visible.
+    expect(screen.getByRole("treeitem", { name: /Assets/ })).toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: /Images/ })).toBeInTheDocument();
+
+    // Expanding Assets hides exact-case `Images` while keeping `Icons` and lower-case `images`.
+    fireEvent.click(screen.getByRole("treeitem", { name: /Assets/ }));
+    expect(await screen.findByRole("treeitem", { name: /Icons/ })).toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: /^images$/ })).toBeInTheDocument();
+    expect(screen.queryAllByRole("treeitem", { name: /^Images$/ })).toHaveLength(1); // only root Images
+
+    // Turning showAttachmentsFolder on reveals Assets/Images.
+    act(() => updateSettings({ showAttachmentsFolder: true }));
+    expect(screen.getAllByRole("treeitem", { name: /^Images$/ })).toHaveLength(2);
+
+    // When a parent only contains the hidden nested attachments folder, expanding it shows empty state while parent stays visible.
+    act(() => updateSettings({ attachmentsFolder: "Solo/Media", showAttachmentsFolder: false }));
+    fireEvent.click(screen.getByRole("treeitem", { name: /Solo/ }));
+    expect(await screen.findByText("This folder is empty.")).toBeInTheDocument();
+    expect(screen.getByRole("treeitem", { name: /Solo/ })).toBeInTheDocument();
+  });
 });

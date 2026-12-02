@@ -1,6 +1,8 @@
 import { forgetCachedImage } from "./imageCache";
 import { markSelfWrite } from "./selfWrites";
 
+import { parseFolderPath } from "./folderPath";
+
 export interface Session {
   email: string;
   /** Google display name, when the account has one. */
@@ -322,13 +324,17 @@ export function validateAttachment(file: Blob, filename?: string): AttachmentErr
 /** The BFF's attachments folder when no other is configured. */
 export const DEFAULT_ATTACHMENTS_FOLDER = "_attachments";
 
-/** `folder` when it names a non-default attachments folder, else `null` (the BFF default). */
+/** `folder` normalized when it names a non-default attachments folder path, else `null` (the BFF default). */
 function customAttachmentsFolder(folder: string | undefined): string | null {
-  const trimmed = folder?.trim() ?? "";
-  return trimmed.length > 0 && trimmed !== DEFAULT_ATTACHMENTS_FOLDER ? trimmed : null;
+  if (folder === undefined) {
+    return null;
+  }
+  const parsed = parseFolderPath(folder, { allowEmpty: true });
+  const value = parsed.ok ? parsed.normalized : folder.trim();
+  return value.length > 0 && value !== DEFAULT_ATTACHMENTS_FOLDER ? value : null;
 }
 
-/** Uploads an image to the vault's attachments folder (`_attachments` unless `folder` says). */
+/** Uploads an image to the vault's attachments folder (`_attachments` unless `folder` names a vault-relative path). */
 export async function uploadAttachment(
   file: Blob | File,
   filename?: string,

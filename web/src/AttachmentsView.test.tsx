@@ -7,6 +7,7 @@ import type { AttachmentItem } from "./api";
 import { startOfMonth, todayDate } from "@ui-sdk/core/date";
 import { AttachmentsPanel, attachmentMarkdown, formatBytes } from "./components/AttachmentsView";
 import { dayRangeLabel } from "./components/UploadDateFilter";
+import { resetSettings, updateSettings } from "./settings";
 import type { VaultDocument } from "./vaultDocuments";
 
 const server = setupServer();
@@ -17,6 +18,7 @@ beforeAll(() => {
 
 afterEach(() => {
   server.resetHandlers();
+  resetSettings();
   vi.restoreAllMocks();
 });
 
@@ -468,6 +470,14 @@ describe("AttachmentsPanel", () => {
     renderPanel({ readOnly: true });
     await screen.findByRole("list", { name: "Attachment list" });
     expect(screen.getByRole("button", { name: "Delete orphan.png" })).toBeDisabled();
+  });
+
+  it("lists attachments from a configured nested Attachments folder path", async () => {
+    updateSettings({ attachmentsFolder: "Assets/Images" });
+    const { listUrls } = renderPanel();
+    const list = await screen.findByRole("list", { name: "Attachment list" });
+    expect(listUrls[0]?.searchParams.get("folder")).toBe("Assets/Images");
+    expect(within(list).getByRole("listitem", { name: "diagram.png" })).toBeInTheDocument();
   });
 
   it("shows an empty state", async () => {

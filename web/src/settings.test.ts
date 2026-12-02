@@ -47,7 +47,7 @@ describe("settings store", () => {
     localStorage.setItem(
       SETTINGS_STORAGE_KEY,
       JSON.stringify({
-        attachmentsFolder: "a/b",
+        attachmentsFolder: "a//b",
         showAttachmentsFolder: "yes",
         defaultMode: "nope",
         linkPreviewsEnabled: 1,
@@ -85,25 +85,29 @@ describe("settings store", () => {
     expect(getSettings().stylesFolder).toBe("theme");
   });
 
-  it("accepts and normalizes vault-relative paths for templatesFolder and dailyNotesFolder", () => {
+  it("accepts and normalizes vault-relative paths for attachmentsFolder, templatesFolder and dailyNotesFolder", () => {
     updateSettings({
+      attachmentsFolder: " / Assets / Images / ",
       templatesFolder: " / Meta / Templates / ",
       dailyNotesFolder: "/Journal/Daily/",
     });
     expect(getSettings()).toMatchObject({
+      attachmentsFolder: "Assets/Images",
       templatesFolder: "Meta/Templates",
       dailyNotesFolder: "Journal/Daily",
     });
 
     resetSettings({ keepStorage: true });
     expect(getSettings()).toMatchObject({
+      attachmentsFolder: "Assets/Images",
       templatesFolder: "Meta/Templates",
       dailyNotesFolder: "Journal/Daily",
     });
 
-    // Leading/trailing-only slash normalizes to vault root for dailyNotesFolder, invalid for templatesFolder.
-    updateSettings({ dailyNotesFolder: "/", templatesFolder: "/" });
+    // Leading/trailing-only slash normalizes to vault root for dailyNotesFolder, invalid for attachmentsFolder and templatesFolder.
+    updateSettings({ attachmentsFolder: "/", dailyNotesFolder: "/", templatesFolder: "/" });
     expect(getSettings()).toMatchObject({
+      attachmentsFolder: "Assets/Images",
       dailyNotesFolder: "",
       templatesFolder: "Meta/Templates",
     });
@@ -112,12 +116,14 @@ describe("settings store", () => {
     localStorage.setItem(
       SETTINGS_STORAGE_KEY,
       JSON.stringify({
+        attachmentsFolder: "Assets//Images",
         templatesFolder: "Meta//Templates",
         dailyNotesFolder: "Journal/../Daily",
       }),
     );
     resetSettings({ keepStorage: true });
     expect(getSettings()).toMatchObject({
+      attachmentsFolder: "_attachments",
       templatesFolder: "Templates",
       dailyNotesFolder: "",
     });

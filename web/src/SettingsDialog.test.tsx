@@ -335,7 +335,7 @@ describe("Settings dialog", () => {
 
     const attachments = within(dialog).getByLabelText("Attachments folder");
     expect(attachments).toHaveValue("_attachments");
-    fireEvent.change(attachments, { target: { value: "a/b" } });
+    fireEvent.change(attachments, { target: { value: "a//b" } });
     expect(attachments).toHaveAttribute("aria-invalid", "true");
     expect(within(dialog).getByRole("alert")).toBeInTheDocument();
     fireEvent.blur(attachments);
@@ -373,12 +373,34 @@ describe("Settings dialog", () => {
     });
   });
 
-  it("validates and normalizes vault-relative paths for Templates and Daily notes folders", async () => {
+  it("validates and normalizes vault-relative paths for Attachments, Templates and Daily notes folders", async () => {
     vault();
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
     const dialog = await openSettingsFromAccount();
     showSection(dialog, "Vault");
+
+    const attachments = within(dialog).getByLabelText("Attachments folder");
+    fireEvent.change(attachments, { target: { value: "Assets//Images" } });
+    expect(attachments).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/empty/i);
+    fireEvent.blur(attachments);
+    expect(getSettings().attachmentsFolder).toBe("_attachments");
+
+    fireEvent.change(attachments, { target: { value: "Assets/../Images" } });
+    expect(attachments).toHaveAttribute("aria-invalid", "true");
+    fireEvent.keyDown(attachments, { key: "Enter" });
+    expect(getSettings().attachmentsFolder).toBe("_attachments");
+
+    fireEvent.change(attachments, { target: { value: " / Assets / Images / " } });
+    expect(attachments).toHaveAttribute("aria-invalid", "false");
+    fireEvent.blur(attachments);
+    expect(getSettings().attachmentsFolder).toBe("Assets/Images");
+    expect(attachments).toHaveValue("Assets/Images");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset attachments folder" }));
+    expect(getSettings().attachmentsFolder).toBe("_attachments");
+    expect(attachments).toHaveValue("_attachments");
 
     const templates = within(dialog).getByLabelText("Templates folder");
     fireEvent.change(templates, { target: { value: "Meta//Templates" } });

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Command,
   CommandEmpty,
@@ -61,8 +61,9 @@ import {
   collectIndexedTree,
   findNoteByNameInFolder,
   findParent,
-  type IndexedFolder,
+  knownFolders,
 } from "../treeCache";
+import { folderSubtreeIds, resolveAttachmentsFolderId } from "../vaultFolders";
 import {
   CalendarIcon,
   CheckSquareIcon,
@@ -114,12 +115,21 @@ const MAX_WARM_FOLDERS = 12;
 const ATTACHMENTS_WARM_STALE_MS = 30_000;
 const EMPTY_ATTACHMENTS: readonly AttachmentItem[] = [];
 
-function isHiddenAttachmentsFolder(folder: IndexedFolder, attachmentsFolder: string): boolean {
-  return (
-    attachmentsFolder.length > 0 &&
-    ((folder.path.length === 0 && folder.node.name === attachmentsFolder) ||
-      folder.path[0] === attachmentsFolder)
-  );
+function hiddenAttachmentsFolderIds(
+  queryClient: QueryClient,
+  rootFolder: DriveNode | undefined,
+  attachmentsFolder: string,
+  showAttachmentsFolder: boolean,
+): Set<string> | null {
+  if (showAttachmentsFolder) {
+    return null;
+  }
+  const rootId = rootFolder?.id ?? queryClient.getQueryData<DriveNode>(["root"])?.id;
+  if (rootId === undefined) {
+    return null;
+  }
+  const hiddenId = resolveAttachmentsFolderId(queryClient, rootId, attachmentsFolder);
+  return hiddenId === null ? null : folderSubtreeIds(knownFolders(queryClient), hiddenId);
 }
 
 function HighlightedText({ text, indices }: { text: string; indices?: number[] }) {
@@ -347,11 +357,17 @@ export function CommandPalette({
     let active = true;
     const warmController = new AbortController();
     const { folders } = collectIndexedTree(queryClient);
+    const hiddenIds = hiddenAttachmentsFolderIds(
+      queryClient,
+      rootFolder,
+      attachmentsFolder,
+      showAttachmentsFolder,
+    );
     const unloaded = folders
       .filter(
         (f) =>
           !isLocalId(f.node.id) &&
-          (showAttachmentsFolder || !isHiddenAttachmentsFolder(f, attachmentsFolder)) &&
+          (hiddenIds === null || !hiddenIds.has(f.node.id)) &&
           queryClient.getQueryData(childrenKey(f.node.id)) === undefined,
       )
       .slice(0, MAX_WARM_FOLDERS);
@@ -374,7 +390,7 @@ export function CommandPalette({
       active = false;
       warmController.abort();
     };
-  }, [open, offline, queryClient, opsQueue, attachmentsFolder, showAttachmentsFolder]);
+  }, [open, offline, queryClient, opsQueue, rootFolder, attachmentsFolder, showAttachmentsFolder]);
 
   const trimmed = query.trim();
   const isCommandMode = trimmed.startsWith(">");
@@ -443,9 +459,14 @@ export function CommandPalette({
     }
     void treeVersion;
     const { notes, folders: allFolders } = collectIndexedTree(queryClient);
-    const folders = showAttachmentsFolder
-      ? allFolders
-      : allFolders.filter((f) => !isHiddenAttachmentsFolder(f, attachmentsFolder));
+    const hiddenIds = hiddenAttachmentsFolderIds(
+      queryClient,
+      rootFolder,
+      attachmentsFolder,
+      showAttachmentsFolder,
+    );
+    const folders =
+      hiddenIds === null ? allFolders : allFolders.filter((f) => !hiddenIds.has(f.node.id));
     const notesById = new Map(notes.map((n) => [n.node.id, n]));
     const todayName = todayNoteName();
 

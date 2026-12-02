@@ -1,7 +1,11 @@
 // `GET /api/attachments?folder=&uploadedFrom=&uploadedBefore=`: the images stored in the
-// attachments folder (`_attachments` unless `folder` names another), newest first, optionally only
-// those uploaded in `[uploadedFrom, uploadedBefore)` (UTC RFC 3339 instants). Uploading and
-// serving the bytes stay plain-router routes (`routes/attachments.ts`).
+// attachments folder (`_attachments` unless `folder` names another vault-relative folder path such
+// as `Assets/Images`, resolved segment by segment under the vault root case-insensitively with
+// exact case preferred), newest first, optionally only those uploaded in
+// `[uploadedFrom, uploadedBefore)` (UTC RFC 3339 instants). A missing folder path returns
+// `{ folderId: null, attachments: [] }`; an invalid path returns 400 `invalid_request`. Uploading
+// (which accepts the same path form in `X-Attachments-Folder` or `?folder=` and creates missing
+// segments) and serving the bytes stay plain-router routes (`routes/attachments.ts`).
 
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";

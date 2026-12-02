@@ -4,7 +4,27 @@ import { parseFolderPath } from "./folderPath";
 import { CACHE_STALE_TIMESTAMP, writeCachedFolder } from "./localCache";
 import { isLocalId } from "./localIds";
 import type { OpsQueue } from "./opsQueue";
-import { childrenKey } from "./treeCache";
+import { childrenKey, type FolderEntry } from "./treeCache";
+
+/**
+ * Picks the first folder whose name matches `segment`: exact case first, then case-insensitive.
+ */
+export function matchFolderByName<T extends { name: string }>(
+  folders: readonly T[],
+  segment: string,
+): T | undefined {
+  let caseInsensitiveMatch: T | undefined;
+  const targetLower = segment.toLowerCase();
+  for (const folder of folders) {
+    if (folder.name === segment) {
+      return folder;
+    }
+    if (caseInsensitiveMatch === undefined && folder.name.toLowerCase() === targetLower) {
+      caseInsensitiveMatch = folder;
+    }
+  }
+  return caseInsensitiveMatch;
+}
 
 /**
  * Finds the child folder matching `segment`: exact case first, then case-insensitive.
@@ -14,20 +34,138 @@ export function matchFolderChild(
   children: readonly DriveNode[],
   segment: string,
 ): DriveNode | undefined {
-  let caseInsensitiveMatch: DriveNode | undefined;
-  const targetLower = segment.toLowerCase();
-  for (const node of children) {
-    if (node.kind !== "folder") {
+  return matchFolderByName(
+    children.filter((node) => node.kind === "folder"),
+    segment,
+  );
+}
+
+export interface FolderMapResolution {
+  /** The resolved folder entry. */
+  folder: FolderEntry;
+  /** Folder ids from `rootId` down to `folder` (inclusive). */
+  pathIds: string[];
+  /** Folder entries matched below `rootId`, in order. */
+  nodes: FolderEntry[];
+}
+
+/**
+ * Walks a `FolderEntry` map from `rootId` along a non-empty vault-relative `path`, matching each
+ * segment case-insensitively with exact case preferred. Returns `null` when `path` is invalid or
+ * any segment is absent.
+ */
+export function resolveFolderInMap(
+  folders: ReadonlyMap<string, FolderEntry>,
+  rootId: string,
+  path: string,
+): FolderMapResolution | null {
+  const parsed = parseFolderPath(path, { allowEmpty: false });
+  if (!parsed.ok) {
+    return null;
+  }
+
+  const byParent = new Map<string, FolderEntry[]>();
+  for (const folder of folders.values()) {
+    if (folder.parentId === null) {
       continue;
     }
-    if (node.name === segment) {
-      return node;
-    }
-    if (caseInsensitiveMatch === undefined && node.name.toLowerCase() === targetLower) {
-      caseInsensitiveMatch = node;
+    const siblings = byParent.get(folder.parentId);
+    if (siblings === undefined) {
+      byParent.set(folder.parentId, [folder]);
+    } else {
+      siblings.push(folder);
     }
   }
-  return caseInsensitiveMatch;
+
+  let currentId = rootId;
+  const pathIds: string[] = [rootId];
+  const nodes: FolderEntry[] = [];
+  for (const segment of parsed.segments) {
+    const siblings = byParent.get(currentId);
+    if (siblings === undefined) {
+      return null;
+    }
+    const next = matchFolderByName(siblings, segment);
+    if (next === undefined) {
+      return null;
+    }
+    currentId = next.id;
+    pathIds.push(next.id);
+    nodes.push(next);
+  }
+
+  return { folder: nodes[nodes.length - 1], pathIds, nodes };
+}
+
+/**
+ * Synchronously resolves a non-empty attachments folder `path` from `rootId` across cached
+ * `childrenKey` listings (case-insensitive, exact case preferred), returning its folder id or
+ * `null` when any segment is missing or unloaded.
+ */
+export function resolveAttachmentsFolderId(
+  queryClient: QueryClient,
+  rootId: string,
+  attachmentsFolder: string,
+): string | null {
+  const result = resolveVaultFolderSync(queryClient, attachmentsFolder, {
+    rootId,
+    allowEmpty: false,
+  });
+  return result.status === "found" ? result.folder.id : null;
+}
+
+/** Collects `targetId` and every known descendant folder id beneath it in `folders`. */
+export function folderSubtreeIds(
+  folders: ReadonlyMap<string, FolderEntry>,
+  targetId: string,
+): Set<string> {
+  const byParent = new Map<string, string[]>();
+  for (const folder of folders.values()) {
+    if (folder.parentId === null) {
+      continue;
+    }
+    const list = byParent.get(folder.parentId);
+    if (list === undefined) {
+      byParent.set(folder.parentId, [folder.id]);
+    } else {
+      list.push(folder.id);
+    }
+  }
+  const hidden = new Set<string>([targetId]);
+  const queue = [targetId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const childId of byParent.get(current) ?? []) {
+      if (!hidden.has(childId)) {
+        hidden.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+  return hidden;
+}
+
+/**
+ * Copy of `folders` without the resolved attachments folder (matched case-insensitively with exact
+ * case preferred along `attachmentsFolder`) or any subfolder under it. Ancestor folders stay visible.
+ */
+export function withoutAttachmentsFolder(
+  folders: ReadonlyMap<string, FolderEntry>,
+  rootId: string,
+  attachmentsFolder: string,
+): Map<string, FolderEntry> {
+  const resolved = resolveFolderInMap(folders, rootId, attachmentsFolder);
+  if (resolved === null) {
+    return new Map(folders);
+  }
+  const hidden = folderSubtreeIds(folders, resolved.folder.id);
+  const out = new Map<string, FolderEntry>();
+  for (const [id, folder] of folders) {
+    if (!hidden.has(id)) {
+      out.set(id, folder);
+    }
+  }
+  return out;
 }
 
 export type VaultFolderResolution =
@@ -66,6 +204,8 @@ export type VaultFolderResolution =
 export interface ResolveVaultFolderSyncOptions {
   /** Allow an empty path to resolve to the vault root. */
   allowEmpty?: boolean;
+  /** Override the starting root folder id instead of reading `["root"]` from the query cache. */
+  rootId?: string;
 }
 
 /**
@@ -88,8 +228,9 @@ export function resolveVaultFolderSync(
     };
   }
 
-  const root = queryClient.getQueryData<DriveNode>(["root"]);
-  if (root === undefined) {
+  const cachedRoot = queryClient.getQueryData<DriveNode>(["root"]);
+  const startId = options?.rootId ?? cachedRoot?.id;
+  if (startId === undefined) {
     return {
       status: "unknown",
       pathIds: [],
@@ -100,23 +241,33 @@ export function resolveVaultFolderSync(
   }
 
   if (parsed.segments.length === 0) {
+    if (cachedRoot === undefined || cachedRoot.id !== startId) {
+      return {
+        status: "unknown",
+        pathIds: [],
+        nodes: [],
+        unloadedFolderId: null,
+        remainingSegments: [],
+      };
+    }
     return {
       status: "found",
-      folder: root,
-      pathIds: [root.id],
+      folder: cachedRoot,
+      pathIds: [cachedRoot.id],
       nodes: [],
     };
   }
 
-  let current = root;
-  const pathIds: string[] = [root.id];
+  let currentId = startId;
+  let current: DriveNode | undefined;
+  const pathIds: string[] = [startId];
   const nodes: DriveNode[] = [];
 
   for (let i = 0; i < parsed.segments.length; i += 1) {
     const segment = parsed.segments[i];
-    const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(current.id));
+    const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(currentId));
     if (cached === undefined) {
-      if (isLocalId(current.id)) {
+      if (isLocalId(currentId)) {
         return {
           status: "missing",
           pathIds,
@@ -129,7 +280,7 @@ export function resolveVaultFolderSync(
         status: "unknown",
         pathIds,
         nodes,
-        unloadedFolderId: current.id,
+        unloadedFolderId: currentId,
         remainingSegments: parsed.segments.slice(i),
       };
     }
@@ -145,6 +296,7 @@ export function resolveVaultFolderSync(
       };
     }
 
+    currentId = next.id;
     current = next;
     pathIds.push(next.id);
     nodes.push(next);
@@ -152,7 +304,7 @@ export function resolveVaultFolderSync(
 
   return {
     status: "found",
-    folder: current,
+    folder: current!,
     pathIds,
     nodes,
   };

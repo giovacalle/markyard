@@ -1,15 +1,15 @@
 // `POST /api/attachments`, `GET /api/files/{id}/blob` and `GET /api/files/{id}/thumb`: image
-// attachments. Both are plain
-// router routes so the image bytes stay raw Web streams (ADR 0003 constraint 1): the upload
-// passes the request's body stream (with its `Content-Length`) to the Drive multipart upload,
-// and the download answers with Drive's unread media body. The same-origin guard of `app.ts`
-// covers the `POST`.
+// attachments. Both are plain router routes so the image bytes stay raw Web streams (ADR 0003
+// constraint 1): the upload passes the request's body stream (with its `Content-Length`) to the
+// Drive multipart upload (resolving `X-Attachments-Folder` or `?folder=` as a vault-relative path
+// such as `_attachments` or `Assets/Images` and creating any missing segments), and the download
+// answers with Drive's unread media body. The same-origin guard of `app.ts` covers the `POST`.
 
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import {
-  attachmentsFolderName,
+  attachmentsFolderPath,
   readBlob,
   readThumb,
   uploadAttachment,
@@ -42,13 +42,13 @@ export const AttachmentsLive = HttpRouter.addAll([
       Effect.gen(function* () {
         const { token, rootFolderId } = yield* vaultAccess;
         const request = yield* webRequest;
-        const folderName = yield* attachmentsFolderName(
+        const folderPath = yield* attachmentsFolderPath(
           decodeHeaderFolder(request.headers.get("x-attachments-folder")) ??
             new URL(request.url).searchParams.get("folder"),
         );
         const attachment = yield* uploadAttachment(
           token,
-          { rootFolderId, folderName },
+          { rootFolderId, folderPath },
           request.headers.get("content-type"),
           request.headers.get("x-filename"),
           {

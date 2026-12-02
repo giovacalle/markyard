@@ -24,9 +24,9 @@ export interface UserState {
   readonly infoDrawerOpen?: boolean;
   /** The account's chosen vault folder; `null` when none was chosen. */
   readonly rootFolderId?: string | null;
-  /** The image attachments folder directly under the vault root. */
+  /** Vault-relative folder path where image attachments are stored (e.g. `_attachments` or `Assets/Images`). */
   readonly attachmentsFolder?: string;
-  /** Whether the root attachments folder is shown in the tree and folder pickers. */
+  /** Whether the attachments folder is shown in the tree and folder pickers. */
   readonly showAttachmentsFolder?: boolean;
   /** Where daily notes go: `""` is the vault root, otherwise a vault-relative folder path. */
   readonly dailyNotesFolder?: string;
@@ -67,7 +67,7 @@ const FLAGS = [
 ] as const;
 /** Folder settings: `[key, allowEmpty, allowPath]`. Only `dailyNotesFolder` may be `""`. */
 const FOLDER_SETTINGS = [
-  ["attachmentsFolder", false, false],
+  ["attachmentsFolder", false, true],
   ["dailyNotesFolder", true, true],
   ["templatesFolder", false, true],
   ["stylesFolder", false, false],

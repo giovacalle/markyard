@@ -20,13 +20,8 @@ import { fuzzyMatch } from "../commandSearch";
 import { moveErrorMessage, useMoveNode } from "../moveItem";
 import { useOptionalOpsQueue } from "../opsQueue";
 import { useSettings } from "../settings";
-import {
-  knownFolders,
-  knownParentId,
-  moveTargets,
-  VAULT_INDEX_KEY,
-  withoutRootAttachmentsFolder,
-} from "../treeCache";
+import { knownFolders, knownParentId, moveTargets, VAULT_INDEX_KEY } from "../treeCache";
+import { withoutAttachmentsFolder } from "../vaultFolders";
 import { useOnlineStatus } from "../useOnlineStatus";
 import { FolderIcon } from "./icons";
 
@@ -87,7 +82,7 @@ function OpenMoveDialog({
     const allFolders = knownFolders(queryClient);
     const folders = showAttachmentsFolder
       ? allFolders
-      : withoutRootAttachmentsFolder(allFolders, rootId, attachmentsFolder);
+      : withoutAttachmentsFolder(allFolders, rootId, attachmentsFolder);
     const item = { id: node.id, kind: node.kind, parentId: knownParentId(queryClient, node.id) };
     return moveTargets(folders, rootId, item);
   }, [index.data, queryClient, node, rootId, attachmentsFolder, showAttachmentsFolder]);

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/
 import {
   ApiError,
   AttachmentError,
+  fetchAttachments,
   fetchRevisionContent,
   fetchRevisions,
   MAX_ATTACHMENT_BYTES,
@@ -89,6 +90,38 @@ describe("uploadAttachment", () => {
     const error = await uploadAttachment(png()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(413);
+  });
+
+  it("sends normalized nested folder paths on upload and list, omitting the default folder", async () => {
+    const uploadFolders: (string | null)[] = [];
+    const listFolders: (string | null)[] = [];
+    server.use(
+      http.post("/api/attachments", ({ request }) => {
+        uploadFolders.push(request.headers.get("X-Attachments-Folder"));
+        return HttpResponse.json(
+          {
+            id: "img-nested",
+            name: "shot.png",
+            mimeType: "image/png",
+            size: 8,
+            url: "/api/files/img-nested/blob",
+          },
+          { status: 201 },
+        );
+      }),
+      http.get("/api/attachments", ({ request }) => {
+        listFolders.push(new URL(request.url).searchParams.get("folder"));
+        return HttpResponse.json({ folderId: "images-id", attachments: [] });
+      }),
+    );
+
+    await uploadAttachment(png(), undefined, " / Assets / Images / ");
+    await uploadAttachment(png(), undefined, "/_attachments/");
+    await fetchAttachments(undefined, " / Assets / Images / ");
+    await fetchAttachments(undefined, "/_attachments/");
+
+    expect(uploadFolders).toEqual([encodeURIComponent("Assets/Images"), null]);
+    expect(listFolders).toEqual(["Assets/Images", null]);
   });
 });
 

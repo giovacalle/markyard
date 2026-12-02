@@ -143,6 +143,7 @@ describe("state with STATE_DB", () => {
     const nested = await send(
       await putState({
         state: {
+          attachmentsFolder: " / Assets / Images / ",
           dailyNotesFolder: " / Journal / Daily / ",
           templatesFolder: "/Meta/Templates/",
         },
@@ -154,6 +155,7 @@ describe("state with STATE_DB", () => {
     expect(await nested.json()).toEqual({
       enabled: true,
       state: {
+        attachmentsFolder: "Assets/Images",
         dailyNotesFolder: "Journal/Daily",
         templatesFolder: "Meta/Templates",
       },
@@ -238,9 +240,20 @@ describe("state with STATE_DB", () => {
       ["bad flag", { state: { readOnly: "yes" }, updatedAt: 1 }],
       ["bad root id", { state: { rootFolderId: "../root" }, updatedAt: 1 }],
       ["root id number", { state: { rootFolderId: 1 }, updatedAt: 1 }],
-      ["attachments slash", { state: { attachmentsFolder: "a/b" }, updatedAt: 1 }],
-      ["attachments dotdot", { state: { attachmentsFolder: ".." }, updatedAt: 1 }],
+      ["attachments empty", { state: { attachmentsFolder: "" }, updatedAt: 1 }],
+      ["attachments slashes only", { state: { attachmentsFolder: "///" }, updatedAt: 1 }],
+      [
+        "attachments empty segment",
+        { state: { attachmentsFolder: "Assets//Images" }, updatedAt: 1 },
+      ],
+      ["attachments dot", { state: { attachmentsFolder: "Assets/." }, updatedAt: 1 }],
+      ["attachments dotdot", { state: { attachmentsFolder: "Assets/../Images" }, updatedAt: 1 }],
+      [
+        "attachments overlong segment",
+        { state: { attachmentsFolder: `a/${"x".repeat(256)}` }, updatedAt: 1 },
+      ],
       ["attachments blank", { state: { attachmentsFolder: "  " }, updatedAt: 1 }],
+      ["attachments number", { state: { attachmentsFolder: 2 }, updatedAt: 1 }],
       ["daily empty segment", { state: { dailyNotesFolder: "x//y" }, updatedAt: 1 }],
       ["daily dotdot", { state: { dailyNotesFolder: "x/../y" }, updatedAt: 1 }],
       [

@@ -264,4 +264,46 @@ describe("NewFromTemplateDialog", () => {
       }),
     );
   });
+
+  it("hides a nested attachments folder and its subfolders from destination folders while keeping its parent visible", async () => {
+    updateSettings({ attachmentsFolder: "assets/images", showAttachmentsFolder: false });
+    const queryClient = makeQueryClient([node("tpl-dir", "Templates", "folder")]);
+    queryClient.setQueryData(childrenKey("tpl-dir"), [node("tpl-note", "Brief.md")]);
+    queryClient.setQueryData(["files", "tpl-note", "content"], {
+      text: "# Brief: {{title}}\n",
+      revision: "r1",
+    });
+
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          folders: [
+            { id: "tpl-dir", name: "Templates", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "assets-dir", name: "Assets", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "images-dir", name: "Images", parentId: "assets-dir", modifiedTime: MODIFIED },
+            { id: "sub-dir", name: "2026", parentId: "images-dir", modifiedTime: MODIFIED },
+            { id: "icons-dir", name: "Icons", parentId: "assets-dir", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <NewFromTemplateDialog
+          open
+          rootFolder={ROOT}
+          onClose={vi.fn()}
+          onCreate={vi.fn<(req: NewFromTemplateRequest) => Promise<void>>().mockResolvedValue()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "New note from template" });
+    await within(dialog).findByRole("option", { name: "Notes / Assets / Icons" });
+    expect(within(dialog).getByRole("option", { name: "Notes / Assets" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("option", { name: /Images/ })).toBeNull();
+    expect(within(dialog).queryByRole("option", { name: /2026/ })).toBeNull();
+  });
 });

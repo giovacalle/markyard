@@ -12,9 +12,9 @@ export type DefaultMode = "preview" | "edit";
 export type LayoutPreference = "default" | "borderless";
 
 export interface AppSettings {
-  /** Root subfolder that receives uploaded images. */
+  /** Vault-relative folder path that receives uploaded images (e.g. `_attachments` or `Assets/Images`). */
   attachmentsFolder: string;
-  /** Whether the root attachments folder is shown in the file tree, move picker and command palette. */
+  /** Whether the attachments folder is shown in the file tree, move picker, command palette and New-from-template folder list. */
   showAttachmentsFolder: boolean;
   /** Vault-relative folder path for daily notes (e.g. `Daily` or `Journal/Daily`); empty means the vault root. */
   dailyNotesFolder: string;
@@ -132,13 +132,16 @@ export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
   }
   const input = raw as Record<string, unknown>;
   const out: Partial<AppSettings> = {};
-  const folderName = (key: "attachmentsFolder" | "stylesFolder") => {
+  const folderName = (key: "stylesFolder") => {
     const value = input[key];
     if (typeof value === "string" && validateFolderSetting(value) === null) {
       out[key] = value.trim();
     }
   };
-  const folderPath = (key: "dailyNotesFolder" | "templatesFolder", allowEmpty: boolean) => {
+  const folderPath = (
+    key: "attachmentsFolder" | "dailyNotesFolder" | "templatesFolder",
+    allowEmpty: boolean,
+  ) => {
     const value = input[key];
     if (typeof value !== "string") {
       return;
@@ -148,7 +151,7 @@ export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
       out[key] = parsed.normalized;
     }
   };
-  folderName("attachmentsFolder");
+  folderPath("attachmentsFolder", false);
   folderPath("dailyNotesFolder", true);
   folderPath("templatesFolder", false);
   folderName("stylesFolder");

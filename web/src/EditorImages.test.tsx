@@ -6,6 +6,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { MAX_ATTACHMENT_BYTES } from "./api";
 import { Editor } from "./components/Editor";
+import { resetSettings, updateSettings } from "./settings";
 
 const server = setupServer();
 
@@ -15,6 +16,7 @@ beforeAll(() => {
 
 afterEach(() => {
   server.resetHandlers();
+  resetSettings();
   Reflect.deleteProperty(navigator, "onLine");
 });
 
@@ -65,12 +67,13 @@ function deferredUpload(answer: () => Response = () => uploaded("img-1", "shot.p
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const requests: { type: string | null; filename: string | null }[] = [];
+  const requests: { type: string | null; filename: string | null; folder: string | null }[] = [];
   server.use(
     http.post("/api/attachments", async ({ request }) => {
       requests.push({
         type: request.headers.get("Content-Type"),
         filename: request.headers.get("X-Filename"),
+        folder: request.headers.get("X-Attachments-Folder"),
       });
       await gate;
       return answer();
@@ -114,7 +117,9 @@ describe("Editor inline images", () => {
     expect(onChange).toHaveBeenLastCalledWith(
       "# Intro\n![Screen Shot](/api/files/img-1/blob) after",
     );
-    expect(upload.requests).toEqual([{ type: "image/png", filename: "Screen%20Shot.png" }]);
+    expect(upload.requests).toEqual([
+      { type: "image/png", filename: "Screen%20Shot.png", folder: null },
+    ]);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
@@ -213,6 +218,21 @@ describe("Editor inline images", () => {
 
     expect(view.state.doc.toString()).toBe("Text");
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("uploads pasted images to a configured nested Attachments folder path", async () => {
+    updateSettings({ attachmentsFolder: "Assets/Images" });
+    const upload = deferredUpload(() => uploaded("img-nested", "shot.png"));
+    const { view } = mountEditor("");
+
+    pasteFiles(view, [image("shot.png")]);
+    await upload.release();
+    await waitFor(() =>
+      expect(view.state.doc.toString()).toBe("![shot](/api/files/img-nested/blob)"),
+    );
+    expect(upload.requests).toEqual([
+      { type: "image/png", filename: "shot.png", folder: encodeURIComponent("Assets/Images") },
+    ]);
   });
 
   it("leaves the note alone when the user deleted the placeholder before the upload finished", async () => {
