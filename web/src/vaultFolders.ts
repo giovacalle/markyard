@@ -107,24 +107,11 @@ export function resolveAttachmentsFolderId(
   rootId: string,
   attachmentsFolder: string,
 ): string | null {
-  const parsed = parseFolderPath(attachmentsFolder, { allowEmpty: false });
-  if (!parsed.ok) {
-    return null;
-  }
-
-  let currentId = rootId;
-  for (const segment of parsed.segments) {
-    const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(currentId));
-    if (cached === undefined) {
-      return null;
-    }
-    const next = matchFolderChild(cached, segment);
-    if (next === undefined) {
-      return null;
-    }
-    currentId = next.id;
-  }
-  return currentId;
+  const result = resolveVaultFolderSync(queryClient, attachmentsFolder, {
+    rootId,
+    allowEmpty: false,
+  });
+  return result.status === "found" ? result.folder.id : null;
 }
 
 /** Collects `targetId` and every known descendant folder id beneath it in `folders`. */
@@ -217,6 +204,8 @@ export type VaultFolderResolution =
 export interface ResolveVaultFolderSyncOptions {
   /** Allow an empty path to resolve to the vault root. */
   allowEmpty?: boolean;
+  /** Override the starting root folder id instead of reading `["root"]` from the query cache. */
+  rootId?: string;
 }
 
 /**
@@ -239,8 +228,9 @@ export function resolveVaultFolderSync(
     };
   }
 
-  const root = queryClient.getQueryData<DriveNode>(["root"]);
-  if (root === undefined) {
+  const cachedRoot = queryClient.getQueryData<DriveNode>(["root"]);
+  const startId = options?.rootId ?? cachedRoot?.id;
+  if (startId === undefined) {
     return {
       status: "unknown",
       pathIds: [],
@@ -251,23 +241,33 @@ export function resolveVaultFolderSync(
   }
 
   if (parsed.segments.length === 0) {
+    if (cachedRoot === undefined || cachedRoot.id !== startId) {
+      return {
+        status: "unknown",
+        pathIds: [],
+        nodes: [],
+        unloadedFolderId: null,
+        remainingSegments: [],
+      };
+    }
     return {
       status: "found",
-      folder: root,
-      pathIds: [root.id],
+      folder: cachedRoot,
+      pathIds: [cachedRoot.id],
       nodes: [],
     };
   }
 
-  let current = root;
-  const pathIds: string[] = [root.id];
+  let currentId = startId;
+  let current: DriveNode | undefined;
+  const pathIds: string[] = [startId];
   const nodes: DriveNode[] = [];
 
   for (let i = 0; i < parsed.segments.length; i += 1) {
     const segment = parsed.segments[i];
-    const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(current.id));
+    const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(currentId));
     if (cached === undefined) {
-      if (isLocalId(current.id)) {
+      if (isLocalId(currentId)) {
         return {
           status: "missing",
           pathIds,
@@ -280,7 +280,7 @@ export function resolveVaultFolderSync(
         status: "unknown",
         pathIds,
         nodes,
-        unloadedFolderId: current.id,
+        unloadedFolderId: currentId,
         remainingSegments: parsed.segments.slice(i),
       };
     }
@@ -296,6 +296,7 @@ export function resolveVaultFolderSync(
       };
     }
 
+    currentId = next.id;
     current = next;
     pathIds.push(next.id);
     nodes.push(next);
@@ -303,7 +304,7 @@ export function resolveVaultFolderSync(
 
   return {
     status: "found",
-    folder: current,
+    folder: current!,
     pathIds,
     nodes,
   };

@@ -163,9 +163,9 @@ const attachmentsFolder = (
   ensureFolderPath(accessToken, rootFolderId, folderPath);
 
 /**
- * `POST /api/attachments`: checks the type and size before Drive is asked, then one multipart
- * upload into `_attachments`. A body with a `Content-Length` is streamed through untouched; one
- * without is read into memory up to the cap.
+ * `POST /api/attachments`: checks the type and size before Drive is asked, then ensures the
+ * configured attachments folder path and performs one multipart upload into it. A body with a
+ * `Content-Length` is streamed through untouched; one without is read into memory up to the cap.
  */
 export const uploadAttachment = (
   accessToken: string,
@@ -312,14 +312,15 @@ export const readThumb = (
 
 /** The answer of `GET /api/attachments`. */
 export interface AttachmentList {
-  /** `null` while no image was ever uploaded (the folder is created by the first upload). */
+  /** `null` when the configured attachments folder path does not exist yet (created on upload). */
   readonly folderId: string | null;
   readonly attachments: ReadonlyArray<AttachmentItem>;
 }
 
 /**
- * `GET /api/attachments`: the allowlisted images in `_attachments` uploaded within `range`, newest
- * first. The folder is looked up, never created: without one the list is empty.
+ * `GET /api/attachments`: the allowlisted images in the configured attachments folder uploaded
+ * within `range`, newest first. The folder path is looked up, never created: without it the list
+ * is empty.
  */
 export const listAttachments = (
   accessToken: string,

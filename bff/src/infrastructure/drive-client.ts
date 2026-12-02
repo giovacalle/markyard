@@ -328,29 +328,11 @@ export const findChildFolders = (
   accessToken: string,
   parentId: string,
 ): DriveEffect<ReadonlyArray<DriveFile>> =>
-  Effect.gen(function* () {
-    const base = yield* driveBase;
-    const q = `'${parentId}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`;
-    const files: Array<DriveFile> = [];
-    let pageToken: string | undefined;
-    for (;;) {
-      const fields: Array<[string, string]> = [
-        ["q", q],
-        ["pageSize", "1000"],
-        ["orderBy", "createdTime"],
-        ["fields", "nextPageToken,files(id,name,mimeType,modifiedTime,trashed,parents)"],
-      ];
-      if (pageToken !== undefined) fields.push(["pageToken", pageToken]);
-      const query = new URLSearchParams(fields).toString();
-      const page = yield* call(
-        bearerGet(`${base}/drive/v3/files?${query}`, accessToken),
-        decodeFileList,
-      );
-      files.push(...page.files);
-      if (page.nextPageToken === undefined) return files;
-      pageToken = page.nextPageToken;
-    }
-  });
+  listAll(
+    accessToken,
+    `'${parentId}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`,
+    "createdTime",
+  );
 
 /** v3 `files.create` of a subfolder inside `parentId`; returns the new node. */
 export const createFolder = (
@@ -473,7 +455,11 @@ export const searchFiles = (
   });
 
 /** v3 `files.list` for query `q`, following `nextPageToken` to the end. */
-const listAll = (accessToken: string, q: string): DriveEffect<ReadonlyArray<DriveFile>> =>
+const listAll = (
+  accessToken: string,
+  q: string,
+  orderBy?: string,
+): DriveEffect<ReadonlyArray<DriveFile>> =>
   Effect.gen(function* () {
     const base = yield* driveBase;
     const children: Array<DriveFile> = [];
@@ -482,8 +468,9 @@ const listAll = (accessToken: string, q: string): DriveEffect<ReadonlyArray<Driv
       const fields: Array<[string, string]> = [
         ["q", q],
         ["pageSize", "1000"],
-        ["fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"],
       ];
+      if (orderBy !== undefined) fields.push(["orderBy", orderBy]);
+      fields.push(["fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"]);
       if (pageToken !== undefined) fields.push(["pageToken", pageToken]);
       const query = new URLSearchParams(fields).toString();
       const page = yield* call(
