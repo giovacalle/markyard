@@ -53,6 +53,16 @@ function vault(
     http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com", ...session })),
     http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
     http.get("/api/folders/root-id/children", () => HttpResponse.json({ nodes: rootNodes })),
+    http.get("/api/vault/index", () =>
+      HttpResponse.json({
+        rootId: "root-id",
+        folders: rootNodes
+          .filter((n) => n.kind === "folder")
+          .map((n) => ({ id: n.id, name: n.name, parentId: "root-id", modifiedTime: MODIFIED })),
+        files: [],
+        truncated: false,
+      }),
+    ),
     http.get("/api/files/a-id/content", () => markdown("# Alpha", "e1")),
   );
 }
@@ -555,7 +565,9 @@ describe("Settings dialog", () => {
     const confirm = within(dialog).getByRole("group", { name: "Confirm clearing the local cache" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Clear cache" }));
     expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
-    await vi.waitFor(() => expect(listings).toBe(2));
+    // Resetting the queries can remount the tree mid-refetch, so Drive may be listed more than
+    // once; what matters is that the tree is reloaded from Drive rather than the cleared cache.
+    await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));
     expect(await screen.findByRole("treeitem", { name: /a\.md/ })).toBeInTheDocument();
   });
 
@@ -899,5 +911,192 @@ describe("daily notes folder", () => {
       await within(preview).findByRole("heading", { name: "Nested daily" }),
     ).toBeInTheDocument();
     expect(new URLSearchParams(location.search).get("file")).toBe("today-nested");
+  });
+});
+
+describe("folder picker", () => {
+  function vaultWithNestedFolders() {
+    vault({}, [
+      node("a-id", "a.md", "markdown"),
+      node("meta-id", "Meta", "folder"),
+      node("journal-id", "Journal", "folder"),
+      node("styles-id", "_styles", "folder"),
+      node("att-id", "_attachments", "folder"),
+    ]);
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "1" })),
+      http.get("/api/folders/styles-id/children", () => HttpResponse.json({ nodes: [] })),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "meta-id", name: "Meta", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "tpl-id", name: "Templates", parentId: "meta-id", modifiedTime: MODIFIED },
+            { id: "journal-id", name: "Journal", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "daily-id", name: "Daily", parentId: "journal-id", modifiedTime: MODIFIED },
+            { id: "styles-id", name: "_styles", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "att-id", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [],
+          truncated: false,
+        }),
+      ),
+    );
+  }
+
+  it("lists vault folders by full path from the vault index, filters as you type, and saves a chosen option", async () => {
+    vaultWithNestedFolders();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    const templates = within(dialog).getByRole("combobox", { name: "Templates folder" });
+    expect(templates).toHaveValue("Templates");
+    expect(templates).toHaveAttribute("aria-expanded", "false");
+
+    // Open the picker via its trigger button and wait for indexed nested paths.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show templates folder options" }));
+    const listbox = await screen.findByRole("listbox", { name: "Templates folder" });
+    expect(templates).toHaveAttribute("aria-expanded", "true");
+    expect(templates).toHaveAttribute("aria-controls", listbox.id);
+
+    await vi.waitFor(() => {
+      const optionNames = within(listbox)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(optionNames).toEqual([
+        "_attachments",
+        "_styles",
+        "Journal",
+        "Journal/Daily",
+        "Meta",
+        "Meta/Templates",
+      ]);
+    });
+
+    // Typing filters the options by full path.
+    fireEvent.change(templates, { target: { value: "meta/t" } });
+    await vi.waitFor(() => {
+      const visible = within(listbox)
+        .getAllByRole("option")
+        .filter((option) => !option.hasAttribute("hidden"))
+        .map((option) => option.textContent);
+      expect(visible).toEqual(["Meta/Templates"]);
+    });
+
+    // Clicking the option saves it and closes the listbox.
+    fireEvent.click(within(listbox).getByRole("option", { name: "Meta/Templates" }));
+    expect(getSettings().templatesFolder).toBe("Meta/Templates");
+    expect(templates).toHaveValue("Meta/Templates");
+    await vi.waitFor(() => expect(templates).toHaveAttribute("aria-expanded", "false"));
+
+    // Reopening marks the saved folder as selected.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show templates folder options" }));
+    const reopened = await screen.findByRole("listbox", { name: "Templates folder" });
+    expect(within(reopened).getByRole("option", { name: "Meta/Templates" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
+
+  it("lists nested vault folders for the Styles folder and saves a nested selection", async () => {
+    vaultWithNestedFolders();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    // Appearance tab is active and holds Styles folder, which accepts vault-relative paths.
+    const styles = within(dialog).getByRole("combobox", { name: "Styles folder" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show styles folder options" }));
+    const listbox = await screen.findByRole("listbox", { name: "Styles folder" });
+
+    await vi.waitFor(() => {
+      const optionNames = within(listbox)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(optionNames).toEqual([
+        "_attachments",
+        "_styles",
+        "Journal",
+        "Journal/Daily",
+        "Meta",
+        "Meta/Templates",
+      ]);
+    });
+    expect(within(listbox).getByRole("option", { name: "_styles" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    fireEvent.click(within(listbox).getByRole("option", { name: "Meta/Templates" }));
+    expect(getSettings().stylesFolder).toBe("Meta/Templates");
+    expect(styles).toHaveValue("Meta/Templates");
+  });
+
+  it("supports keyboard-only navigation, selection, Escape cancellation, and typing a new valid path", async () => {
+    vaultWithNestedFolders();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    const daily = within(dialog).getByRole("combobox", { name: "Daily notes folder" });
+    daily.focus();
+
+    // ArrowDown opens the popup and highlights the first option via aria-activedescendant.
+    fireEvent.keyDown(daily, { key: "ArrowDown" });
+    const listbox = await screen.findByRole("listbox", { name: "Daily notes folder" });
+    await vi.waitFor(() => {
+      expect(within(listbox).getByRole("option", { name: "Journal/Daily" })).toBeInTheDocument();
+    });
+
+    // Move highlight to Journal/Daily with ArrowDown and choose it with Enter.
+    const targetOption = within(listbox).getByRole("option", { name: "Journal/Daily" });
+    for (let step = 0; step < 6; step += 1) {
+      if (daily.getAttribute("aria-activedescendant") === targetOption.id) {
+        break;
+      }
+      fireEvent.keyDown(daily, { key: "ArrowDown" });
+    }
+    expect(daily).toHaveAttribute("aria-activedescendant", targetOption.id);
+    fireEvent.keyDown(daily, { key: "Enter" });
+    expect(getSettings().dailyNotesFolder).toBe("Journal/Daily");
+    expect(daily).toHaveValue("Journal/Daily");
+    await vi.waitFor(() => expect(daily).toHaveAttribute("aria-expanded", "false"));
+
+    // Typing an uncommitted draft and pressing Escape closes the picker without saving or closing Settings.
+    fireEvent.change(daily, { target: { value: "Unsaved/Path" } });
+    await vi.waitFor(() => expect(daily).toHaveAttribute("aria-expanded", "true"));
+    fireEvent.keyDown(daily, { key: "Escape" });
+    await vi.waitFor(() => expect(daily).toHaveAttribute("aria-expanded", "false"));
+    expect(getSettings().dailyNotesFolder).toBe("Journal/Daily");
+    expect(daily).toHaveValue("Journal/Daily");
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+
+    // Typing a not-yet-existing path (even a prefix of an existing folder) and pressing Enter saves it.
+    fireEvent.change(daily, { target: { value: "/Journal/NewDaily/" } });
+    fireEvent.keyDown(daily, { key: "Enter" });
+    expect(getSettings().dailyNotesFolder).toBe("Journal/NewDaily");
+    expect(daily).toHaveValue("Journal/NewDaily");
+
+    // Clearing Daily notes folder and pressing Enter saves vault root (empty string).
+    fireEvent.change(daily, { target: { value: "" } });
+    fireEvent.keyDown(daily, { key: "Enter" });
+    expect(getSettings().dailyNotesFolder).toBe("");
+    expect(daily).toHaveValue("");
+
+    // Pressing Enter on a typed prefix of an existing folder saves the typed folder, not the child.
+    fireEvent.change(daily, { target: { value: "Jour" } });
+    fireEvent.keyDown(daily, { key: "Enter" });
+    expect(getSettings().dailyNotesFolder).toBe("Jour");
+    expect(daily).toHaveValue("Jour");
+
+    // Reset restores the default (vault root).
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset daily notes folder" }));
+    expect(getSettings().dailyNotesFolder).toBe("");
+    expect(daily).toHaveValue("");
   });
 });
