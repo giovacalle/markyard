@@ -67,6 +67,11 @@ describe("static host", () => {
       assert.match(headersFile.toLowerCase(), new RegExp(`${name}: `), name);
       assert.ok(headersFile.includes(value), `${name} value present in _headers`);
     }
+    // The Cloudflare host caches hashed assets through `_headers`; this host through CACHE_IMMUTABLE.
+    assert.ok(
+      headersFile.includes(`/assets/*\n  Cache-Control: ${CACHE_IMMUTABLE}\n`),
+      "_headers caches /assets/* like this host",
+    );
     for (const res of [await get("/"), await get("/assets/app-Ab12Cd34.js"), await get("/x", NAV)]) {
       for (const [name, value] of SECURITY_HEADERS) assert.equal(res.headers.get(name), value);
       assert.equal(res.headers.get("x-from-headers-file"), null, "_headers is never parsed");

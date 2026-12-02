@@ -50,7 +50,7 @@ describe("lib", () => {
   it("static_headers_file_matches_core_security_headers", () => {
     const raw = readFileSync(new URL("../../web/public/_headers", import.meta.url), "utf8");
     expect(raw).toBe(
-      `/*\n  Content-Security-Policy: ${CSP}\n  X-Content-Type-Options: ${NOSNIFF}\n  Referrer-Policy: ${REFERRER_POLICY}\n  Permissions-Policy: ${PERMISSIONS_POLICY}\n`,
+      `/*\n  Content-Security-Policy: ${CSP}\n  X-Content-Type-Options: ${NOSNIFF}\n  Referrer-Policy: ${REFERRER_POLICY}\n  Permissions-Policy: ${PERMISSIONS_POLICY}\n\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`,
     );
   });
 
