@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import {
+  ApiError,
   createFile as apiCreateFile,
   createFolder as apiCreateFolder,
   deleteFile as apiDeleteFile,
@@ -160,13 +161,36 @@ export interface OpsQueueCallbacks {
   onNetworkError?: () => void;
   onNetworkSuccess?: () => void;
   onIdRemapped?: (event: IdRemapEvent) => void;
-  onOpDiscarded?: (op: PendingOp) => void;
+  /**
+   * A queued op was dropped and its local changes rolled back: by the user, or with
+   * `"folder_not_empty"` when a trash-only-if-empty folder delete found something still inside.
+   */
+  onOpDiscarded?: (op: PendingOp, reason?: "folder_not_empty") => void;
 }
 
 const PENDING_STATUS: OpRuntimeStatus = { status: "pending" };
 
 function isOnline(): boolean {
   return typeof navigator === "undefined" ? true : navigator.onLine;
+}
+
+/** A trash-only-if-empty folder delete found something still in the folder. */
+export function isFolderNotEmpty(error: unknown): boolean {
+  return error instanceof ApiError && error.code === FOLDER_NOT_EMPTY;
+}
+
+const FOLDER_NOT_EMPTY = "folder_not_empty";
+
+/**
+ * Rejects with a permanent `folder_not_empty` error when Drive lists anything in `folderId`.
+ * Drive has no conditional delete, so an item added between this listing and the trash call goes
+ * to the Drive trash with the folder (still restorable from there).
+ */
+async function assertFolderEmpty(folderId: string): Promise<void> {
+  const children = await fetchChildren(folderId);
+  if (children.length > 0) {
+    throw new ApiError(409, FOLDER_NOT_EMPTY, "The folder is not empty, so it was kept.");
+  }
 }
 
 export function isPermanentOpError(error: unknown): boolean {
@@ -249,7 +273,7 @@ export class OpsQueue {
   private readonly syncQueue: SyncQueue;
   private readonly onNetworkError?: () => void;
   private readonly onNetworkSuccess?: () => void;
-  private readonly onOpDiscarded?: (op: PendingOp) => void;
+  private readonly onOpDiscarded?: (op: PendingOp, reason?: "folder_not_empty") => void;
   private readonly remapListeners = new Set<(event: IdRemapEvent) => void>();
   private readonly listeners = new Set<() => void>();
 
@@ -1198,7 +1222,13 @@ export class OpsQueue {
    * Deletes a folder and its entire descendant subtree (cancelling un-flushed local creates and
    * emitting deletes for real items that had been moved into a deleted local folder).
    */
-  async deleteFolder(folderId: string, parentId?: string, node?: DriveNode): Promise<DeleteResult> {
+  async deleteFolder(
+    folderId: string,
+    parentId?: string,
+    node?: DriveNode,
+    options?: { onlyIfEmpty?: boolean },
+  ): Promise<DeleteResult> {
+    const onlyIfEmpty = options?.onlyIfEmpty === true;
     const epoch = this.globalEpoch;
     await this.ensureHydrated(epoch);
     const existing = node ?? findNode(this.queryClient, folderId);
@@ -1231,6 +1261,7 @@ export class OpsQueue {
         targetName,
         ...(previousParentId !== undefined ? { previousParentId } : {}),
         ...(existing !== undefined ? { previousNode: existing } : {}),
+        ...(onlyIfEmpty ? { onlyIfEmpty } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -1290,6 +1321,9 @@ export class OpsQueue {
     }
 
     try {
+      if (onlyIfEmpty) {
+        await assertFolderEmpty(folderId);
+      }
       await apiDeleteFolder(folderId);
       this.onNetworkSuccess?.();
       if (this.isEpochCurrent(epoch)) {
@@ -1660,8 +1694,24 @@ export class OpsQueue {
 
         case "delete_folder": {
           try {
+            if (op.onlyIfEmpty === true) {
+              await assertFolderEmpty(op.targetId);
+            }
             await apiDeleteFolder(op.targetId);
           } catch (err) {
+            if (isFolderNotEmpty(err)) {
+              if (!this.isEpochCurrent(epoch) || this.discardedOpIds.has(op.opId)) {
+                return "ok";
+              }
+              // Nothing was trashed: bring the folder back as Drive still has it.
+              this.onNetworkSuccess?.();
+              await this.discardOp(op.opId, "folder_not_empty");
+              void this.queryClient.invalidateQueries({
+                queryKey: childrenKey(op.targetId),
+                exact: true,
+              });
+              return "ok";
+            }
             if (!isNotFound(err)) {
               throw err;
             }
@@ -1828,7 +1878,7 @@ export class OpsQueue {
    * Dexie and React Query (removing unsynced local creates, reverting renames/moves, or restoring
    * locally deleted files/subtrees).
    */
-  async discardOp(opId: string): Promise<void> {
+  async discardOp(opId: string, reason?: "folder_not_empty"): Promise<void> {
     const epoch = this.globalEpoch;
     this.discardedOpIds.add(opId);
     this.cancelRetry(opId);
@@ -1982,7 +2032,7 @@ export class OpsQueue {
     }
     this.syncOpsFromDb(outcome.remainingOps);
     this.emit();
-    this.onOpDiscarded?.(discarded);
+    this.onOpDiscarded?.(discarded, reason);
 
     if (isOnline() && this.ops.length > 0) {
       void this.flushAll();

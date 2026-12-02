@@ -278,6 +278,25 @@ describe("OpsQueue coalescing & simplification rules", () => {
     syncQueue.dispose();
   });
 
+  it("lets an unconditional folder delete override a queued trash-only-if-empty one", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    const dir = makeNode("dir-1", "Old", "folder");
+    queryClient.setQueryData(childrenKey("root"), [dir]);
+    await writeCachedFolder("root", [dir]);
+
+    await opsQueue.deleteFolder("dir-1", "root", dir, { onlyIfEmpty: true });
+    await opsQueue.deleteFolder("dir-1", "root", dir);
+
+    const ops = await readAllPendingOps();
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ kind: "delete_folder", targetId: "dir-1" });
+    expect(ops[0]).not.toHaveProperty("onlyIfEmpty");
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
   it("coalesces multiple renames and moves on a real id and cancels no-op round trips", async () => {
     setOnline(false);
     const { queryClient, syncQueue, opsQueue } = makeHarness();

@@ -51,6 +51,11 @@ import {
   NewFromTemplateDialog,
   type NewFromTemplateRequest,
 } from "./components/NewFromTemplateDialog";
+import {
+  AttachmentsMoveNotices,
+  dismissAttachmentsMoveNotices,
+  showAttachmentsFolderKept,
+} from "./components/MoveAttachmentsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { VaultOnboarding, VaultPickerDialog } from "./components/VaultPickerDialog";
 import { SyncInspector } from "./components/SyncInspector";
@@ -747,6 +752,7 @@ function SessionContent({
   const resetVault = async (root?: DriveNode) => {
     opsQueue.resetAll();
     syncQueue.resetAll();
+    dismissAttachmentsMoveNotices();
     sessionKeysRef.current.clear();
     driveChanges.reset();
     vaultSync?.reset();
@@ -1738,6 +1744,7 @@ function SessionContent({
             pendingSyncCount={pendingSyncCount}
             onClearCache={() => resetVault()}
           />
+          <AttachmentsMoveNotices />
 
           <VaultPickerDialog
             open={vaultPickerOpen}
@@ -1845,7 +1852,12 @@ export function App() {
       new OpsQueue(queryClient, syncQueue, {
         onNetworkError: () => setNetworkOffline(true),
         onNetworkSuccess: () => setNetworkOffline(false),
-        onOpDiscarded: (op) => onOpDiscardedRef.current?.(op),
+        onOpDiscarded: (op, reason) => {
+          if (reason === "folder_not_empty") {
+            showAttachmentsFolderKept(op.targetName);
+          }
+          onOpDiscardedRef.current?.(op);
+        },
       }),
   );
 
