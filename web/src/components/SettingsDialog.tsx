@@ -21,6 +21,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { type DriveNode, fetchVaultIndex } from "../api";
+import {
+  type AttachmentsMoveOffer,
+  inspectAttachmentsMove,
+  mayHaveAttachmentsToMove,
+} from "../attachmentsMove";
 import { useCustomCssStatus } from "../customCss";
 import { useOptionalOpsQueue } from "../opsQueue";
 import {
@@ -37,6 +42,11 @@ import { listVaultFolderPaths } from "../vaultFolders";
 import { setViewPref, useViewPrefs, type ViewPrefKey } from "../viewPrefs";
 import { FolderPicker } from "./FolderPicker";
 import { ChevronIcon, CloseIcon } from "./icons";
+import {
+  type MoveAttachmentsChoice,
+  MoveAttachmentsDialog,
+  startAttachmentsMove,
+} from "./MoveAttachmentsDialog";
 
 // Disabled stand-in for renders outside a QueryClientProvider (standalone unit tests).
 let detachedClient: QueryClient | null = null;
@@ -336,6 +346,54 @@ export function SettingsDialog({
   );
 }
 
+/**
+ * Before a new Attachments path is saved, offers to move what the old folder holds. Answers the
+ * `FolderPicker` `beforeSave` (absent outside the app's query and operations providers) and the
+ * open offer with its chooser.
+ */
+function useAttachmentsMoveOffer(saved: string): {
+  beforeSave?: (next: string) => boolean | Promise<boolean>;
+  offer: AttachmentsMoveOffer | null;
+  choose: (choice: MoveAttachmentsChoice) => void;
+} {
+  const client = useContext(QueryClientContext);
+  const opsQueue = useOptionalOpsQueue();
+  const [offer, setOffer] = useState<AttachmentsMoveOffer | null>(null);
+  const settle = useRef<((save: boolean) => void) | null>(null);
+
+  const choose = (choice: MoveAttachmentsChoice) => {
+    const current = offer;
+    setOffer(null);
+    settle.current?.(choice !== "cancel");
+    settle.current = null;
+    if (choice === "move" && current !== null && client !== undefined && opsQueue !== null) {
+      void startAttachmentsMove(client, opsQueue, current);
+    }
+  };
+
+  if (client === undefined || opsQueue === null) {
+    return { offer, choose };
+  }
+  const beforeSave = (next: string): boolean | Promise<boolean> => {
+    if (!mayHaveAttachmentsToMove(client, saved)) {
+      return true;
+    }
+    return inspectAttachmentsMove(client, opsQueue, saved, next).then(
+      (found) => {
+        if (found === null) {
+          return true;
+        }
+        return new Promise<boolean>((resolve) => {
+          settle.current = resolve;
+          setOffer(found);
+        });
+      },
+      () => true,
+    );
+  };
+  return { beforeSave, offer, choose };
+}
+
 function SettingsBody({
   vaultName,
   onChangeVault,
@@ -351,6 +409,7 @@ function SettingsBody({
   const customCssStatus = useCustomCssStatus();
   const viewPrefs = useViewPrefs();
   const { paths: vaultFolderPaths, loading: loadingFolders } = useVaultFolderPaths(true);
+  const attachmentsMove = useAttachmentsMoveOffer(settings.attachmentsFolder);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);
@@ -425,7 +484,9 @@ function SettingsBody({
         help="e.g. _attachments or Assets/Images — created automatically if missing"
         folderPaths={vaultFolderPaths}
         loadingFolders={loadingFolders}
+        beforeSave={attachmentsMove.beforeSave}
       />
+      <MoveAttachmentsDialog offer={attachmentsMove.offer} onChoose={attachmentsMove.choose} />
       <SwitchRow
         label="Show attachments folder"
         description="Show the attachments folder in the file tree, move picker and command palette."

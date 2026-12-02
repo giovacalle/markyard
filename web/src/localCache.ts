@@ -163,6 +163,8 @@ export type PendingOp =
       previousParentId?: string;
       previousNode?: DriveNode;
       previousSubtree?: DeletedSubtreeSnapshot;
+      /** Trash only when Drive lists nothing in the folder at replay time. */
+      onlyIfEmpty?: boolean;
     });
 
 class MarkyardDB extends Dexie {

@@ -51,6 +51,10 @@ import {
   NewFromTemplateDialog,
   type NewFromTemplateRequest,
 } from "./components/NewFromTemplateDialog";
+import {
+  AttachmentsMoveNotices,
+  dismissAttachmentsMoveNotices,
+} from "./components/MoveAttachmentsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { VaultOnboarding, VaultPickerDialog } from "./components/VaultPickerDialog";
 import { SyncInspector } from "./components/SyncInspector";
@@ -747,6 +751,7 @@ function SessionContent({
   const resetVault = async (root?: DriveNode) => {
     opsQueue.resetAll();
     syncQueue.resetAll();
+    dismissAttachmentsMoveNotices();
     sessionKeysRef.current.clear();
     driveChanges.reset();
     vaultSync?.reset();
@@ -1738,6 +1743,7 @@ function SessionContent({
             pendingSyncCount={pendingSyncCount}
             onClearCache={() => resetVault()}
           />
+          <AttachmentsMoveNotices />
 
           <VaultPickerDialog
             open={vaultPickerOpen}

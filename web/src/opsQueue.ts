@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import {
+  ApiError,
   createFile as apiCreateFile,
   createFolder as apiCreateFolder,
   deleteFile as apiDeleteFile,
@@ -167,6 +168,21 @@ const PENDING_STATUS: OpRuntimeStatus = { status: "pending" };
 
 function isOnline(): boolean {
   return typeof navigator === "undefined" ? true : navigator.onLine;
+}
+
+/** A trash-only-if-empty folder delete found something still in the folder. */
+export function isFolderNotEmpty(error: unknown): boolean {
+  return error instanceof ApiError && error.code === FOLDER_NOT_EMPTY;
+}
+
+const FOLDER_NOT_EMPTY = "folder_not_empty";
+
+/** Rejects with a permanent `folder_not_empty` error when Drive lists anything in `folderId`. */
+async function assertFolderEmpty(folderId: string): Promise<void> {
+  const children = await fetchChildren(folderId);
+  if (children.length > 0) {
+    throw new ApiError(409, FOLDER_NOT_EMPTY, "The folder is not empty, so it was kept.");
+  }
 }
 
 export function isPermanentOpError(error: unknown): boolean {
@@ -1198,7 +1214,13 @@ export class OpsQueue {
    * Deletes a folder and its entire descendant subtree (cancelling un-flushed local creates and
    * emitting deletes for real items that had been moved into a deleted local folder).
    */
-  async deleteFolder(folderId: string, parentId?: string, node?: DriveNode): Promise<DeleteResult> {
+  async deleteFolder(
+    folderId: string,
+    parentId?: string,
+    node?: DriveNode,
+    options?: { onlyIfEmpty?: boolean },
+  ): Promise<DeleteResult> {
+    const onlyIfEmpty = options?.onlyIfEmpty === true;
     const epoch = this.globalEpoch;
     await this.ensureHydrated(epoch);
     const existing = node ?? findNode(this.queryClient, folderId);
@@ -1231,6 +1253,7 @@ export class OpsQueue {
         targetName,
         ...(previousParentId !== undefined ? { previousParentId } : {}),
         ...(existing !== undefined ? { previousNode: existing } : {}),
+        ...(onlyIfEmpty ? { onlyIfEmpty } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -1290,6 +1313,9 @@ export class OpsQueue {
     }
 
     try {
+      if (onlyIfEmpty) {
+        await assertFolderEmpty(folderId);
+      }
       await apiDeleteFolder(folderId);
       this.onNetworkSuccess?.();
       if (this.isEpochCurrent(epoch)) {
@@ -1660,6 +1686,9 @@ export class OpsQueue {
 
         case "delete_folder": {
           try {
+            if (op.onlyIfEmpty === true) {
+              await assertFolderEmpty(op.targetId);
+            }
             await apiDeleteFolder(op.targetId);
           } catch (err) {
             if (!isNotFound(err)) {
