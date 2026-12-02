@@ -54,6 +54,7 @@ import {
 import {
   AttachmentsMoveNotices,
   dismissAttachmentsMoveNotices,
+  showAttachmentsFolderKept,
 } from "./components/MoveAttachmentsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { VaultOnboarding, VaultPickerDialog } from "./components/VaultPickerDialog";
@@ -1851,7 +1852,12 @@ export function App() {
       new OpsQueue(queryClient, syncQueue, {
         onNetworkError: () => setNetworkOffline(true),
         onNetworkSuccess: () => setNetworkOffline(false),
-        onOpDiscarded: (op) => onOpDiscardedRef.current?.(op),
+        onOpDiscarded: (op, reason) => {
+          if (reason === "folder_not_empty") {
+            showAttachmentsFolderKept(op.targetName);
+          }
+          onOpDiscardedRef.current?.(op);
+        },
       }),
   );
 

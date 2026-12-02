@@ -1567,6 +1567,12 @@ export function enqueueOrCoalesceOp(
           if (o.targetId === rootFolderId && o.kind === "delete_folder" && !isUnflushedLocalRoot) {
             alreadyHasRootDelete = true;
             activeOp = o;
+            if (o.onlyIfEmpty === true && incoming.onlyIfEmpty !== true) {
+              // An explicit delete outranks a trash-only-if-empty one queued earlier.
+              const { onlyIfEmpty: _conditional, ...unconditional } = o;
+              await db.ops.put(unconditional);
+              activeOp = unconditional;
+            }
             continue;
           }
           if (folderSet.has(o.targetId) || fileSet.has(o.targetId)) {

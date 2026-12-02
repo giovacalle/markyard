@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import type { DriveNode } from "./api";
 import { parseFolderPath } from "./folderPath";
 import type { OpsQueue } from "./opsQueue";
@@ -11,18 +11,35 @@ import {
   type VaultFolderResolution,
 } from "./vaultFolders";
 
+/** How long a cached listing is trusted to skip asking Drive (matches the folder picker's index). */
+const FRESH_LISTING_MS = 60_000;
+
+function freshListing(queryClient: QueryClient, folderId: string): DriveNode[] | undefined {
+  const state = queryClient.getQueryState<DriveNode[]>(childrenKey(folderId));
+  if (
+    state?.data === undefined ||
+    state.isInvalidated ||
+    Date.now() - state.dataUpdatedAt > FRESH_LISTING_MS
+  ) {
+    return undefined;
+  }
+  return state.data;
+}
+
 /**
  * Whether a change away from `fromPath` might have attachments to move, judged from cached
- * listings only: `false` when the old folder is known to be absent or empty, so Settings can save
- * at once without a dialog or a round trip.
+ * listings only: `false` when a fresh listing shows the old folder absent or empty, so Settings
+ * can save at once without a dialog or a round trip. Stale listings defer to Drive.
  */
 export function mayHaveAttachmentsToMove(queryClient: QueryClient, fromPath: string): boolean {
   const from = resolveVaultFolderSync(queryClient, fromPath);
   if (from.status === "missing") {
-    return false;
+    // The listing that lacks the next segment decides; the root listing for a top-level path.
+    const parentId = from.pathIds[from.pathIds.length - 1];
+    return parentId === undefined || freshListing(queryClient, parentId) === undefined;
   }
   if (from.status === "found") {
-    const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(from.folder.id));
+    const cached = freshListing(queryClient, from.folder.id);
     return cached === undefined || cached.length > 0;
   }
   // Unresolved below a loaded root: ask Drive. No root at all: there is no vault to move within.
@@ -52,6 +69,60 @@ export interface AttachmentsMoveOffer {
   plan: AttachmentsMovePlan;
   /** The new path lies inside the old folder: moving would put the folder inside itself. */
   nested: boolean;
+  /** Children left in place because another folder setting points inside them. */
+  kept: readonly KeptChild[];
+}
+
+/** Another folder setting (Styles, Templates, Daily notes) whose path runs through the old folder. */
+export interface PinnedFolder {
+  /** Shown in the dialog, e.g. "Styles folder". */
+  label: string;
+  path: string;
+}
+
+export interface KeptChild {
+  name: string;
+  label: string;
+}
+
+/**
+ * The old folder's children that hold another configured folder: `Styles` under
+ * `_attachments/Styles` stays when attachments move, or the Styles setting would point nowhere.
+ * Paths match case-insensitively, like folder resolution. A setting naming the old folder itself
+ * pins every child.
+ */
+function pinnedChildren(
+  fromPath: string,
+  children: readonly DriveNode[],
+  pinned: readonly PinnedFolder[],
+): Map<string, KeptChild> {
+  const kept = new Map<string, KeptChild>();
+  const from = parseFolderPath(fromPath);
+  if (!from.ok) {
+    return kept;
+  }
+  const fromSegments = from.segments.map((segment) => segment.toLowerCase());
+  for (const setting of pinned) {
+    const parsed = parseFolderPath(setting.path);
+    if (!parsed.ok || parsed.segments.length < fromSegments.length) {
+      continue;
+    }
+    const segments = parsed.segments.map((segment) => segment.toLowerCase());
+    if (!fromSegments.every((segment, index) => segments[index] === segment)) {
+      continue;
+    }
+    const childName = segments[fromSegments.length];
+    for (const child of children) {
+      if (
+        child.kind === "folder" &&
+        (childName === undefined || child.name.toLowerCase() === childName) &&
+        !kept.has(child.id)
+      ) {
+        kept.set(child.id, { name: child.name, label: setting.label });
+      }
+    }
+  }
+  return kept;
 }
 
 export interface AttachmentsMoveResult {
@@ -80,6 +151,7 @@ export async function inspectAttachmentsMove(
   opsQueue: OpsQueue,
   fromPath: string,
   toPath: string,
+  options?: { pinned?: readonly PinnedFolder[] },
 ): Promise<AttachmentsMoveOffer | null> {
   const from = await resolveVaultFolder(queryClient, fromPath, { opsQueue });
   if (from.status !== "found") {
@@ -92,7 +164,11 @@ export async function inspectAttachmentsMove(
   }
   let children: DriveNode[];
   try {
-    children = await loadFolderChildren(queryClient, folder.id, { opsQueue });
+    // Count what Drive holds now when online (an offline forced fetch would pause, not fail).
+    children = await loadFolderChildren(queryClient, folder.id, {
+      opsQueue,
+      force: onlineManager.isOnline(),
+    });
   } catch {
     const cached = queryClient.getQueryData<DriveNode[]>(childrenKey(folder.id));
     if (cached === undefined) {
@@ -100,7 +176,9 @@ export async function inspectAttachmentsMove(
     }
     children = cached;
   }
-  if (children.length === 0) {
+  const kept = pinnedChildren(fromPath, children, options?.pinned ?? []);
+  const movable = children.filter((child) => !kept.has(child.id));
+  if (movable.length === 0) {
     return null;
   }
 
@@ -114,9 +192,11 @@ export async function inspectAttachmentsMove(
     toPath,
     folder,
     parentId,
-    count: children.length,
-    plan: planFor(to, toPath, children),
+    count: movable.length,
+    // Kept children stay in the old folder, so it cannot move as a whole.
+    plan: kept.size > 0 ? { kind: "merge", children: movable } : planFor(to, toPath, children),
     nested,
+    kept: [...kept.values()],
   };
 }
 
@@ -245,6 +325,9 @@ async function merge(
   let keptOldFolder: AttachmentsMoveResult["keptOldFolder"] = null;
   if (failed.length > 0) {
     keptOldFolder = "failed";
+  } else if (offer.kept.length > 0) {
+    // Another configured folder lives in it, so it can never be empty.
+    keptOldFolder = "not_empty";
   } else {
     try {
       const trashed = await opsQueue.deleteFolder(offer.folder.id, offer.parentId, offer.folder, {

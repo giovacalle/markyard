@@ -1,11 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
-  Dialog,
-  DialogBackdrop,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@ui-sdk/react/dialog";
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@ui-sdk/react/alert-dialog";
 import {
   createToaster,
   Toast,
@@ -20,6 +20,7 @@ import {
   retryOffer,
   runAttachmentsMove,
 } from "../attachmentsMove";
+import { useId } from "react";
 import type { OpsQueue } from "../opsQueue";
 import { CloseIcon } from "./icons";
 
@@ -42,13 +43,14 @@ export function MoveAttachmentsDialog({
   offer: AttachmentsMoveOffer | null;
   onChoose: (choice: MoveAttachmentsChoice) => void;
 }) {
+  const nestedId = useId();
   if (offer === null) {
     return null;
   }
   const items = `${offer.count} item${offer.count === 1 ? "" : "s"}`;
   const them = offer.count === 1 ? "it" : "them";
   return (
-    <Dialog
+    <AlertDialog
       open
       onOpenChange={(open) => {
         if (!open) {
@@ -56,19 +58,31 @@ export function MoveAttachmentsDialog({
         }
       }}
     >
-      <DialogBackdrop className="fixed inset-0 z-50 bg-neutral-950/30" />
-      <DialogContent className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-neutral-200 bg-white p-6 text-neutral-900 shadow-xl outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100">
+      <AlertDialogBackdrop className="fixed inset-0 z-50 bg-neutral-950/30" />
+      <AlertDialogContent className="fixed top-1/2 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-neutral-200 bg-white p-6 text-neutral-900 shadow-xl outline-none dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100">
         <div className="space-y-4">
           <div className="space-y-1">
-            <DialogTitle className="text-base font-semibold">Move attachments?</DialogTitle>
-            <DialogDescription className="text-sm text-neutral-500 dark:text-neutral-400">
+            <AlertDialogTitle className="text-base font-semibold">
+              Move attachments?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm text-neutral-500 dark:text-neutral-400">
               <code className={PATH_CLASS}>{offer.fromPath}</code> has {items}. Move {them} to{" "}
               <code className={PATH_CLASS}>{offer.toPath}</code>? Notes keep showing {them} either
               way.
-            </DialogDescription>
+            </AlertDialogDescription>
           </div>
+          {offer.kept.length > 0 && (
+            <ul className="space-y-0.5 text-sm text-neutral-600 dark:text-neutral-300">
+              {offer.kept.map((child) => (
+                <li key={child.name}>
+                  <code className={PATH_CLASS}>{child.name}</code> stays: it holds your{" "}
+                  {child.label}.
+                </li>
+              ))}
+            </ul>
+          )}
           {offer.nested && (
-            <p className="text-sm text-amber-700 dark:text-amber-400">
+            <p id={nestedId} className="text-sm text-amber-700 dark:text-amber-400">
               The new folder is inside the old one, so {offer.count === 1 ? "it" : "they"} cannot be
               moved there.
             </p>
@@ -83,6 +97,7 @@ export function MoveAttachmentsDialog({
             <button
               type="button"
               disabled={offer.nested}
+              aria-describedby={offer.nested ? nestedId : undefined}
               onClick={() => onChoose("move")}
               className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
             >
@@ -90,14 +105,19 @@ export function MoveAttachmentsDialog({
             </button>
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
 /** App-wide queue for move notices: a move outlives the Settings dialog that started it. */
 const notices = createToaster({ duration: 6000 });
 let runs = 0;
+
+/** Reports that a queued trash of the old attachments folder stood down: Drive still lists items in it. */
+export function showAttachmentsFolderKept(folderName: string): void {
+  notices.warning(`Kept ${folderName}: it is not empty`, { duration: Infinity });
+}
 
 /** Closes every move notice, e.g. when they no longer describe the current vault. */
 export function dismissAttachmentsMoveNotices(): void {

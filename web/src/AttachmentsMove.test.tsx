@@ -167,7 +167,7 @@ async function changeAttachmentsPath(settings: HTMLElement, next: string) {
 }
 
 function moveDialog(): Promise<HTMLElement> {
-  return screen.findByRole("dialog", { name: "Move attachments?" });
+  return screen.findByRole("alertdialog", { name: "Move attachments?" });
 }
 
 describe("moving attachments when the Attachments path changes", () => {
@@ -183,7 +183,9 @@ describe("moving attachments when the Attachments path changes", () => {
     await changeAttachmentsPath(settings, "Assets/Images");
 
     await vi.waitFor(() => expect(getSettings().attachmentsFolder).toBe("Assets/Images"));
-    expect(screen.queryByRole("dialog", { name: "Move attachments?" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("alertdialog", { name: "Move attachments?" }),
+    ).not.toBeInTheDocument();
   });
 
   it("saves without asking when the old folder does not exist", async () => {
@@ -195,7 +197,9 @@ describe("moving attachments when the Attachments path changes", () => {
     await changeAttachmentsPath(settings, "Media");
 
     await vi.waitFor(() => expect(getSettings().attachmentsFolder).toBe("Media"));
-    expect(screen.queryByRole("dialog", { name: "Move attachments?" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("alertdialog", { name: "Move attachments?" }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the count and both paths; Cancel keeps the old setting", async () => {
@@ -216,7 +220,9 @@ describe("moving attachments when the Attachments path changes", () => {
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await vi.waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Move attachments?" })).not.toBeInTheDocument(),
+      expect(
+        screen.queryByRole("alertdialog", { name: "Move attachments?" }),
+      ).not.toBeInTheDocument(),
     );
     expect(getSettings().attachmentsFolder).toBe("_attachments");
     await vi.waitFor(() =>
@@ -240,7 +246,9 @@ describe("moving attachments when the Attachments path changes", () => {
     );
 
     await vi.waitFor(() => expect(getSettings().attachmentsFolder).toBe("Media"));
-    expect(screen.queryByRole("dialog", { name: "Move attachments?" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("alertdialog", { name: "Move attachments?" }),
+    ).not.toBeInTheDocument();
     expect(calls).toEqual([]);
   });
 
@@ -467,13 +475,101 @@ describe("moving attachments when the Attachments path changes", () => {
       { failMove: new Set(["img-2"]) },
     );
     setOnline(true);
-    await vi.waitFor(() => expect(calls).toEqual(["move:img-1:media", "move-failed:img-2"]));
-    // The trash step checks Drive at replay time and finds dog.jpg still there.
+    // The trash step checks Drive at replay time, finds dog.jpg still there and stands down:
+    // the folder comes back in the tree and a notice says why it was kept.
+    expect(await screen.findByText("Kept _attachments: it is not empty")).toBeInTheDocument();
     await vi.waitFor(async () => {
       const ops = await readAllPendingOps();
-      expect(ops.map((op) => op.kind)).toEqual(["move_file", "delete_folder"]);
+      expect(ops.map((op) => op.kind)).toEqual(["move_file"]);
     });
-    expect(calls).not.toContain("trash:att");
+    expect(screen.getByRole("treeitem", { name: /_attachments/ })).toBeInTheDocument();
+    expect(calls).toEqual(["move:img-1:media", "move-failed:img-2"]);
+  });
+
+  it("asks Drive again when the cached empty listing of the old folder is stale", async () => {
+    const { children, listed } = drive({
+      "root-id": [node("att", "_attachments", "folder")],
+      att: [],
+    });
+    render(<App />);
+    await screen.findByText("_attachments");
+    fireEvent.click(screen.getByText("_attachments"));
+    await vi.waitFor(() => expect(listed).toContain("att"));
+
+    // Another device adds attachments; the empty listing here is now minutes old.
+    children.set("att", IMAGES);
+    const later = Date.now() + 5 * 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+
+    const settings = await openVaultSettings();
+    await changeAttachmentsPath(settings, "Media");
+    expect(await moveDialog()).toHaveTextContent("has 2 items");
+    expect(getSettings().attachmentsFolder).toBe("_attachments");
+  });
+
+  it("holds the field read-only while Drive is checked, and settles a closed Settings as Cancel", async () => {
+    drive({
+      "root-id": [node("att", "_attachments", "folder")],
+      att: IMAGES,
+    });
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/api/folders/att/children", async () => {
+        await gate;
+        return HttpResponse.json({ nodes: IMAGES });
+      }),
+    );
+    render(<App />);
+    await screen.findByText("_attachments");
+
+    const settings = await openVaultSettings();
+    await changeAttachmentsPath(settings, "Media");
+    const input = within(settings).getByLabelText("Attachments folder");
+    await vi.waitFor(() => expect(input).toHaveAttribute("readonly"));
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input).toHaveValue("Media");
+
+    fireEvent.click(within(settings).getByRole("button", { name: "Close settings" }));
+    release();
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("alertdialog", { name: "Move attachments?" })).toBeNull();
+    expect(getSettings().attachmentsFolder).toBe("_attachments");
+  });
+
+  it("leaves other configured folders inside the old folder where they are", async () => {
+    localStorage.setItem(
+      "markyard:settings",
+      JSON.stringify({ stylesFolder: "_attachments/Styles" }),
+    );
+    const { calls } = drive({
+      "root-id": [node("att", "_attachments", "folder"), node("media", "Media", "folder")],
+      att: [...IMAGES, node("styles", "styles", "folder")],
+      media: [],
+    });
+    render(<App />);
+    await screen.findByText("_attachments");
+
+    const settings = await openVaultSettings();
+    await changeAttachmentsPath(settings, "Assets");
+    const dialog = await moveDialog();
+    expect(dialog).toHaveTextContent("has 2 items");
+    expect(dialog).toHaveTextContent("styles stays: it holds your Styles folder.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move" }));
+
+    expect(
+      await screen.findByText(
+        "Moved 2 attachments to Assets. The old folder was kept: it is not empty.",
+      ),
+    ).toBeInTheDocument();
+    expect(calls).toEqual([
+      "create:root-id:Assets",
+      "move:img-1:new-folder-1",
+      "move:img-2:new-folder-1",
+    ]);
   });
 
   it("does not offer Move when the new path is inside the old folder", async () => {
@@ -488,7 +584,9 @@ describe("moving attachments when the Attachments path changes", () => {
     await changeAttachmentsPath(settings, "_attachments/Images");
     const dialog = await moveDialog();
     expect(dialog).toHaveTextContent("The new folder is inside the old one");
-    expect(within(dialog).getByRole("button", { name: "Move" })).toBeDisabled();
+    const move = within(dialog).getByRole("button", { name: "Move" });
+    expect(move).toBeDisabled();
+    expect(move).toHaveAccessibleDescription(/inside the old one/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Leave them where they are" }));
     await vi.waitFor(() => expect(getSettings().attachmentsFolder).toBe("_attachments/Images"));
     expect(calls).toEqual([]);

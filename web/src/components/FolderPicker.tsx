@@ -60,8 +60,10 @@ export function FolderPicker({
   const [draft, setDraft] = useState<string | null>(null);
   const [fieldAnchor, setFieldAnchor] = useState<HTMLDivElement | null>(null);
   const lastCloseReasonRef = useRef<string | null>(null);
-  // A `beforeSave` still deciding: further commits (blur after Enter) are ignored meanwhile.
+  // A `beforeSave` still deciding: the field is read-only and further commits (blur after
+  // Enter) are ignored meanwhile, so the value being decided is the one that is saved.
   const decidingRef = useRef(false);
+  const [deciding, setDeciding] = useState(false);
 
   const options = useMemo(
     () => folderPaths.filter((path) => parseFolderSetting(settingKey, path).ok),
@@ -94,10 +96,12 @@ export function FolderPicker({
       return true;
     }
     decidingRef.current = true;
+    setDeciding(true);
     decision
       .then(save, () => save(false))
       .finally(() => {
         decidingRef.current = false;
+        setDeciding(false);
       });
     return true;
   };
@@ -119,12 +123,15 @@ export function FolderPicker({
     <div className="space-y-1">
       <Combobox
         allowCustomValue
+        readOnly={deciding}
         open={open}
         onOpenChange={(nextOpen, details) => {
           if (!nextOpen) {
             lastCloseReasonRef.current = details.reason;
             if (details.reason === "escape-key") {
-              setDraft(null);
+              if (!decidingRef.current) {
+                setDraft(null);
+              }
             } else if (
               (details.reason === "focus-out" || details.reason === "outside-press") &&
               draft !== null
@@ -177,6 +184,7 @@ export function FolderPicker({
           <div ref={setFieldAnchor} className="relative flex min-w-0 flex-1 items-center">
             <ComboboxInput
               placeholder={placeholder}
+              aria-busy={deciding || undefined}
               aria-invalid={error !== null}
               aria-describedby={error !== null ? errorId : help ? helpId : undefined}
               onBlur={(event) => {

@@ -31,6 +31,7 @@ import { useOptionalOpsQueue } from "../opsQueue";
 import {
   DEFAULT_SETTINGS,
   type DefaultMode,
+  getSettings,
   type LayoutPreference,
   updateSettings,
   useSettings,
@@ -360,6 +361,16 @@ function useAttachmentsMoveOffer(saved: string): {
   const opsQueue = useOptionalOpsQueue();
   const [offer, setOffer] = useState<AttachmentsMoveOffer | null>(null);
   const settle = useRef<((save: boolean) => void) | null>(null);
+  const mounted = useRef(true);
+  // Settings closing mid-decision counts as Cancel: the old setting stays.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      settle.current?.(false);
+      settle.current = null;
+    };
+  }, []);
 
   const choose = (choice: MoveAttachmentsChoice) => {
     const current = offer;
@@ -378,8 +389,17 @@ function useAttachmentsMoveOffer(saved: string): {
     if (!mayHaveAttachmentsToMove(client, saved)) {
       return true;
     }
-    return inspectAttachmentsMove(client, opsQueue, saved, next).then(
+    const { dailyNotesFolder, templatesFolder, stylesFolder } = getSettings();
+    const pinned = [
+      { label: "Styles folder", path: stylesFolder },
+      { label: "Templates folder", path: templatesFolder },
+      { label: "Daily notes folder", path: dailyNotesFolder },
+    ];
+    return inspectAttachmentsMove(client, opsQueue, saved, next, { pinned }).then(
       (found) => {
+        if (!mounted.current) {
+          return false;
+        }
         if (found === null) {
           return true;
         }
