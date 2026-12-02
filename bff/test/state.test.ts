@@ -139,6 +139,26 @@ describe("state with STATE_DB", () => {
       state: { rootFolderId: null, dailyNotesFolder: "Daily" },
       updatedAt: 8,
     });
+
+    const nested = await send(
+      await putState({
+        state: {
+          dailyNotesFolder: " / Journal / Daily / ",
+          templatesFolder: "/Meta/Templates/",
+        },
+        updatedAt: 9,
+      }),
+      { stateDb: db },
+    );
+    expect(nested.status).toBe(200);
+    expect(await nested.json()).toEqual({
+      enabled: true,
+      state: {
+        dailyNotesFolder: "Journal/Daily",
+        templatesFolder: "Meta/Templates",
+      },
+      updatedAt: 9,
+    });
   });
 
   it("empty_user_reads_nulls", async () => {
@@ -221,8 +241,16 @@ describe("state with STATE_DB", () => {
       ["attachments slash", { state: { attachmentsFolder: "a/b" }, updatedAt: 1 }],
       ["attachments dotdot", { state: { attachmentsFolder: ".." }, updatedAt: 1 }],
       ["attachments blank", { state: { attachmentsFolder: "  " }, updatedAt: 1 }],
-      ["daily slash", { state: { dailyNotesFolder: "x/y" }, updatedAt: 1 }],
+      ["daily empty segment", { state: { dailyNotesFolder: "x//y" }, updatedAt: 1 }],
+      ["daily dotdot", { state: { dailyNotesFolder: "x/../y" }, updatedAt: 1 }],
+      [
+        "daily overlong segment",
+        { state: { dailyNotesFolder: `a/${"x".repeat(256)}` }, updatedAt: 1 },
+      ],
       ["templates empty", { state: { templatesFolder: "" }, updatedAt: 1 }],
+      ["templates slashes only", { state: { templatesFolder: "///" }, updatedAt: 1 }],
+      ["templates empty segment", { state: { templatesFolder: "Meta//Templates" }, updatedAt: 1 }],
+      ["templates dot", { state: { templatesFolder: "Meta/." }, updatedAt: 1 }],
       ["templates number", { state: { templatesFolder: 3 }, updatedAt: 1 }],
       ["styles empty", { state: { stylesFolder: "" }, updatedAt: 1 }],
       ["styles blank", { state: { stylesFolder: "  " }, updatedAt: 1 }],

@@ -2,7 +2,7 @@
 // rules: what a valid state is, how a stored row and a `PUT` body decode. No I/O here.
 
 import { isValidId } from "./drive.ts";
-import { folderNameProblem, rustTrim } from "./folders.ts";
+import { folderNameProblem, parseFolderPath, rustTrim } from "./folders.ts";
 import { isU64, parseJson } from "./session.ts";
 
 /** The largest `PUT /api/state` body accepted, in bytes. */
@@ -28,8 +28,9 @@ export interface UserState {
   readonly attachmentsFolder?: string;
   /** Whether the root attachments folder is shown in the tree and folder pickers. */
   readonly showAttachmentsFolder?: boolean;
-  /** Where daily notes go: `""` is the vault root, otherwise a folder directly under it. */
+  /** Where daily notes go: `""` is the vault root, otherwise a vault-relative folder path. */
   readonly dailyNotesFolder?: string;
+  /** Vault-relative folder path whose notes provide templates. */
   readonly templatesFolder?: string;
   /** The folder directly under the vault root whose notes provide custom CSS. */
   readonly stylesFolder?: string;
@@ -64,19 +65,23 @@ const FLAGS = [
   "linkPreviewsEnabled",
   "customCss",
 ] as const;
-/** Folder-name settings; only `dailyNotesFolder` may be `""` (the vault root). */
+/** Folder settings: `[key, allowEmpty, allowPath]`. Only `dailyNotesFolder` may be `""`. */
 const FOLDER_SETTINGS = [
-  ["attachmentsFolder", false],
-  ["dailyNotesFolder", true],
-  ["templatesFolder", false],
-  ["stylesFolder", false],
+  ["attachmentsFolder", false, false],
+  ["dailyNotesFolder", true, true],
+  ["templatesFolder", false, true],
+  ["stylesFolder", false, false],
 ] as const;
 
 const isDriveId = (u: unknown): u is string => typeof u === "string" && isValidId(u);
 
-/** A folder-name setting trimmed, or `undefined` when it is not a valid folder name. */
-const folderSetting = (u: unknown, allowEmpty: boolean): string | undefined => {
+/** A folder setting normalized, or `undefined` when it is not a valid folder name/path. */
+const folderSetting = (u: unknown, allowEmpty: boolean, allowPath: boolean): string | undefined => {
   if (typeof u !== "string") return undefined;
+  if (allowPath) {
+    const parsed = parseFolderPath(u, { allowEmpty });
+    return parsed.ok ? parsed.normalized : undefined;
+  }
   const name = rustTrim(u);
   if (name === "" && allowEmpty) return name;
   return folderNameProblem(name) === undefined ? name : undefined;
@@ -116,10 +121,10 @@ export const decodeUserState = (value: unknown): UserState | undefined => {
     out.rootFolderId = root;
   }
 
-  for (const [key, allowEmpty] of FOLDER_SETTINGS) {
+  for (const [key, allowEmpty, allowPath] of FOLDER_SETTINGS) {
     const v = value[key];
     if (v === undefined) continue;
-    const name = folderSetting(v, allowEmpty);
+    const name = folderSetting(v, allowEmpty, allowPath);
     if (name === undefined) return undefined;
     out[key] = name;
   }

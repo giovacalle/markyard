@@ -208,4 +208,60 @@ describe("NewFromTemplateDialog", () => {
     );
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("loads templates from a nested vault-relative Templates folder (case-insensitive, unexpanded parent)", async () => {
+    updateSettings({ templatesFolder: "meta/templates" });
+    // Root has Meta, but Meta's listing is not yet cached: resolver fetches it on demand.
+    const queryClient = makeQueryClient([node("meta-dir", "Meta", "folder")]);
+    server.use(
+      http.get("/api/folders/meta-dir/children", () =>
+        HttpResponse.json({ nodes: [node("tpl-dir", "Templates", "folder")] }),
+      ),
+      http.get("/api/folders/tpl-dir/children", () =>
+        HttpResponse.json({ nodes: [node("tpl-note", "Brief.md", "markdown")] }),
+      ),
+      http.get(
+        "/api/files/tpl-note/content",
+        () =>
+          new HttpResponse("# Brief: {{title}}\n", {
+            status: 200,
+            headers: { ETag: '"etag-brief"' },
+          }),
+      ),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          folders: [
+            { id: "meta-dir", name: "Meta", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "tpl-dir", name: "Templates", parentId: "meta-dir", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+    );
+
+    const onClose = vi.fn();
+    const onCreate = vi.fn<(req: NewFromTemplateRequest) => Promise<void>>().mockResolvedValue();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <NewFromTemplateDialog open rootFolder={ROOT} onClose={onClose} onCreate={onCreate} />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "New note from template" });
+    const templateTrigger = await within(dialog).findByRole("combobox", { name: "Template" });
+    expect(templateTrigger).toHaveTextContent("Brief");
+
+    fireEvent.change(within(dialog).getByLabelText("Title"), { target: { value: "Q1 Goals" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create note" }));
+
+    await waitFor(() =>
+      expect(onCreate).toHaveBeenCalledWith({
+        folder: { id: ROOT.id, name: ROOT.name },
+        name: "Q1 Goals.md",
+        content: "# Brief: Q1 Goals\n",
+        initialCursor: "# Brief: Q1 Goals\n".length,
+      }),
+    );
+  });
 });

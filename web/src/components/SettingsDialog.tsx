@@ -11,6 +11,7 @@ import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab, TabsTabIcon } from "@ui-sdk/react/tabs";
 import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useCustomCssStatus } from "../customCss";
+import { parseFolderPath } from "../folderPath";
 import {
   type AppSettings,
   DEFAULT_SETTINGS,
@@ -44,19 +45,21 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 const INPUT_CLASS =
   "w-full rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm placeholder:text-neutral-400 focus:border-blue-500 focus:outline-2 focus:outline-blue-500/30 aria-invalid:border-red-500 dark:border-neutral-700 dark:bg-neutral-950 dark:placeholder:text-neutral-500";
 
-/** A folder-name setting: edited as a draft, saved on blur or Enter when valid. */
+/** A folder setting: edited as a draft, saved on blur or Enter when valid. */
 function FolderField({
   settingKey,
   label,
   placeholder,
   help,
   allowEmpty = false,
+  allowPath = false,
 }: {
   settingKey: FolderKey;
   label: string;
   placeholder?: string;
   help?: string;
   allowEmpty?: boolean;
+  allowPath?: boolean;
 }) {
   const settings = useSettings();
   const saved = settings[settingKey];
@@ -66,11 +69,20 @@ function FolderField({
   const errorId = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const value = draft ?? saved;
-  const error = draft === null ? null : validateFolderSetting(draft, { allowEmpty });
+  const parsedPath = draft !== null && allowPath ? parseFolderPath(draft, { allowEmpty }) : null;
+  const error =
+    draft === null
+      ? null
+      : parsedPath !== null
+        ? parsedPath.ok
+          ? null
+          : parsedPath.error
+        : validateFolderSetting(draft, { allowEmpty });
 
   const commit = () => {
     if (draft !== null && error === null) {
-      updateSettings({ [settingKey]: draft.trim() } as Partial<AppSettings>);
+      const normalized = parsedPath?.ok ? parsedPath.normalized : draft.trim();
+      updateSettings({ [settingKey]: normalized } as Partial<AppSettings>);
       setDraft(null);
     }
   };
@@ -444,14 +456,16 @@ function SettingsBody({
         settingKey="dailyNotesFolder"
         label="Daily notes folder"
         placeholder="Vault root (leave empty)"
-        help="e.g. Daily — created automatically if missing"
+        help="e.g. Daily or Journal/Daily — created automatically if missing"
         allowEmpty
+        allowPath
       />
       <FolderField
         settingKey="templatesFolder"
         label="Templates folder"
         placeholder={DEFAULT_SETTINGS.templatesFolder}
-        help="Notes here become / templates; Daily.md shapes new daily notes."
+        help="e.g. Templates or Meta/Templates. Notes here become / templates; Daily.md shapes new daily notes."
+        allowPath
       />
     </>
   );

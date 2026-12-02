@@ -14,7 +14,7 @@ import {
   todayNoteName,
 } from "./commandSearch";
 import { clearLocalCache, writeCachedFile } from "./localCache";
-import { updateSettings } from "./settings";
+import { resetSettings, updateSettings } from "./settings";
 
 const server = setupServer();
 
@@ -24,6 +24,7 @@ beforeAll(() => {
 
 afterEach(async () => {
   server.resetHandlers();
+  resetSettings();
   history.replaceState(null, "", "/");
   clearRecentFiles();
   window.localStorage.clear();
@@ -832,5 +833,76 @@ describe("Command Palette (Cmd+K)", () => {
     expect(posts).toEqual([
       { folderId: "proj-dir", name: "Launch Plan.md", content: expectedBody },
     ]);
+  });
+
+  it("opens 'New note from template…' with a nested Templates folder path", async () => {
+    updateSettings({ templatesFolder: "Meta/Templates" });
+    const posts: { folderId: string; name: string; content: string }[] = [];
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/:id/children", ({ params }) => {
+        if (params.id === "root-id") {
+          return HttpResponse.json({
+            nodes: [node("meta-dir", "Meta", "folder"), node("a-id", "alpha.md", "markdown")],
+          });
+        }
+        if (params.id === "meta-dir") {
+          return HttpResponse.json({
+            nodes: [node("tpl-dir", "Templates", "folder")],
+          });
+        }
+        if (params.id === "tpl-dir") {
+          return HttpResponse.json({
+            nodes: [node("tpl-adr", "ADR.md", "markdown")],
+          });
+        }
+        return HttpResponse.json({ nodes: [] });
+      }),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          folders: [
+            { id: "meta-dir", name: "Meta", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "tpl-dir", name: "Templates", parentId: "meta-dir", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+      http.get("/api/files/tpl-adr/content", () => contentResponse("# ADR: {{title}}\n")),
+      http.get("/api/search", () => HttpResponse.json({ results: [] })),
+      http.post("/api/folders/:id/files", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string; content: string };
+        posts.push({ folderId: String(params.id), name: body.name, content: body.content });
+        return HttpResponse.json(node("new-adr-id", body.name, "markdown"), {
+          status: 201,
+          headers: { ETag: '"etag-adr"' },
+        });
+      }),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /alpha\.md/ });
+
+    pressCmdK();
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), {
+      target: { value: "from template" },
+    });
+    const option = within(palette).getByRole("option", { name: /New note from template…/ });
+    expect(option).toHaveTextContent("From Meta/Templates");
+    fireEvent.click(option);
+
+    const tplDialog = await screen.findByRole("dialog", { name: "New note from template" });
+    expect(await within(tplDialog).findByRole("combobox", { name: "Template" })).toHaveTextContent(
+      "ADR",
+    );
+    fireEvent.change(within(tplDialog).getByLabelText("Title"), { target: { value: "Storage" } });
+    fireEvent.click(within(tplDialog).getByRole("button", { name: "Create note" }));
+
+    await vi.waitFor(() => {
+      expect(posts).toEqual([
+        { folderId: "root-id", name: "Storage.md", content: "# ADR: Storage\n" },
+      ]);
+    });
   });
 });

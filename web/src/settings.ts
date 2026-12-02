@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { MAX_FOLDER_NAME_BYTES, parseFolderPath } from "./folderPath";
 import { syncThemeColor } from "./theme";
 
 // App-wide settings edited in the Settings dialog: vault folder names and editor defaults.
@@ -15,9 +16,9 @@ export interface AppSettings {
   attachmentsFolder: string;
   /** Whether the root attachments folder is shown in the file tree, move picker and command palette. */
   showAttachmentsFolder: boolean;
-  /** Root subfolder for daily notes; empty means the vault root. */
+  /** Vault-relative folder path for daily notes (e.g. `Daily` or `Journal/Daily`); empty means the vault root. */
   dailyNotesFolder: string;
-  /** Root subfolder whose notes are templates. */
+  /** Vault-relative folder path whose notes are templates (e.g. `Templates` or `Meta/Templates`). */
   templatesFolder: string;
   /** Root subfolder whose notes provide custom CSS. */
   stylesFolder: string;
@@ -82,9 +83,7 @@ export function pickSyncedSettings(settings: Partial<AppSettings>): Partial<Sync
   return out;
 }
 
-const MAX_NAME_BYTES = 255;
-
-/** Why `name` cannot be a vault subfolder name, or `null` when it can. */
+/** Why `name` cannot be a single vault subfolder name, or `null` when it can. */
 export function validateFolderSetting(
   name: string,
   { allowEmpty = false }: { allowEmpty?: boolean } = {},
@@ -99,7 +98,7 @@ export function validateFolderSetting(
   if (trimmed === "." || trimmed === "..") {
     return "“.” and “..” are not valid folder names.";
   }
-  if (new TextEncoder().encode(trimmed).length > MAX_NAME_BYTES) {
+  if (new TextEncoder().encode(trimmed).length > MAX_FOLDER_NAME_BYTES) {
     return "This folder name is too long.";
   }
   return null;
@@ -133,21 +132,26 @@ export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
   }
   const input = raw as Record<string, unknown>;
   const out: Partial<AppSettings> = {};
-  const folder = (
-    key: "attachmentsFolder" | "dailyNotesFolder" | "templatesFolder" | "stylesFolder",
-  ) => {
+  const folderName = (key: "attachmentsFolder" | "stylesFolder") => {
     const value = input[key];
-    if (
-      typeof value === "string" &&
-      validateFolderSetting(value, { allowEmpty: key === "dailyNotesFolder" }) === null
-    ) {
+    if (typeof value === "string" && validateFolderSetting(value) === null) {
       out[key] = value.trim();
     }
   };
-  folder("attachmentsFolder");
-  folder("dailyNotesFolder");
-  folder("templatesFolder");
-  folder("stylesFolder");
+  const folderPath = (key: "dailyNotesFolder" | "templatesFolder", allowEmpty: boolean) => {
+    const value = input[key];
+    if (typeof value !== "string") {
+      return;
+    }
+    const parsed = parseFolderPath(value, { allowEmpty });
+    if (parsed.ok) {
+      out[key] = parsed.normalized;
+    }
+  };
+  folderName("attachmentsFolder");
+  folderPath("dailyNotesFolder", true);
+  folderPath("templatesFolder", false);
+  folderName("stylesFolder");
   if (typeof input.customCss === "boolean") {
     out.customCss = input.customCss;
   }

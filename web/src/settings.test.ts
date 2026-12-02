@@ -85,6 +85,44 @@ describe("settings store", () => {
     expect(getSettings().stylesFolder).toBe("theme");
   });
 
+  it("accepts and normalizes vault-relative paths for templatesFolder and dailyNotesFolder", () => {
+    updateSettings({
+      templatesFolder: " / Meta / Templates / ",
+      dailyNotesFolder: "/Journal/Daily/",
+    });
+    expect(getSettings()).toMatchObject({
+      templatesFolder: "Meta/Templates",
+      dailyNotesFolder: "Journal/Daily",
+    });
+
+    resetSettings({ keepStorage: true });
+    expect(getSettings()).toMatchObject({
+      templatesFolder: "Meta/Templates",
+      dailyNotesFolder: "Journal/Daily",
+    });
+
+    // Leading/trailing-only slash normalizes to vault root for dailyNotesFolder, invalid for templatesFolder.
+    updateSettings({ dailyNotesFolder: "/", templatesFolder: "/" });
+    expect(getSettings()).toMatchObject({
+      dailyNotesFolder: "",
+      templatesFolder: "Meta/Templates",
+    });
+
+    // Invalid paths (empty middle segment, dot segments, >255 byte segment) are ignored.
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        templatesFolder: "Meta//Templates",
+        dailyNotesFolder: "Journal/../Daily",
+      }),
+    );
+    resetSettings({ keepStorage: true });
+    expect(getSettings()).toMatchObject({
+      templatesFolder: "Templates",
+      dailyNotesFolder: "",
+    });
+  });
+
   it("persists and sanitizes stylesFolder and customCss across reloads", () => {
     updateSettings({ stylesFolder: "CustomTheme", customCss: false });
     expect(getSettings()).toMatchObject({ stylesFolder: "CustomTheme", customCss: false });

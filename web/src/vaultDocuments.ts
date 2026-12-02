@@ -1,19 +1,25 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { type DriveNode, fetchChildren, fetchContent } from "./api";
+import { type DriveNode, fetchContent } from "./api";
 import {
   readAllCachedFiles,
   readAllPendingWrites,
   readCachedFilesByIds,
   readPendingWritesByIds,
-  writeCachedFolder,
   writeCachedRemoteFile,
 } from "./localCache";
 import { isLocalId } from "./localIds";
+import type { OpsQueue } from "./opsQueue";
 import type { SyncQueue } from "./syncQueue";
-import { isTemplatesFolder, type TemplateNote } from "./templates";
+import type { TemplateNote } from "./templates";
 import { childrenKey, collectIndexedTree } from "./treeCache";
+import {
+  isListingStale,
+  loadFolderChildren,
+  resolveVaultFolder,
+  type VaultFolderResolution,
+} from "./vaultFolders";
 import type { VaultNote } from "./wikilinks";
 
 /** A note known from the tree cache, with the folder that lists it. */
@@ -116,73 +122,92 @@ export interface RootFolderNotesResult {
   notes: TemplateNote[];
 }
 
+export interface FolderNotesResult extends RootFolderNotesResult {
+  resolution: VaultFolderResolution;
+}
+
 export interface ReadRootFolderNotesOptions {
   signal?: AbortSignal;
   /** File ids to fetch fresh from Drive even when a local copy exists (unless a write is pending). */
   forceIds?: ReadonlySet<string>;
   /** Wraps synchronous `queryClient.setQueryData` writes made while reading notes. */
   onCacheWrite?: (write: () => void) => void;
+  /** When provided, newly fetched listings are overlaid with pending offline ops. */
+  opsQueue?: OpsQueue;
+  /** When true, return `"unknown"` instead of fetching if the root listing is not loaded yet. */
+  requireRootListing?: boolean;
 }
 
 /**
- * Reads every `.md` note in the root subfolder `folderName` (case-insensitive).
+ * Reads every `.md` note in the vault-relative folder `folderPath` (case-insensitive per segment,
+ * exact case preferred).
  *
- * `state` is `"known"` only when either (a) the root listing is loaded and the folder does not
- * exist, or (b) the folder is listed and every `.md` note's text was obtained. Any unlisted root
- * or folder, offline uncached note, or failed content fetch answers `"unknown"` so callers like
+ * `state` is `"known"` only when either (a) the path resolved to `"missing"`, or (b) the folder is
+ * listed and every `.md` note's text was obtained. Any unlisted folder offline, failed listing
+ * fetch, offline uncached note, or failed content fetch answers `"unknown"` so callers like
  * custom CSS keep their cached output instead of wiping it.
  */
-export async function readRootFolderNotes(
+export async function readFolderNotes(
   queryClient: QueryClient,
-  folderName: string,
+  folderPath: string,
   options?: ReadRootFolderNotesOptions,
-): Promise<RootFolderNotesResult> {
+): Promise<FolderNotesResult> {
   const signal = options?.signal;
   const forceIds = options?.forceIds;
   const writeCache = options?.onCacheWrite ?? ((write: () => void) => write());
-  const root = queryClient.getQueryData<DriveNode>(["root"]);
-  if (root === undefined) {
-    return { state: "unknown", notes: [] };
+  const online = typeof navigator === "undefined" || navigator.onLine !== false;
+
+  const resolution = await resolveVaultFolder(queryClient, folderPath, {
+    signal,
+    opsQueue: options?.opsQueue,
+    onCacheWrite: options?.onCacheWrite,
+    online,
+    requireRootListing: options?.requireRootListing,
+  });
+  if (resolution.status === "unknown") {
+    return { state: "unknown", notes: [], resolution };
   }
-  const rootList = queryClient.getQueryData<DriveNode[]>(childrenKey(root.id));
-  if (rootList === undefined) {
-    return { state: "unknown", notes: [] };
-  }
-  const folder = rootList.find(
-    (node) => node.kind === "folder" && isTemplatesFolder([node.name], folderName),
-  );
-  if (folder === undefined) {
-    return { state: "known", notes: [] };
+  if (resolution.status === "missing") {
+    return { state: "known", notes: [], resolution };
   }
 
-  const online = typeof navigator === "undefined" || navigator.onLine !== false;
+  const folder = resolution.folder;
   let folderChildren = queryClient.getQueryData<DriveNode[]>(childrenKey(folder.id));
   const needsForceListing =
     forceIds !== undefined &&
     forceIds.size > 0 &&
     folderChildren !== undefined &&
     Array.from(forceIds).some((id) => !folderChildren!.some((child) => child.id === id));
+  const staleListing = isListingStale(queryClient, folder.id);
+  let listingFallback = false;
 
-  if ((folderChildren === undefined || needsForceListing) && !isLocalId(folder.id) && online) {
+  if (
+    (folderChildren === undefined || needsForceListing || staleListing) &&
+    !isLocalId(folder.id) &&
+    online
+  ) {
     try {
-      const children = await fetchChildren(folder.id, signal);
-      writeCache(() => queryClient.setQueryData(childrenKey(folder.id), children));
-      void writeCachedFolder(folder.id, children);
-      folderChildren = children;
+      folderChildren = await loadFolderChildren(queryClient, folder.id, {
+        signal,
+        opsQueue: options?.opsQueue,
+        onCacheWrite: options?.onCacheWrite,
+        force: needsForceListing,
+      });
     } catch {
       if (folderChildren === undefined) {
-        return { state: "unknown", notes: [] };
+        return { state: "unknown", notes: [], resolution };
       }
+      listingFallback = staleListing;
     }
   }
 
   if (folderChildren === undefined) {
-    return { state: "unknown", notes: [] };
+    return { state: "unknown", notes: [], resolution };
   }
 
   const notes = folderChildren.filter((node) => node.kind === "markdown");
   if (notes.length === 0) {
-    return { state: "known", notes: [] };
+    return { state: listingFallback ? "unknown" : "known", notes: [], resolution };
   }
 
   const noteIds = notes.map((note) => note.id);
@@ -243,18 +268,36 @@ export async function readRootFolderNotes(
   const resolved = results
     .filter((entry): entry is TemplateNote => entry !== null)
     .sort((a, b) => a.name.localeCompare(b.name));
-  return { state: missing ? "unknown" : "known", notes: resolved };
+  return { state: missing || listingFallback ? "unknown" : "known", notes: resolved, resolution };
 }
 
 /**
- * The `.md` notes in the root templates folder (`folderName`, `Templates` by default), with their
- * text: the local copy when there is one, otherwise read from Drive (skipped offline or on failure).
+ * Reads every `.md` note in the root subfolder `folderName` (case-insensitive), waiting for the
+ * root listing to load first so boot does not duplicate the tree's initial listing request.
+ */
+export async function readRootFolderNotes(
+  queryClient: QueryClient,
+  folderName: string,
+  options?: ReadRootFolderNotesOptions,
+): Promise<RootFolderNotesResult> {
+  const { state, notes } = await readFolderNotes(queryClient, folderName, {
+    ...options,
+    requireRootListing: true,
+  });
+  return { state, notes };
+}
+
+/**
+ * The `.md` notes in the configured templates folder path (`Templates` by default, or nested such
+ * as `Meta/Templates`), with their text: the local copy when there is one, otherwise read from
+ * Drive (skipped offline or on failure).
  */
 export async function readTemplates(
   queryClient: QueryClient,
   signal?: AbortSignal,
-  folderName = "Templates",
+  folderPath = "Templates",
+  opsQueue?: OpsQueue,
 ): Promise<TemplateNote[]> {
-  const result = await readRootFolderNotes(queryClient, folderName, { signal });
+  const result = await readFolderNotes(queryClient, folderPath, { signal, opsQueue });
   return result.notes;
 }

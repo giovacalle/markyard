@@ -558,6 +558,87 @@ describe("local-first structural vault operations (App integration)", () => {
     });
   });
 
+  it("creates today's daily note offline for a nested Journal/Daily folder when missing, then replays both folders and the note on reconnect", async () => {
+    updateSettings({ dailyNotesFolder: "Journal/Daily" });
+    const createdFolders: { parentId: string; name: string }[] = [];
+    const createdFiles: { parentId: string; name: string; content: string }[] = [];
+    const expectedTodayName = todayNoteName();
+
+    mockSignedInVault([node("doc-1", "welcome.md", "markdown")]);
+    render(<App />);
+    await screen.findByText("welcome.md");
+
+    setOnline(false);
+
+    pressCmdK();
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(palette).findByRole("option", { name: /Today's note/ }));
+
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    expect(await within(editor).findByRole("heading", { level: 2 })).toHaveTextContent(
+      expectedTodayName,
+    );
+
+    const ops = await readAllPendingOps();
+    expect(ops.map((o) => o.kind)).toEqual(["create_folder", "create_folder", "create_file"]);
+    expect(ops[0]).toMatchObject({ parentId: "root-id", name: "Journal" });
+    expect(ops[1]).toMatchObject({ parentId: ops[0].targetId, name: "Daily" });
+    expect(ops[2]).toMatchObject({ parentId: ops[1].targetId, name: expectedTodayName });
+
+    server.use(
+      http.post("/api/folders/:parentId/folders", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string };
+        createdFolders.push({ parentId: String(params.parentId), name: body.name });
+        const id = body.name === "Journal" ? "journal-real" : "daily-real";
+        return HttpResponse.json(node(id, body.name, "folder"), { status: 201 });
+      }),
+      http.post("/api/folders/:parentId/files", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string; content: string };
+        createdFiles.push({
+          parentId: String(params.parentId),
+          name: body.name,
+          content: body.content,
+        });
+        return HttpResponse.json(node("today-real", body.name, "markdown"), {
+          status: 201,
+          headers: { ETag: '"etag-today"' },
+        });
+      }),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("journal-real", "Journal", "folder"),
+            node("doc-1", "welcome.md", "markdown"),
+          ],
+        }),
+      ),
+      http.get("/api/folders/journal-real/children", () =>
+        HttpResponse.json({ nodes: [node("daily-real", "Daily", "folder")] }),
+      ),
+      http.get("/api/folders/daily-real/children", () =>
+        HttpResponse.json({ nodes: [node("today-real", expectedTodayName, "markdown")] }),
+      ),
+    );
+
+    setOnline(true);
+
+    await vi.waitFor(() => {
+      expect(createdFolders).toEqual([
+        { parentId: "root-id", name: "Journal" },
+        { parentId: "journal-real", name: "Daily" },
+      ]);
+      expect(createdFiles).toHaveLength(1);
+      expect(createdFiles[0].parentId).toBe("daily-real");
+      expect(createdFiles[0].name).toBe(expectedTodayName);
+    });
+    await vi.waitFor(() => {
+      expect(new URLSearchParams(window.location.search).get("file")).toBe("today-real");
+    });
+    await vi.waitFor(async () => {
+      expect(await readAllPendingOps()).toHaveLength(0);
+    });
+  });
+
   it("surfaces a deferred 409 rename conflict in SyncInspector and rolls back cleanly on Discard", async () => {
     mockSignedInVault([node("doc-1", "alpha.md", "markdown")]);
     server.use(

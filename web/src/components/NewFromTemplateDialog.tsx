@@ -179,7 +179,8 @@ function OpenNewFromTemplateDialog({
 
   const templatesQuery = useQuery({
     queryKey: ["templates-picker", rootFolder.id, templatesFolder],
-    queryFn: ({ signal }) => readTemplates(queryClient, signal, templatesFolder),
+    queryFn: ({ signal }) =>
+      readTemplates(queryClient, signal, templatesFolder, opsQueue ?? undefined),
     staleTime: 0,
     gcTime: 0,
     retry: false,

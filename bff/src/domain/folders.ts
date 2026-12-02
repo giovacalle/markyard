@@ -2,7 +2,9 @@
 // `{"name"}` request body as serde decoded it, Rust `str::trim`, and the folder name checks.
 
 /** Drive accepts longer titles, but common file systems stop at 255 bytes. */
-const MAX_FOLDER_NAME_BYTES = 255;
+export const MAX_FOLDER_NAME_BYTES = 255;
+
+const textEncoder = new TextEncoder();
 
 /** Rust `char::is_whitespace` (Unicode `White_Space`). JS `trim` differs on U+0085 and U+FEFF. */
 const isRustWhitespace = (code: number): boolean =>
@@ -32,10 +34,57 @@ export const folderNameProblem = (name: string): string | undefined => {
   if (name === "") return "Enter a folder name.";
   if (name === "." || name === "..") return "Choose a different folder name.";
   if (name.includes("/")) return 'A folder name cannot contain "/".';
-  if (new TextEncoder().encode(name).length > MAX_FOLDER_NAME_BYTES) {
+  if (textEncoder.encode(name).length > MAX_FOLDER_NAME_BYTES) {
     return "A folder name can be at most 255 bytes long.";
   }
   return undefined;
+};
+
+export type FolderPathResult =
+  | { readonly ok: true; readonly normalized: string; readonly segments: ReadonlyArray<string> }
+  | { readonly ok: false; readonly error: string };
+
+export interface ParseFolderPathOptions {
+  readonly allowEmpty?: boolean;
+}
+
+/**
+ * Parses and validates a vault-relative folder path (such as `Templates` or `Meta/Templates`).
+ *
+ * Segments are split on `/` and individually trimmed; empty leading and trailing segments are
+ * dropped. Invalid inputs (empty when not allowed, empty middle segments, `.` or `..` segments,
+ * or any segment exceeding 255 UTF-8 bytes) return `{ ok: false, error }`.
+ */
+export const parseFolderPath = (
+  input: string,
+  options?: ParseFolderPathOptions,
+): FolderPathResult => {
+  const allowEmpty = options?.allowEmpty ?? false;
+  const parts = input.split("/").map(rustTrim);
+  let start = 0;
+  let end = parts.length;
+  while (start < end && parts[start] === "") start++;
+  while (end > start && parts[end - 1] === "") end--;
+
+  const segments = parts.slice(start, end);
+  if (segments.length === 0) {
+    if (allowEmpty) return { ok: true, normalized: "", segments: [] };
+    return { ok: false, error: "Enter a folder path." };
+  }
+
+  for (const segment of segments) {
+    if (segment.length === 0) {
+      return { ok: false, error: "A folder path cannot contain empty segments." };
+    }
+    if (segment === "." || segment === "..") {
+      return { ok: false, error: "“.” and “..” are not valid folder names." };
+    }
+    if (textEncoder.encode(segment).length > MAX_FOLDER_NAME_BYTES) {
+      return { ok: false, error: "A folder name can be at most 255 bytes long." };
+    }
+  }
+
+  return { ok: true, normalized: segments.join("/"), segments };
 };
 
 /** serde_json rejects `\uD800`-style escapes that leave a surrogate unpaired. */
