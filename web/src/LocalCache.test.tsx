@@ -35,12 +35,17 @@ function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
   return { id, name, kind, modifiedTime: MODIFIED };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
+/**
+ * Holds a handler's answer until the test releases it. Every held request gets its own `Response`
+ * from `respond`: the app may send the same request more than once, and MSW cannot serve one
+ * `Response` body twice.
+ */
+function gate() {
+  let release!: (respond: () => Response) => void;
+  const released = new Promise<() => Response>((resolve) => {
+    release = resolve;
   });
-  return { promise, resolve };
+  return { handler: async () => (await released)(), release };
 }
 
 function getEditorTextbox(region: HTMLElement): HTMLElement {
@@ -139,14 +144,14 @@ describe("local IndexedDB read cache (Dexie)", () => {
     await writeCachedFile("a-id", "# Old cached version", '"e-1"');
     history.replaceState(null, "", "/?file=a-id");
 
-    const childrenGate = deferred<Response>();
-    const contentGate = deferred<Response>();
+    const childrenGate = gate();
+    const contentGate = gate();
 
     server.use(
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
       http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
-      http.get("/api/folders/root-id/children", () => childrenGate.promise),
-      http.get("/api/files/a-id/content", () => contentGate.promise),
+      http.get("/api/folders/root-id/children", childrenGate.handler),
+      http.get("/api/files/a-id/content", contentGate.handler),
     );
 
     render(<App />);
@@ -159,13 +164,13 @@ describe("local IndexedDB read cache (Dexie)", () => {
     ).toBeInTheDocument();
 
     // Background Drive responses arrive with fresher tree and note content.
-    childrenGate.resolve(
+    childrenGate.release(() =>
       HttpResponse.json({
         nodes: [node("a-id", "old.md", "markdown"), node("new-id", "fresh.md", "markdown")],
       }),
     );
-    contentGate.resolve(
-      new HttpResponse("# Fresh from Drive", { status: 200, headers: { ETag: '"e-2"' } }),
+    contentGate.release(
+      () => new HttpResponse("# Fresh from Drive", { status: 200, headers: { ETag: '"e-2"' } }),
     );
 
     expect(await screen.findByRole("treeitem", { name: /fresh\.md/ })).toBeInTheDocument();
@@ -181,14 +186,14 @@ describe("local IndexedDB read cache (Dexie)", () => {
     await writeCachedFile("a-id", "# Cached", '"e-1"');
     history.replaceState(null, "", "/?file=a-id");
 
-    const contentGate = deferred<Response>();
+    const contentGate = gate();
     server.use(
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
       http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
       http.get("/api/folders/root-id/children", () =>
         HttpResponse.json({ nodes: [node("a-id", "alpha.md", "markdown")] }),
       ),
-      http.get("/api/files/a-id/content", () => contentGate.promise),
+      http.get("/api/files/a-id/content", contentGate.handler),
     );
 
     render(<App />);
@@ -199,8 +204,8 @@ describe("local IndexedDB read cache (Dexie)", () => {
     });
 
     // Background revalidation returns newer content on Drive.
-    contentGate.resolve(
-      new HttpResponse("# Changed remotely", { status: 200, headers: { ETag: '"e-2"' } }),
+    contentGate.release(
+      () => new HttpResponse("# Changed remotely", { status: 200, headers: { ETag: '"e-2"' } }),
     );
 
     // Give React/Query a tick to process the response.
