@@ -1855,6 +1855,44 @@ describe("stale vault root listing on a cold start (#92)", () => {
     }
   });
 
+  it("aborts its own shared root refresh when signed out with no tree mounted", async () => {
+    updateSettings({ stylesFolder: "_styles" });
+    let requestSignal: AbortSignal | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async ({ request }) => {
+        requestSignal = request.signal;
+        await new Promise((resolve) => request.signal.addEventListener("abort", resolve));
+        return HttpResponse.json({ nodes: [] });
+      }),
+    );
+    const queryClient = hydratedClient();
+
+    function SessionHarness({ signedOut }: { signedOut: boolean }) {
+      useCustomCss({ accountEmail: "owner@example.com", signedOut });
+      return null;
+    }
+    const { rerender, unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <SessionHarness signedOut={false} />
+      </QueryClientProvider>,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(requestSignal).not.toBeNull();
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <SessionHarness signedOut />
+        </QueryClientProvider>,
+      );
+      await vi.waitFor(() => {
+        expect(requestSignal!.aborted).toBe(true);
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it("refreshes a stale root listing with no tree mounted without recomputing for its own fetch", async () => {
     updateSettings({ stylesFolder: "_styles" });
     const held = heldRootListing();

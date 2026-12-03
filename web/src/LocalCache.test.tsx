@@ -316,7 +316,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     await writeCachedFolder("root-id", [node("a-id", "old.md", "markdown")]);
 
     let active = true;
-    let rootListings = 0;
+    const listingSignals: AbortSignal[] = [];
     const childrenGate = gate();
     server.use(
       http.get("/api/session", () =>
@@ -325,8 +325,8 @@ describe("local IndexedDB read cache (Dexie)", () => {
           : HttpResponse.json({ code: "signed_out", message: "Signed out" }, { status: 401 }),
       ),
       http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
-      http.get("/api/folders/root-id/children", () => {
-        rootListings += 1;
+      http.get("/api/folders/root-id/children", ({ request }) => {
+        listingSignals.push(request.signal);
         return childrenGate.handler();
       }),
       http.post("/api/auth/logout", () => {
@@ -338,12 +338,15 @@ describe("local IndexedDB read cache (Dexie)", () => {
     render(<App />);
     expect(await screen.findByRole("treeitem", { name: /old\.md/ })).toBeInTheDocument();
     await vi.waitFor(() => {
-      expect(rootListings).toBeGreaterThan(0);
+      expect(listingSignals.length).toBeGreaterThan(0);
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(listingSignals.every((signal) => signal.aborted)).toBe(true);
+    });
 
     // Drive answers the listing requested before sign out.
     childrenGate.release(() =>
