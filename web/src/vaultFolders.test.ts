@@ -410,35 +410,37 @@ describe("resolveVaultFolder", () => {
 });
 
 describe("loadFolderChildren", () => {
-  it("cancels an unobserved shared fetch when its caller aborts, leaving the stale listing intact", async () => {
-    const stale = [node("meta-id", "Meta")];
-    let requestSignal: AbortSignal | null = null;
+  it("rejects only the aborting caller and lets the shared fetch finish for the others", async () => {
+    const fresh = [node("fresh-id", "Fresh")];
+    let release: (() => void) | null = null;
     server.use(
-      http.get("/api/folders/root-id/children", async ({ request }) => {
-        requestSignal = request.signal;
-        await new Promise((resolve) => request.signal.addEventListener("abort", resolve));
-        return HttpResponse.json({ nodes: [] });
+      http.get("/api/folders/root-id/children", async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({ nodes: fresh });
       }),
     );
     const client = makeClient();
-    client.setQueryData(childrenKey(ROOT.id), stale, { updatedAt: CACHE_STALE_TIMESTAMP });
+    client.setQueryData(childrenKey(ROOT.id), [node("meta-id", "Meta")], {
+      updatedAt: CACHE_STALE_TIMESTAMP,
+    });
 
+    const waiting = loadFolderChildren(client, ROOT.id);
     const controller = new AbortController();
-    const loading = loadFolderChildren(client, ROOT.id, { signal: controller.signal });
+    const aborting = loadFolderChildren(client, ROOT.id, { signal: controller.signal });
     await vi.waitFor(() => {
-      expect(requestSignal).not.toBeNull();
+      expect(release).not.toBeNull();
     });
     controller.abort();
+    await expect(aborting).rejects.toMatchObject({ name: "AbortError" });
 
-    await expect(loading).rejects.toMatchObject({ name: "AbortError" });
-    await vi.waitFor(() => {
-      expect(requestSignal!.aborted).toBe(true);
-    });
+    release!();
+    await expect(waiting).resolves.toEqual(fresh);
     expect(client.getQueryState(childrenKey(ROOT.id))).toMatchObject({
       status: "success",
       fetchStatus: "idle",
-      data: stale,
-      dataUpdatedAt: CACHE_STALE_TIMESTAMP,
+      data: fresh,
     });
   });
 });

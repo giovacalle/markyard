@@ -137,7 +137,7 @@ export interface ReadFolderNotesOptions {
    */
   requireRootListing?: boolean;
   /** See `ResolveVaultFolderOptions.wrapSharedRootFetch`. */
-  wrapSharedRootFetch?: <T>(fetch: () => Promise<T>) => Promise<T>;
+  wrapSharedRootFetch?: (fetch: () => Promise<DriveNode[]>) => Promise<DriveNode[]>;
 }
 
 /**

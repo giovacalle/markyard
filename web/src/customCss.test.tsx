@@ -1814,6 +1814,43 @@ describe("stale vault root listing on a cold start (#92)", () => {
     }
   });
 
+  it("still recomputes for a manual root listing write made while its own root fetch is in flight", async () => {
+    updateSettings({ stylesFolder: "_styles" });
+    const held = heldRootListing();
+    let contentFetches = 0;
+    server.use(
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      // A failing read keeps the note uncached, so each recompute reads it again.
+      http.get("/api/files/look-id/content", () => {
+        contentFetches += 1;
+        return new HttpResponse(null, { status: 500 });
+      }),
+    );
+    const queryClient = hydratedClient();
+
+    const { unmount } = renderHarness(queryClient);
+    try {
+      await vi.waitFor(() => {
+        expect(held.count).toBe(1);
+      });
+      // A local write to the root listing (e.g. an ops-queue overlay) lands mid-fetch.
+      queryClient.setQueryData(childrenKey("root-id"), [
+        node("styles-dir", "_styles", "folder"),
+        node("local-dir", "Local", "folder"),
+      ]);
+      held.release();
+
+      await vi.waitFor(() => {
+        expect(contentFetches).toBe(2);
+      });
+      expect(held.count).toBe(1);
+    } finally {
+      unmount();
+    }
+  });
+
   it("refreshes a stale root listing with no tree mounted without recomputing for its own fetch", async () => {
     updateSettings({ stylesFolder: "_styles" });
     const held = heldRootListing();

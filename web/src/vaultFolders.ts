@@ -385,8 +385,8 @@ export function isListingStale(queryClient: QueryClient, folderId: string): bool
  * pending offline ops when `opsQueue` is provided) and stores it in both TanStack Query and
  * IndexedDB. Uses `queryClient.fetchQuery` when `onCacheWrite` is not supplied so concurrent
  * callers, including a query observer that mounts mid-fetch, share a single request. Aborting
- * `signal` rejects only this caller; the shared request is cancelled only when no observer waits
- * on it. Never fetches `local:` folder ids over HTTP.
+ * `signal` rejects only this caller; the shared request still finishes and caches its listing
+ * for whoever else waits on it. Never fetches `local:` folder ids over HTTP.
  */
 export async function loadFolderChildren(
   queryClient: QueryClient,
@@ -427,15 +427,7 @@ export async function loadFolderChildren(
     return shared;
   }
   return new Promise<DriveNode[]>((resolve, reject) => {
-    const onAbort = () => {
-      const query = queryClient
-        .getQueryCache()
-        .find({ queryKey: childrenKey(folderId), exact: true });
-      if (query !== undefined && query.getObserversCount() === 0) {
-        void queryClient.cancelQueries({ queryKey: childrenKey(folderId), exact: true });
-      }
-      reject(callerSignal.reason);
-    };
+    const onAbort = () => reject(callerSignal.reason);
     callerSignal.addEventListener("abort", onAbort, { once: true });
     shared.then(resolve, reject).finally(() => {
       callerSignal.removeEventListener("abort", onAbort);
@@ -461,7 +453,7 @@ export interface ResolveVaultFolderOptions extends LoadFolderChildrenOptions {
    * root again. TanStack Query writes that listing and emits its cache event before the fetch
    * resolves, so `onCacheWrite` cannot wrap it; this wraps the whole fetch instead.
    */
-  wrapSharedRootFetch?: <T>(fetch: () => Promise<T>) => Promise<T>;
+  wrapSharedRootFetch?: (fetch: () => Promise<DriveNode[]>) => Promise<DriveNode[]>;
 }
 
 function isOnlineDefault(): boolean {
