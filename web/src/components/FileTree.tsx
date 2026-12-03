@@ -40,11 +40,10 @@ import { RetryScope, type OnRetry } from "./RetryScope";
 import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 const byName = new Intl.Collator("en", { sensitivity: "accent" });
-/** Folders first, then Markdown files; each group by name (A to Z, or Z to A), ignoring case. */
+/** Folders and Markdown files together, by name (A to Z, or Z to A), ignoring case. */
 export function sortNodes(nodes: DriveNode[], descending = false): DriveNode[] {
-  const rank = (node: DriveNode) => (node.kind === "folder" ? 0 : 1);
   const direction = descending ? -1 : 1;
-  return [...nodes].sort((a, b) => rank(a) - rank(b) || direction * byName.compare(a.name, b.name));
+  return [...nodes].sort((a, b) => direction * byName.compare(a.name, b.name));
 }
 
 function visibleNodes(nodes: DriveNode[]): DriveNode[] {
