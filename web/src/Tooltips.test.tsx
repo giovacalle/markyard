@@ -4,6 +4,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { Editor } from "./components/Editor";
+import { DescriptionTooltip } from "./components/IconTooltip";
 import { resetSettings } from "./settings";
 
 const server = setupServer();
@@ -164,5 +165,32 @@ describe("icon buttons", () => {
     expect(sort).toHaveAttribute("aria-pressed", "false");
     keyboardFocus(sort);
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Sort descendingZ to A");
+  });
+});
+
+describe("unavailable controls", () => {
+  function Restore({ reason }: { reason: string | undefined }) {
+    return (
+      <DescriptionTooltip
+        description={reason}
+        render={<button type="button" aria-disabled={reason !== undefined || undefined} />}
+      >
+        Restore
+      </DescriptionTooltip>
+    );
+  }
+
+  it("stays focusable and explains why it's unavailable, then drops the reason once usable", async () => {
+    const { rerender } = render(<Restore reason="Needs a connection" />);
+    const button = screen.getByRole("button", { name: "Restore" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription("Needs a connection");
+    keyboardFocus(button);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Needs a connection");
+
+    rerender(<Restore reason={undefined} />);
+    expect(screen.getByRole("button", { name: "Restore" })).toBe(button);
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(button).toHaveAccessibleDescription("");
   });
 });

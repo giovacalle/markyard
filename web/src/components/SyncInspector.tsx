@@ -15,6 +15,7 @@ import { findNode, VAULT_INDEX_KEY } from "../treeCache";
 import { useVaultSyncState } from "../vaultSync";
 import { CloudIcon, CloudOffIcon } from "./icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { DescriptionTooltip } from "./IconTooltip";
 import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 type QueuedState = Exclude<FileSyncState, { status: "idle" } | { status: "synced" }>;
@@ -68,7 +69,7 @@ export function formatSyncedAt(at: number, now = Date.now()): string {
 }
 
 const ROW_BUTTON_CLASS =
-  "rounded-md border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:bg-neutral-800";
+  "rounded-md border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-white dark:aria-disabled:hover:bg-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:bg-neutral-800";
 
 /**
  * The sync status button and its "Sync & offline" inspector: every queued upload with its exact
@@ -232,15 +233,24 @@ export function SyncInspector({
                     )}
                     <div className="mt-1.5 flex gap-1.5">
                       {state.status !== "syncing" && (
-                        <button
-                          type="button"
-                          className={ROW_BUTTON_CLASS}
-                          disabled={offline}
-                          aria-label={`Retry ${label}`}
-                          onClick={() => handleRetryOp(op.opId)}
+                        <DescriptionTooltip
+                          description={offline ? "Needs a connection" : undefined}
+                          render={
+                            <button
+                              type="button"
+                              className={ROW_BUTTON_CLASS}
+                              aria-disabled={offline || undefined}
+                              aria-label={`Retry ${label}`}
+                              onClick={() => {
+                                if (!offline) {
+                                  handleRetryOp(op.opId);
+                                }
+                              }}
+                            />
+                          }
                         >
                           Retry
-                        </button>
+                        </DescriptionTooltip>
                       )}
                       <button
                         type="button"
@@ -286,15 +296,24 @@ export function SyncInspector({
                     <div className="mt-1.5 flex gap-1.5">
                       {state.status !== "syncing" &&
                         !isConflict(state.status === "error" ? state.error : null) && (
-                          <button
-                            type="button"
-                            className={ROW_BUTTON_CLASS}
-                            disabled={offline}
-                            aria-label={`Retry ${name}`}
-                            onClick={() => onRetry(fileId)}
+                          <DescriptionTooltip
+                            description={offline ? "Needs a connection" : undefined}
+                            render={
+                              <button
+                                type="button"
+                                className={ROW_BUTTON_CLASS}
+                                aria-disabled={offline || undefined}
+                                aria-label={`Retry ${name}`}
+                                onClick={() => {
+                                  if (!offline) {
+                                    onRetry(fileId);
+                                  }
+                                }}
+                              />
+                            }
                           >
                             Retry
-                          </button>
+                          </DescriptionTooltip>
                         )}
                       <button
                         type="button"
@@ -317,14 +336,23 @@ export function SyncInspector({
                 );
               })}
             </ul>
-            <button
-              type="button"
-              className={`${ROW_BUTTON_CLASS} mt-2`}
-              disabled={offline}
-              onClick={onRetryAll}
+            <DescriptionTooltip
+              description={offline ? "Needs a connection" : undefined}
+              render={
+                <button
+                  type="button"
+                  className={`${ROW_BUTTON_CLASS} mt-2`}
+                  aria-disabled={offline || undefined}
+                  onClick={() => {
+                    if (!offline) {
+                      onRetryAll();
+                    }
+                  }}
+                />
+              }
             >
               Retry all
-            </button>
+            </DescriptionTooltip>
           </section>
         )}
 
@@ -366,14 +394,24 @@ export function SyncInspector({
               <SwitchThumb className="inline-block size-3.5 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-checked:translate-x-4" />
             </Switch>
           </label>
-          <button
-            type="button"
-            className={ROW_BUTTON_CLASS}
-            disabled={vault.running || offline}
-            onClick={onSyncVault}
+          <DescriptionTooltip
+            description={offline && !vault.running ? "Needs a connection" : undefined}
+            render={
+              <button
+                type="button"
+                className={ROW_BUTTON_CLASS}
+                disabled={vault.running}
+                aria-disabled={offline || undefined}
+                onClick={() => {
+                  if (!offline) {
+                    onSyncVault();
+                  }
+                }}
+              />
+            }
           >
             {vault.running ? "Syncing vault…" : "Sync vault now"}
-          </button>
+          </DescriptionTooltip>
         </section>
       </PopoverContent>
     </Popover>

@@ -1575,31 +1575,43 @@ function DocumentSession({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <CopyRichTextButton getText={() => draftRef.current} />
-            <button
-              type="button"
-              aria-label="Version history"
-              disabled={offline}
-              title={
+            <IconTooltip
+              label="Version history"
+              description={
                 offline
-                  ? "Version history needs a connection"
+                  ? "Needs a connection"
                   : isLocalFile
-                    ? "Version history is available after this note syncs to Drive."
-                    : "Version history: compare and restore"
+                    ? "Available after this note syncs to Drive"
+                    : "Compare and restore"
               }
-              onClick={() => setHistoryOpen(true)}
-              className={`${HEADER_ICON_BUTTON_CLASS} disabled:opacity-40`}
+              render={
+                <button
+                  type="button"
+                  aria-disabled={offline || undefined}
+                  onClick={() => {
+                    if (!offline) {
+                      setHistoryOpen(true);
+                    }
+                  }}
+                  className={`${HEADER_ICON_BUTTON_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
+                />
+              }
             >
               <HistoryIcon className="size-4" />
-            </button>
-            <Toggle
-              aria-label="Read-only mode"
-              title={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
-              pressed={readOnly}
-              onPressedChange={(pressed) => setViewPref("readOnly", pressed)}
-              className={HEADER_ICON_BUTTON_CLASS}
+            </IconTooltip>
+            <IconTooltip
+              label="Read-only mode"
+              description={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
+              render={
+                <Toggle
+                  pressed={readOnly}
+                  onPressedChange={(pressed) => setViewPref("readOnly", pressed)}
+                  className={HEADER_ICON_BUTTON_CLASS}
+                />
+              }
             >
               {readOnly ? <LockIcon className="size-4" /> : <UnlockIcon className="size-4" />}
-            </Toggle>
+            </IconTooltip>
             <IconTooltip
               label="Document info"
               shortcut="mod+shift+i"

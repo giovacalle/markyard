@@ -24,6 +24,7 @@ import { ATTACHMENTS_QUERY_KEY, AttachmentThumb } from "./AttachmentDialogs";
 import { CloseIcon, CopyIcon, ImageIcon } from "./icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
 import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
+import { DescriptionTooltip } from "./IconTooltip";
 
 const MODAL_THUMB_PX = 800;
 const FEEDBACK_MS = 2_500;
@@ -591,12 +592,17 @@ export function AttachmentInfoDialog({
         </div>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          <a
-            href={blobUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Open the full image in a new tab"
-            className="block overflow-hidden rounded-lg border border-neutral-200 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700"
+          <DescriptionTooltip
+            description="Open the full image in a new tab"
+            side="bottom"
+            render={
+              <a
+                href={blobUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block overflow-hidden rounded-lg border border-neutral-200 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700"
+              />
+            }
           >
             <AttachmentThumb
               src={attachmentThumbUrl(attachmentId, MODAL_THUMB_PX)}
@@ -604,7 +610,7 @@ export function AttachmentInfoDialog({
               fit="contain"
               className="aspect-video w-full"
             />
-          </a>
+          </DescriptionTooltip>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -620,22 +626,29 @@ export function AttachmentInfoDialog({
               <CopyIcon className="size-3.5" />
               <span>Copy Markdown</span>
             </button>
-            <button
-              type="button"
-              disabled={!imageCopyable}
-              title={imageCopyable ? undefined : "This browser cannot copy images"}
-              onClick={() => {
-                setFeedback("Copying image…");
-                copyImage(blobUrl).then(
-                  () => setFeedback("Copied image."),
-                  () => setFeedback("Unable to copy the image."),
-                );
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            <DescriptionTooltip
+              description={imageCopyable ? undefined : "This browser cannot copy images"}
+              render={
+                <button
+                  type="button"
+                  aria-disabled={!imageCopyable || undefined}
+                  onClick={() => {
+                    if (!imageCopyable) {
+                      return;
+                    }
+                    setFeedback("Copying image…");
+                    copyImage(blobUrl).then(
+                      () => setFeedback("Copied image."),
+                      () => setFeedback("Unable to copy the image."),
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                />
+              }
             >
               <ImageIcon className="size-3.5" />
               <span>Copy image</span>
-            </button>
+            </DescriptionTooltip>
             {feedback !== null && (
               <span role="status" className="text-xs text-neutral-500 dark:text-neutral-400">
                 {feedback}

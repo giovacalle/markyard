@@ -15,6 +15,7 @@ import {
 } from "@ui-sdk/react/date-picker";
 import { useState } from "react";
 import { CalendarIcon, ChevronIcon, CloseIcon } from "./icons";
+import { IconTooltip } from "./IconTooltip";
 
 /** Inclusive local calendar days (`YYYY-MM-DD`), or `null` for any date. */
 export type DayRange = readonly [from: string, to: string] | null;
@@ -99,15 +100,18 @@ export function UploadDateFilter({
           )}
         </DatePickerTrigger>
         {value !== null && (
-          <button
-            type="button"
-            aria-label="Clear dates"
-            title="Clear dates"
-            onClick={() => onChange(null)}
-            className="mr-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          <IconTooltip
+            label="Clear dates"
+            render={
+              <button
+                type="button"
+                onClick={() => onChange(null)}
+                className="mr-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+              />
+            }
           >
             <CloseIcon className="size-3.5" />
-          </button>
+          </IconTooltip>
         )}
       </div>
 

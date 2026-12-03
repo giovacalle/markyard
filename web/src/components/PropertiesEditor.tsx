@@ -20,6 +20,7 @@ import { ChevronIcon, CloseIcon, CodeIcon, PlusIcon } from "./icons";
 import { MENU_ITEM_CLASS, TAG_SUGGESTIONS_CONTENT_CLASS } from "./menuStyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
 import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
+import { IconTooltip } from "./IconTooltip";
 
 function stopEscape(event: KeyboardEvent): void {
   event.preventDefault();
@@ -649,15 +650,18 @@ export function PropertiesEditor({
                     />
                   )}
                 </div>
-                <button
-                  type="button"
-                  aria-label={`Delete property ${prop.key}`}
-                  title={`Delete ${prop.key}`}
-                  onClick={() => onChange(deleteFrontmatterProperty(text, index))}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                <IconTooltip
+                  label={`Delete property ${prop.key}`}
+                  render={
+                    <button
+                      type="button"
+                      onClick={() => onChange(deleteFrontmatterProperty(text, index))}
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                    />
+                  }
                 >
                   ×
-                </button>
+                </IconTooltip>
               </div>
             ))}
           </div>

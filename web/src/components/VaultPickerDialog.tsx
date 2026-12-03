@@ -20,6 +20,7 @@ import {
 } from "../api";
 import { validateFolderSetting } from "../settings";
 import { CheckIcon, ChevronIcon, FolderIcon, FolderPlusIcon, LogOutIcon, NotesLogo } from "./icons";
+import { IconTooltip } from "./IconTooltip";
 
 /** My Drive's top level: browsable, and pickable when the whole drive is the vault. */
 const MY_DRIVE = { id: "root", name: "My Drive" } as const;
@@ -237,16 +238,20 @@ export function VaultPicker({
             <div className="flex shrink-0 flex-col">
               {list.map((folder) => (
                 <div key={folder.id} className="flex h-8 items-center">
-                  <button
-                    type="button"
-                    aria-label={`Open ${folder.name}`}
-                    title={`Open ${folder.name}`}
-                    disabled={busy}
-                    onClick={() => navigate([...trail, { id: folder.id, name: folder.name }])}
-                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-50 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                  <IconTooltip
+                    label={`Open ${folder.name}`}
+                    side="right"
+                    render={
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => navigate([...trail, { id: folder.id, name: folder.name }])}
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-50 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                      />
+                    }
                   >
                     <ChevronIcon className="size-4" />
-                  </button>
+                  </IconTooltip>
                 </div>
               ))}
             </div>

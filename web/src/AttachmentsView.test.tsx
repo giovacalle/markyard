@@ -469,7 +469,10 @@ describe("AttachmentsPanel", () => {
   it("disables delete when read-only", async () => {
     renderPanel({ readOnly: true });
     await screen.findByRole("list", { name: "Attachment list" });
-    expect(screen.getByRole("button", { name: "Delete orphan.png" })).toBeDisabled();
+    const remove = screen.getByRole("button", { name: "Delete orphan.png" });
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(remove);
+    expect(screen.queryByRole("dialog", { name: "Delete image" })).not.toBeInTheDocument();
   });
 
   it("lists attachments from a configured nested Attachments folder path", async () => {

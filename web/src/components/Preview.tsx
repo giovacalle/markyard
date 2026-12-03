@@ -242,7 +242,6 @@ function CodeBlock({
         <button
           type="button"
           aria-label={copied ? "Copied" : "Copy code"}
-          title="Copy code"
           className="code-block-copy"
           onClick={(event) => {
             event.stopPropagation();

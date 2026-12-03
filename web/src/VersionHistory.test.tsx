@@ -125,7 +125,10 @@ describe("Version history", () => {
     expect(
       await within(dialog).findByText("This version matches the current note."),
     ).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Restore this version" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Restore this version" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
 
     fireEvent.click(options[1]);
     const diffHost = await within(dialog).findByTestId("revision-diff-host");
@@ -367,7 +370,7 @@ describe("VersionHistoryDialog states", () => {
     fireEvent.click(options[1]);
     await within(dialog).findByTestId("revision-diff-host");
     const restore = within(dialog).getByRole("button", { name: "Restore this version" });
-    expect(restore).toBeDisabled();
+    expect(restore).toHaveAttribute("aria-disabled", "true");
     expect(within(dialog).getByText(/Unlock the note to restore/)).toBeInTheDocument();
     fireEvent.click(restore);
     expect(onRestore).not.toHaveBeenCalled();

@@ -18,6 +18,7 @@ import { COPY_MENU_CONTENT_CLASS, MENU_ITEM_CLASS } from "./menuStyles";
 import { type DayRange, UploadDateFilter } from "./UploadDateFilter";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
 import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
+import { DescriptionTooltip, IconTooltip } from "./IconTooltip";
 
 const FEEDBACK_MS = 3_000;
 /** Thumbnail sizes (longest edge, px): grid cards and the info sidebar, both at 2x density. */
@@ -109,13 +110,17 @@ function CopyMenu({
   const imageCopyable = canCopyImages();
   return (
     <Menu>
-      <MenuTrigger
-        aria-label={`Copy ${attachment.name}`}
-        title="Copy"
-        className={`${OVERLAY_ACTION_CLASS} hover:bg-white hover:text-neutral-900 data-[open]:bg-white data-[open]:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-[open]:bg-neutral-800 dark:data-[open]:text-neutral-100`}
+      <IconTooltip
+        label={`Copy ${attachment.name}`}
+        side="top"
+        render={
+          <MenuTrigger
+            className={`${OVERLAY_ACTION_CLASS} hover:bg-white hover:text-neutral-900 data-[open]:bg-white data-[open]:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-[open]:bg-neutral-800 dark:data-[open]:text-neutral-100`}
+          />
+        }
       >
         <CopyIcon className="size-4" />
-      </MenuTrigger>
+      </IconTooltip>
       <MenuContent side="top" align="end" sideOffset={6} className={COPY_MENU_CONTENT_CLASS}>
         <MenuItem
           onSelect={() => {
@@ -198,16 +203,25 @@ function AttachmentCard({
         </Tooltip>
         <div className="absolute right-1.5 bottom-1.5 flex gap-1">
           <CopyMenu attachment={attachment} onFeedback={onFeedback} />
-          <button
-            type="button"
-            aria-label={`Delete ${attachment.name}`}
-            title={canDelete ? "Move to Drive Trash" : deleteHint}
-            disabled={!canDelete}
-            onClick={onDelete}
-            className={`${OVERLAY_ACTION_CLASS} hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-white/90 disabled:hover:text-neutral-600 dark:hover:bg-red-950 dark:hover:text-red-400 dark:disabled:hover:bg-neutral-900/85 dark:disabled:hover:text-neutral-300`}
+          <IconTooltip
+            label={`Delete ${attachment.name}`}
+            description={canDelete ? "Move to Drive Trash" : deleteHint}
+            side="top"
+            render={
+              <button
+                type="button"
+                aria-disabled={!canDelete || undefined}
+                onClick={() => {
+                  if (canDelete) {
+                    onDelete();
+                  }
+                }}
+                className={`${OVERLAY_ACTION_CLASS} hover:bg-red-50 hover:text-red-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-white/90 aria-disabled:hover:text-neutral-600 dark:hover:bg-red-950 dark:hover:text-red-400 dark:aria-disabled:hover:bg-neutral-900/85 dark:aria-disabled:hover:text-neutral-300`}
+              />
+            }
           >
             <TrashIcon className="size-4" />
-          </button>
+          </IconTooltip>
         </div>
       </div>
       <p
@@ -277,25 +291,33 @@ function AttachmentDetails({
           <p className="truncate text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100">
             Attachment info
           </p>
-          <button
-            type="button"
-            aria-label="Close attachment info"
-            title="Close attachment info"
-            onClick={onClose}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          <IconTooltip
+            label="Close attachment info"
+            render={
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+              />
+            }
           >
             <CloseIcon className="size-4" />
-          </button>
+          </IconTooltip>
         </div>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3.5 py-3.5">
           <div className="space-y-2">
-            <a
-              href={attachment.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Open the full image in a new tab"
-              className="block overflow-hidden rounded-lg border border-neutral-200 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700"
+            <DescriptionTooltip
+              description="Open the full image in a new tab"
+              side="bottom"
+              render={
+                <a
+                  href={attachment.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block overflow-hidden rounded-lg border border-neutral-200 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700"
+                />
+              }
             >
               <AttachmentThumb
                 src={attachmentThumbUrl(attachment.id, INFO_THUMB_PX)}
@@ -303,7 +325,7 @@ function AttachmentDetails({
                 fit="contain"
                 className="aspect-video w-full"
               />
-            </a>
+            </DescriptionTooltip>
             <h2 className="break-all font-medium text-neutral-900 dark:text-neutral-100">
               {attachment.name}
             </h2>

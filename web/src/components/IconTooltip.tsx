@@ -60,3 +60,32 @@ export function IconTooltip({
     </Tooltip>
   );
 }
+
+/**
+ * Says more about a control that already has its name, such as where a link
+ * opens or why a button is unavailable: the tooltip describes the control and
+ * turns off while `description` is unset, keeping the control mounted (and focused) as it toggles.
+ * Pair it with `aria-disabled` rather than `disabled`, which would keep the
+ * tooltip from ever showing, and ignore presses yourself.
+ */
+export function DescriptionTooltip({
+  description,
+  side = "top",
+  render,
+  children,
+}: {
+  description: string | undefined;
+  side?: "top" | "right" | "bottom" | "left";
+  /** The control, without children; its props merge with the trigger's. */
+  render: ReactElement;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip type="description" disabled={description === undefined}>
+      <TooltipTrigger render={render}>{children}</TooltipTrigger>
+      <TooltipContent side={side} className={TOOLTIP_CONTENT_CLASS}>
+        {description ?? ""}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
