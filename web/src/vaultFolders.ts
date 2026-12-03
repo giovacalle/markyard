@@ -539,6 +539,11 @@ export async function resolveVaultFolder(
             const fetchShared = () =>
               loadFolderChildren(queryClient, folderId, { ...options, onCacheWrite: undefined });
             children = await (options.wrapSharedRootFetch?.(fetchShared) ?? fetchShared());
+            // An observer that joined the shared fetch and then unsubscribed cancels it with
+            // `revert`, which resolves with the old stale listing instead of rejecting.
+            if (isListingStale(queryClient, folderId)) {
+              throw new Error("Vault root listing refresh was cancelled");
+            }
           } else {
             children = await loadFolderChildren(queryClient, current.id, options);
           }

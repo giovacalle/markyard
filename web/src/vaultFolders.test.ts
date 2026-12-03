@@ -445,6 +445,42 @@ describe("loadFolderChildren", () => {
   });
 });
 
+describe("resolveVaultFolder shared root refresh", () => {
+  it("answers unknown, not missing, when a tree joining the root refresh unmounts and reverts it", async () => {
+    let release: (() => void) | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({ nodes: [node("meta-id", "Meta")] });
+      }),
+    );
+    // The stale cached listing predates the "Meta" folder.
+    const client = makeClient();
+    client.setQueryData(childrenKey(ROOT.id), [node("old-id", "Old")], {
+      updatedAt: CACHE_STALE_TIMESTAMP,
+    });
+
+    const resolving = resolveVaultFolder(client, "Meta", { requireRootListing: true });
+    await vi.waitFor(() => {
+      expect(release).not.toBeNull();
+    });
+    // A tree mounts mid-fetch, joins it, then unmounts: TanStack cancels the fetch with revert.
+    const tree = new QueryObserver(client, {
+      queryKey: childrenKey(ROOT.id),
+      queryFn: async () => [] as DriveNode[],
+    });
+    tree.subscribe(() => {})();
+
+    await expect(resolving).resolves.toMatchObject({
+      status: "unknown",
+      unloadedFolderId: ROOT.id,
+    });
+    release!();
+  });
+});
+
 describe("ensureVaultFolder", () => {
   it("returns the vault root without network calls when path is empty", async () => {
     const client = makeClient([]);

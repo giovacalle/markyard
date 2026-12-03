@@ -1845,6 +1845,10 @@ describe("stale vault root listing on a cold start (#92)", () => {
       await vi.waitFor(() => {
         expect(contentFetches).toBe(2);
       });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+      expect(contentFetches).toBe(2);
       expect(held.count).toBe(1);
     } finally {
       unmount();
