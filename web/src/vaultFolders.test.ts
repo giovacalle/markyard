@@ -473,11 +473,14 @@ describe("resolveVaultFolder shared root refresh", () => {
     });
     tree.subscribe(() => {})();
 
-    await expect(resolving).resolves.toMatchObject({
-      status: "unknown",
-      unloadedFolderId: ROOT.id,
-    });
-    release!();
+    try {
+      await expect(resolving).resolves.toMatchObject({
+        status: "unknown",
+        unloadedFolderId: ROOT.id,
+      });
+    } finally {
+      release!();
+    }
   });
 });
 
