@@ -340,7 +340,10 @@ describe("Info Drawer attachments", () => {
   it("disables removal in read-only mode", async () => {
     setViewPref("readOnly", true);
     const { section } = await openAttachments();
-    expect(within(section).getByRole("button", { name: "Remove Beach" })).toBeDisabled();
+    const remove = within(section).getByRole("button", { name: "Remove Beach" });
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(remove);
+    expect(screen.queryByRole("dialog", { name: "Remove image" })).not.toBeInTheDocument();
   });
 
   it("opens an attachment modal on click and lets the user edit tags with note suggestions", async () => {

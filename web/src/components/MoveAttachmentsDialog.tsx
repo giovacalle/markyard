@@ -23,6 +23,8 @@ import {
 import { useId } from "react";
 import type { OpsQueue } from "../opsQueue";
 import { CloseIcon } from "./icons";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 export type MoveAttachmentsChoice = "move" | "leave" | "cancel";
 
@@ -187,12 +189,16 @@ export function AttachmentsMoveNotices() {
             <ToastAction className="shrink-0 rounded-md border border-neutral-300 px-2 py-1 text-xs font-medium hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800" />
           )}
           {item.type !== "loading" && (
-            <ToastClose
-              aria-label="Dismiss"
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
-            >
-              <CloseIcon className="size-3.5" />
-            </ToastClose>
+            <Tooltip type="label">
+              <TooltipTrigger
+                render={
+                  <ToastClose className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800" />
+                }
+              >
+                <CloseIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent className={TOOLTIP_CONTENT_CLASS}>Dismiss</TooltipContent>
+            </Tooltip>
           )}
         </Toast>
       )}

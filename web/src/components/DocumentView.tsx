@@ -59,8 +59,8 @@ import {
 import { renameChild, useNodeFolderPath, useNodeName } from "../treeCache";
 import type { HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
-import { modShortcut } from "../platform";
 import { CopyRichTextButton } from "./CopyRichTextButton";
+import { IconTooltip } from "./IconTooltip";
 import type { EditorHandle } from "./Editor";
 import { HistoryIcon, LockIcon, PanelRightIcon, UnlockIcon } from "./icons";
 import { InfoDrawer } from "./InfoDrawer";
@@ -1575,42 +1575,58 @@ function DocumentSession({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <CopyRichTextButton getText={() => draftRef.current} />
-            <button
-              type="button"
-              aria-label="Version history"
-              disabled={offline}
-              title={
+            <IconTooltip
+              label="Version history"
+              description={
                 offline
-                  ? "Version history needs a connection"
+                  ? "Needs a connection"
                   : isLocalFile
-                    ? "Version history is available after this note syncs to Drive."
-                    : "Version history: compare and restore"
+                    ? "Available after this note syncs to Drive"
+                    : "Compare and restore"
               }
-              onClick={() => setHistoryOpen(true)}
-              className={`${HEADER_ICON_BUTTON_CLASS} disabled:opacity-40`}
+              render={
+                <button
+                  type="button"
+                  aria-disabled={offline || undefined}
+                  onClick={() => {
+                    if (!offline) {
+                      setHistoryOpen(true);
+                    }
+                  }}
+                  className={`${HEADER_ICON_BUTTON_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
+                />
+              }
             >
               <HistoryIcon className="size-4" />
-            </button>
-            <Toggle
-              aria-label="Read-only mode"
-              title={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
-              pressed={readOnly}
-              onPressedChange={(pressed) => setViewPref("readOnly", pressed)}
-              className={HEADER_ICON_BUTTON_CLASS}
+            </IconTooltip>
+            <IconTooltip
+              label="Read-only mode"
+              description={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
+              render={
+                <Toggle
+                  pressed={readOnly}
+                  onPressedChange={(pressed) => setViewPref("readOnly", pressed)}
+                  className={HEADER_ICON_BUTTON_CLASS}
+                />
+              }
             >
               {readOnly ? <LockIcon className="size-4" /> : <UnlockIcon className="size-4" />}
-            </Toggle>
-            <button
-              type="button"
-              aria-label="Document info"
-              aria-expanded={prefs.infoDrawerOpen}
-              aria-controls={prefs.infoDrawerOpen ? drawerId : undefined}
-              title={`Document info (${modShortcut("⇧I")})`}
-              onClick={() => toggleViewPref("infoDrawerOpen")}
-              className={HEADER_ICON_BUTTON_CLASS}
+            </IconTooltip>
+            <IconTooltip
+              label="Document info"
+              shortcut="mod+shift+i"
+              render={
+                <button
+                  type="button"
+                  aria-expanded={prefs.infoDrawerOpen}
+                  aria-controls={prefs.infoDrawerOpen ? drawerId : undefined}
+                  onClick={() => toggleViewPref("infoDrawerOpen")}
+                  className={HEADER_ICON_BUTTON_CLASS}
+                />
+              }
             >
               <PanelRightIcon className="size-4" />
-            </button>
+            </IconTooltip>
             {trailingControl}
           </div>
         </header>

@@ -21,6 +21,7 @@ import {
   type Revision,
 } from "../api";
 import { isLocalId } from "../localIds";
+import { DescriptionTooltip } from "./IconTooltip";
 
 function DiffLoadFailed() {
   return (
@@ -353,19 +354,23 @@ function HistoryBody({
         <DialogClose type="button" className={BUTTON_CLASS}>
           Close
         </DialogClose>
-        <button
-          type="button"
-          disabled={!canRestore}
-          title={identical ? "This version matches the current note" : undefined}
-          onClick={() => {
-            if (canRestore) {
-              onRestore(text, selected);
-            }
-          }}
-          className="rounded-lg bg-neutral-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-white"
+        <DescriptionTooltip
+          description={identical ? "This version matches the current note" : undefined}
+          render={
+            <button
+              type="button"
+              aria-disabled={!canRestore || undefined}
+              onClick={() => {
+                if (canRestore) {
+                  onRestore(text, selected);
+                }
+              }}
+              className="rounded-lg bg-neutral-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-neutral-800 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-neutral-900 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-white dark:aria-disabled:hover:bg-neutral-100"
+            />
+          }
         >
           Restore this version
-        </button>
+        </DescriptionTooltip>
       </div>
     </div>
   );

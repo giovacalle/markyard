@@ -20,6 +20,8 @@ import {
   useSettings,
 } from "../settings";
 import { CheckIcon, ChevronsUpDownIcon, FolderIcon } from "./icons";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 export interface FolderPickerProps {
   settingKey: FolderSettingKey;
@@ -222,12 +224,18 @@ export function FolderPicker({
               }}
               className="w-full rounded-lg border border-neutral-300 bg-white py-1.5 pr-8 pl-3 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-blue-500 focus:outline-2 focus:outline-blue-500/30 aria-invalid:border-red-500 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500"
             />
-            <ComboboxTrigger
-              aria-label={`Show ${label.toLowerCase()} options`}
-              className="absolute right-1 inline-flex size-6 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-            >
-              <ChevronsUpDownIcon className="size-3.5" />
-            </ComboboxTrigger>
+            <Tooltip type="label">
+              <TooltipTrigger
+                render={
+                  <ComboboxTrigger className="absolute right-1 inline-flex size-6 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-200" />
+                }
+              >
+                <ChevronsUpDownIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipContent className={TOOLTIP_CONTENT_CLASS}>
+                Show {label.toLowerCase()} options
+              </TooltipContent>
+            </Tooltip>
           </div>
           {saved !== fallback && draft === null && (
             <button

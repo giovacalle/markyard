@@ -9,6 +9,7 @@ import {
   type TreeController,
 } from "@ui-sdk/react/tree";
 import { createMenuController, type MenuController } from "@ui-sdk/react/menu";
+import { createTooltipController, Tooltip, TooltipContent } from "@ui-sdk/react/tooltip";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { fetchChildren, fetchVaultIndex, type DriveNode } from "../api";
 import { readAllCachedFolders, writeCachedFolder } from "../localCache";
@@ -36,6 +37,7 @@ import { FileActionsPopover } from "./FileActionsPopover";
 import { FolderActionsPopover } from "./FolderActionsPopover";
 import { ChevronIcon, FileIcon, FolderIcon } from "./icons";
 import { RetryScope, type OnRetry } from "./RetryScope";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 const byName = new Intl.Collator("en", { sensitivity: "accent" });
 /** Folders first, then Markdown files; each group by name (A to Z, or Z to A), ignoring case. */
@@ -89,6 +91,9 @@ function useChildren(folderId: string) {
   return useQuery(childrenQuery(folderId, queryClient, opsQueue));
 }
 
+/** How long the pointer rests on a cut-off row name before its full name shows, as ui-sdk's Tooltip default. */
+const NAME_TIP_DELAY_MS = 600;
+
 /** How long a revealed row stays flagged; matches `--animate-reveal-flash` in `index.css`. */
 const REVEAL_FLASH_MS = 1200;
 
@@ -103,6 +108,9 @@ interface TreeContextValue {
   rootFolderId: string;
   opened: Set<string>;
   controller: TreeController;
+  /** Shows a row's full name in the tree's one tooltip, after a hover delay, when the name is cut off. */
+  showNameTip: (name: HTMLElement, text: string) => void;
+  hideNameTip: () => void;
   openMenuId: string | null;
   setOpenMenuId: (id: string | null) => void;
   onCreateInFolder?: (folder: DriveNode) => void;
@@ -337,6 +345,27 @@ function RootTree({
   const [opened, setOpened] = useState<Set<string>>(() => new Set(expanded));
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [controller] = useState(() => createTreeController());
+  // One visual-only tooltip for the whole tree: rows already carry their
+  // names, so the rows aren't tooltip triggers and get no ARIA from it.
+  const [nameTip] = useState(() => createTooltipController<string>());
+  const nameTipTimer = useRef<number | undefined>(undefined);
+  const hideNameTip = () => {
+    window.clearTimeout(nameTipTimer.current);
+    nameTip.close();
+  };
+  const showNameTip = (name: HTMLElement, text: string) => {
+    window.clearTimeout(nameTipTimer.current);
+    if (name.scrollWidth <= name.clientWidth) {
+      nameTip.close();
+      return;
+    }
+    // Moving along the rows with the tooltip open retargets it at once.
+    nameTipTimer.current = window.setTimeout(
+      () => void nameTip.open({ payload: text, anchor: name }),
+      nameTip.isOpen() ? 0 : NAME_TIP_DELAY_MS,
+    );
+  };
+  useEffect(() => () => window.clearTimeout(nameTipTimer.current), []);
   const [dragging, setDragging] = useState<{ node: DriveNode; parentId: string } | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const drag: TreeDrag | null =
@@ -599,6 +628,8 @@ function RootTree({
         rootFolderId,
         opened,
         controller,
+        showNameTip,
+        hideNameTip,
         openMenuId,
         setOpenMenuId,
         onCreateInFolder: handleCreateInFolder,
@@ -648,6 +679,11 @@ function RootTree({
         >
           <Nodes nodes={nodes} parentId={rootFolderId} />
         </Tree>
+        <Tooltip controller={nameTip}>
+          <TooltipContent<string> side="right" className={TOOLTIP_CONTENT_CLASS}>
+            {(state) => state.payload}
+          </TooltipContent>
+        </Tooltip>
       </div>
     </TreeContext>
   );
@@ -658,6 +694,8 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
   const {
     rootFolderId,
     opened,
+    showNameTip,
+    hideNameTip,
     openMenuId,
     setOpenMenuId,
     onCreateInFolder,
@@ -784,7 +822,18 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
               ) : (
                 <FileIcon className="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
               )}
-              <span className="truncate">{node.name}</span>
+              <span
+                className="truncate"
+                onPointerEnter={(event) => {
+                  if (event.pointerType === "mouse") {
+                    showNameTip(event.currentTarget, node.name);
+                  }
+                }}
+                onPointerLeave={hideNameTip}
+                onPointerDown={hideNameTip}
+              >
+                {node.name}
+              </span>
               <span className="ml-auto flex shrink-0 items-center gap-1">
                 {duplicates.has(node.name) && (
                   <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">

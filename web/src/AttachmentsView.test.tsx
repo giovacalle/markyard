@@ -156,11 +156,11 @@ describe("AttachmentsPanel", () => {
     expect(thumb).toHaveAttribute("src", "/api/files/img-a/thumb?size=640");
     expect(thumb).toHaveAttribute("loading", "lazy");
     expect(within(diagram).getByText("diagram.png")).toBeInTheDocument();
-    expect(
-      within(diagram)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["Details for diagram.png", "Copy diagram.png", "Delete diagram.png"]);
+    expect(within(diagram).getAllByRole("button")).toEqual(
+      ["Details for diagram.png", "Copy diagram.png", "Delete diagram.png"].map((name) =>
+        within(diagram).getByRole("button", { name }),
+      ),
+    );
     expect(within(diagram).queryByText(/KB|Used in|Unused/)).toBeNull();
   });
 
@@ -469,7 +469,10 @@ describe("AttachmentsPanel", () => {
   it("disables delete when read-only", async () => {
     renderPanel({ readOnly: true });
     await screen.findByRole("list", { name: "Attachment list" });
-    expect(screen.getByRole("button", { name: "Delete orphan.png" })).toBeDisabled();
+    const remove = screen.getByRole("button", { name: "Delete orphan.png" });
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(remove);
+    expect(screen.queryByRole("dialog", { name: "Delete image" })).not.toBeInTheDocument();
   });
 
   it("lists attachments from a configured nested Attachments folder path", async () => {

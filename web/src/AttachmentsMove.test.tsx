@@ -534,7 +534,7 @@ describe("moving attachments when the Attachments path changes", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(input).toHaveValue("Media");
 
-    fireEvent.click(within(settings).getByRole("button", { name: "Close settings" }));
+    // The Escape above already closed Settings, with the move still being checked.
     release();
     await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
     await new Promise((resolve) => setTimeout(resolve, 50));

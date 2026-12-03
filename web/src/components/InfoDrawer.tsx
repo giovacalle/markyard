@@ -19,6 +19,7 @@ import { noteStem } from "../wikilinks";
 import { attachmentsQueryKey, AttachmentThumb, RemoveAttachmentDialog } from "./AttachmentDialogs";
 import { AttachmentInfoDialog } from "./AttachmentTags";
 import { CloseIcon, TrashIcon } from "./icons";
+import { IconTooltip } from "./IconTooltip";
 
 const LEVEL_INDENT = ["pl-2", "pl-2", "pl-5", "pl-8", "pl-11", "pl-14", "pl-17"];
 
@@ -175,16 +176,25 @@ function NoteAttachments({
                   </span>
                 )}
               </button>
-              <button
-                type="button"
-                aria-label={`Remove ${label(ref)}`}
-                title={editable ? "Remove image" : "Unlock editing to remove"}
-                disabled={!editable}
-                onClick={() => setRemoving(ref)}
-                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-neutral-400 dark:text-neutral-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+              <IconTooltip
+                label={`Remove ${label(ref)}`}
+                description={editable ? undefined : "Unlock editing to remove"}
+                side="left"
+                render={
+                  <button
+                    type="button"
+                    aria-disabled={!editable || undefined}
+                    onClick={() => {
+                      if (editable) {
+                        setRemoving(ref);
+                      }
+                    }}
+                    className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-neutral-400 dark:text-neutral-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                  />
+                }
               >
                 <TrashIcon className="size-3.5" />
-              </button>
+              </IconTooltip>
             </li>
           );
         })}
@@ -267,15 +277,18 @@ export function InfoDrawer({
           <h2 className="truncate text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100">
             Document info
           </h2>
-          <button
-            type="button"
-            aria-label="Close document info"
-            title="Close document info"
-            onClick={onClose}
-            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 md:hidden dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          <IconTooltip
+            label="Close document info"
+            render={
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 md:hidden dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+              />
+            }
           >
             <CloseIcon className="size-4" />
-          </button>
+          </IconTooltip>
         </div>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3.5 py-3.5">

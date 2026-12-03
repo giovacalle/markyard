@@ -18,6 +18,9 @@ import {
 } from "../frontmatter";
 import { ChevronIcon, CloseIcon, CodeIcon, PlusIcon } from "./icons";
 import { MENU_ITEM_CLASS, TAG_SUGGESTIONS_CONTENT_CLASS } from "./menuStyles";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
+import { IconTooltip } from "./IconTooltip";
 
 function stopEscape(event: KeyboardEvent): void {
   event.preventDefault();
@@ -96,14 +99,17 @@ function TagsValueEditor({
           className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
         >
           <span>#{tag}</span>
-          <button
-            type="button"
-            aria-label={`Remove tag ${tag}`}
-            onClick={() => onChangeTags(tags.filter((t) => t.toLowerCase() !== tag.toLowerCase()))}
-            className="inline-flex size-3.5 items-center justify-center rounded-full text-blue-600/80 transition-colors hover:bg-blue-200/80 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-blue-300/80 dark:hover:bg-blue-900 dark:hover:text-blue-100"
-          >
-            ×
-          </button>
+          <Tooltip type="label">
+            <TooltipTrigger
+              onClick={() =>
+                onChangeTags(tags.filter((t) => t.toLowerCase() !== tag.toLowerCase()))
+              }
+              className="inline-flex size-3.5 items-center justify-center rounded-full text-blue-600/80 transition-colors hover:bg-blue-200/80 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-blue-300/80 dark:hover:bg-blue-900 dark:hover:text-blue-100"
+            >
+              <span aria-hidden="true">×</span>
+            </TooltipTrigger>
+            <TooltipContent className={TOOLTIP_CONTENT_CLASS}>Remove tag {tag}</TooltipContent>
+          </Tooltip>
         </span>
       ))}
       <Autocomplete
@@ -203,14 +209,17 @@ function ListValueEditor({
           className="inline-flex items-center gap-1 rounded-md bg-neutral-200/70 px-2 py-0.5 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200"
         >
           <span>{item}</span>
-          <button
-            type="button"
-            aria-label={`Remove ${item} from ${propKey}`}
-            onClick={() => onChangeItems(items.filter((_, itemIdx) => itemIdx !== idx))}
-            className="inline-flex size-3.5 items-center justify-center rounded-full text-neutral-500 transition-colors hover:bg-neutral-300 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
-          >
-            ×
-          </button>
+          <Tooltip type="label">
+            <TooltipTrigger
+              onClick={() => onChangeItems(items.filter((_, itemIdx) => itemIdx !== idx))}
+              className="inline-flex size-3.5 items-center justify-center rounded-full text-neutral-500 transition-colors hover:bg-neutral-300 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
+            >
+              <span aria-hidden="true">×</span>
+            </TooltipTrigger>
+            <TooltipContent className={TOOLTIP_CONTENT_CLASS}>
+              Remove {item} from {propKey}
+            </TooltipContent>
+          </Tooltip>
         </span>
       ))}
       <input
@@ -409,14 +418,15 @@ function AddPropertyForm({
         >
           Add
         </button>
-        <button
-          type="button"
-          aria-label="Cancel adding property"
-          onClick={onCancel}
-          className="inline-flex size-6 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-        >
-          <CloseIcon className="size-3.5" />
-        </button>
+        <Tooltip type="label">
+          <TooltipTrigger
+            onClick={onCancel}
+            className="inline-flex size-6 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+          >
+            <CloseIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipContent className={TOOLTIP_CONTENT_CLASS}>Cancel adding property</TooltipContent>
+        </Tooltip>
       </div>
       {error !== null && (
         <p id={errorId} role="alert" className="text-[11px] text-red-600 dark:text-red-400">
@@ -640,15 +650,18 @@ export function PropertiesEditor({
                     />
                   )}
                 </div>
-                <button
-                  type="button"
-                  aria-label={`Delete property ${prop.key}`}
-                  title={`Delete ${prop.key}`}
-                  onClick={() => onChange(deleteFrontmatterProperty(text, index))}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                <IconTooltip
+                  label={`Delete property ${prop.key}`}
+                  render={
+                    <button
+                      type="button"
+                      onClick={() => onChange(deleteFrontmatterProperty(text, index))}
+                      className="inline-flex size-5 shrink-0 items-center justify-center rounded text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-neutral-500 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                    />
+                  }
                 >
                   ×
-                </button>
+                </IconTooltip>
               </div>
             ))}
           </div>
