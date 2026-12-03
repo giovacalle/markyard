@@ -56,7 +56,7 @@ function rowNames(label: string): string[] {
 }
 
 describe("file tree of the root folder", () => {
-  it("lists folders first, then Markdown files, hiding non-Markdown files and passing the id unchanged", async () => {
+  it("lists folders and Markdown files together by name, hiding non-Markdown files and passing the id unchanged", async () => {
     signedInWithRoot();
     const received: string[] = [];
     server.use(
@@ -78,10 +78,10 @@ describe("file tree of the root folder", () => {
     await screen.findByRole("tree", { name: "Notes" });
     const names = rowNames("Notes");
     expect(names).toHaveLength(4);
-    expect(names[0]).toContain("alpha");
-    expect(names[1]).toContain("Zeta");
-    expect(names[2]).toContain("A.md");
-    expect(names[3]).toContain("b.md");
+    expect(names[0]).toContain("A.md");
+    expect(names[1]).toContain("alpha");
+    expect(names[2]).toContain("b.md");
+    expect(names[3]).toContain("Zeta");
     expect(screen.queryByText("z.pdf")).not.toBeInTheDocument();
     expect(received).toEqual(["root-id"]);
   });
@@ -316,10 +316,10 @@ describe("lazy tree expansion", () => {
       .getAllByRole("treeitem")
       .map((item) => item.textContent ?? "");
     expect(alphaChildren).toHaveLength(4);
-    expect(alphaChildren[0]).toContain("alpha2");
-    expect(alphaChildren[1]).toContain("Zeta");
-    expect(alphaChildren[2]).toContain("A.md");
-    expect(alphaChildren[3]).toContain("b.md");
+    expect(alphaChildren[0]).toContain("A.md");
+    expect(alphaChildren[1]).toContain("alpha2");
+    expect(alphaChildren[2]).toContain("b.md");
+    expect(alphaChildren[3]).toContain("Zeta");
 
     const alpha2 = within(alpha).getByRole("treeitem", { name: /alpha2/ });
     fireEvent.click(alpha2);
@@ -755,7 +755,7 @@ describe("lazy tree expansion", () => {
     expect(screen.queryByRole("treeitem", { name: /nested/ })).not.toBeInTheDocument();
   });
 
-  it("Sort descending reverses names in every folder, keeps folders first, and persists", async () => {
+  it("Sort descending reverses names in every folder, mixing folders and files, and persists", async () => {
     signedInWithRoot();
     server.use(
       http.get("/api/folders/:id/children", () =>
@@ -773,7 +773,7 @@ describe("lazy tree expansion", () => {
     const first = render(<App />);
     await screen.findByRole("tree", { name: "Notes" });
     const ascending = rowNames("Notes");
-    expect(ascending.map((n) => n.slice(0, 5))).toEqual(["alpha", "Zeta", "A.md", "b.md"]);
+    expect(ascending.map((n) => n.slice(0, 5))).toEqual(["A.md", "alpha", "b.md", "Zeta"]);
 
     const toggle = screen.getByRole("button", { name: "Sort descending" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
@@ -782,8 +782,8 @@ describe("lazy tree expansion", () => {
     await waitFor(() => {
       expect(rowNames("Notes").map((n) => n.slice(0, 5))).toEqual([
         "Zeta",
-        "alpha",
         "b.md",
+        "alpha",
         "A.md",
       ]);
     });
@@ -791,7 +791,7 @@ describe("lazy tree expansion", () => {
 
     render(<App />);
     await screen.findByRole("tree", { name: "Notes" });
-    expect(rowNames("Notes").map((n) => n.slice(0, 5))).toEqual(["Zeta", "alpha", "b.md", "A.md"]);
+    expect(rowNames("Notes").map((n) => n.slice(0, 5))).toEqual(["Zeta", "b.md", "alpha", "A.md"]);
     expect(screen.getByRole("button", { name: "Sort descending" })).toHaveAttribute(
       "aria-pressed",
       "true",

@@ -11,7 +11,7 @@ export interface ViewPrefs {
   focusMode: boolean;
   typewriterMode: boolean;
   infoDrawerOpen: boolean;
-  /** File tree lists names Z to A (folders still first). */
+  /** File tree lists names Z to A, folders and files together. */
   treeSortDesc: boolean;
 }
 
