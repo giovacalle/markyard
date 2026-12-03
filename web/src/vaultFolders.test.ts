@@ -19,6 +19,7 @@ import {
   ensureVaultFolder,
   folderSubtreeIds,
   listVaultFolderPaths,
+  loadFolderChildren,
   matchFolderChild,
   resolveAttachmentsFolderId,
   resolveFolderInMap,
@@ -405,6 +406,40 @@ describe("resolveVaultFolder", () => {
     });
     expect(rootFetches).toBe(1);
     expect(afterRename).toMatchObject({ status: "missing", missingSegment: "Meta" });
+  });
+});
+
+describe("loadFolderChildren", () => {
+  it("cancels an unobserved shared fetch when its caller aborts, leaving the stale listing intact", async () => {
+    const stale = [node("meta-id", "Meta")];
+    let requestSignal: AbortSignal | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async ({ request }) => {
+        requestSignal = request.signal;
+        await new Promise((resolve) => request.signal.addEventListener("abort", resolve));
+        return HttpResponse.json({ nodes: [] });
+      }),
+    );
+    const client = makeClient();
+    client.setQueryData(childrenKey(ROOT.id), stale, { updatedAt: CACHE_STALE_TIMESTAMP });
+
+    const controller = new AbortController();
+    const loading = loadFolderChildren(client, ROOT.id, { signal: controller.signal });
+    await vi.waitFor(() => {
+      expect(requestSignal).not.toBeNull();
+    });
+    controller.abort();
+
+    await expect(loading).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => {
+      expect(requestSignal!.aborted).toBe(true);
+    });
+    expect(client.getQueryState(childrenKey(ROOT.id))).toMatchObject({
+      status: "success",
+      fetchStatus: "idle",
+      data: stale,
+      dataUpdatedAt: CACHE_STALE_TIMESTAMP,
+    });
   });
 });
 
