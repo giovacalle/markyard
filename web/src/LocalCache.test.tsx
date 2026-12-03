@@ -5,6 +5,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import {
+  readAllCachedFolders,
   readCachedAccount,
   readCachedFile,
   writeCachedFile,
@@ -307,6 +308,54 @@ describe("local IndexedDB read cache (Dexie)", () => {
     render(<App />);
     expect(await screen.findByText("Unable to reach the server.")).toBeInTheDocument();
     expect(screen.queryByText("secret.md")).not.toBeInTheDocument();
+  });
+
+  it("does not cache a vault listing still in flight at sign out", async () => {
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await writeCachedFolder("root-id", [node("a-id", "old.md", "markdown")]);
+
+    let active = true;
+    const listingSignals: AbortSignal[] = [];
+    const childrenGate = gate();
+    server.use(
+      http.get("/api/session", () =>
+        active
+          ? HttpResponse.json({ email: "owner@example.com" })
+          : HttpResponse.json({ code: "signed_out", message: "Signed out" }, { status: 401 }),
+      ),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", ({ request }) => {
+        listingSignals.push(request.signal);
+        return childrenGate.handler();
+      }),
+      http.post("/api/auth/logout", () => {
+        active = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    render(<App />);
+    expect(await screen.findByRole("treeitem", { name: /old\.md/ })).toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(listingSignals.length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(listingSignals.every((signal) => signal.aborted)).toBe(true);
+    });
+
+    // Drive answers the listing requested before sign out.
+    childrenGate.release(() =>
+      HttpResponse.json({ nodes: [node("secret-id", "secret.md", "markdown")] }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    expect(await readAllCachedFolders()).toEqual([]);
   });
 
   it("clears cached notes when a different account signs in and requests persistent storage", async () => {

@@ -22,8 +22,10 @@ import {
   setCustomCss,
   useCustomCss,
 } from "./customCss";
+import type { DriveNode } from "./api";
 import { DriveChanges, DriveChangesContext } from "./driveChanges";
 import {
+  CACHE_STALE_TIMESTAMP,
   clearLocalCache,
   clearVaultCache,
   customCssCacheToken,
@@ -1673,6 +1675,254 @@ describe("nested Styles folder paths and live path-watching sync", () => {
     } finally {
       unmount();
       unsubMeta();
+    }
+  });
+});
+
+describe("stale vault root listing on a cold start (#92)", () => {
+  /** Seeds what `hydrateQueryClient` leaves for a cached vault: root plus a stale root listing. */
+  function hydratedClient(): QueryClient {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["root"], node("root-id", "Notes", "folder"));
+    queryClient.setQueryData(childrenKey("root-id"), [node("styles-dir", "_styles", "folder")], {
+      updatedAt: CACHE_STALE_TIMESTAMP,
+    });
+    return queryClient;
+  }
+
+  /** Holds every `/api/folders/root-id/children` request until `release()` and counts them. */
+  function heldRootListing() {
+    const held = { count: 0, release: () => {} };
+    let open = false;
+    const waiters: (() => void)[] = [];
+    held.release = () => {
+      open = true;
+      for (const resolve of waiters.splice(0)) {
+        resolve();
+      }
+    };
+    server.use(
+      http.get("/api/folders/root-id/children", async () => {
+        held.count += 1;
+        if (!open) {
+          await new Promise<void>((resolve) => waiters.push(resolve));
+        }
+        return HttpResponse.json({
+          nodes: [node("styles-dir", "_styles", "folder"), node("fresh-dir", "Fresh", "folder")],
+        });
+      }),
+    );
+    return held;
+  }
+
+  /** Subscribes an observer shaped like FileTree's `useChildren` on the root listing. */
+  function subscribeTree(queryClient: QueryClient) {
+    const observer = new QueryObserver<DriveNode[]>(queryClient, {
+      queryKey: childrenKey("root-id"),
+      queryFn: async ({ signal }) => {
+        const res = await fetch("/api/folders/root-id/children", { signal });
+        return ((await res.json()) as { nodes: DriveNode[] }).nodes;
+      },
+    });
+    return { observer, unsubscribe: observer.subscribe(() => {}) };
+  }
+
+  function Harness() {
+    useCustomCss({ accountEmail: "owner@example.com", signedOut: false });
+    return null;
+  }
+
+  function renderHarness(queryClient: QueryClient) {
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("lists the root once when the file tree subscribes while custom CSS is refreshing it", async () => {
+    updateSettings({ stylesFolder: "_styles" });
+    const held = heldRootListing();
+    server.use(
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      http.get("/api/files/look-id/content", () =>
+        markdown("```css\n.cold-start { color: rgb(9, 2, 1); }\n```", "e1"),
+      ),
+    );
+    const queryClient = hydratedClient();
+
+    // The hydrated listing lands before the tree subscribes, so custom CSS refreshes it itself.
+    const { unmount } = renderHarness(queryClient);
+    await vi.waitFor(() => {
+      expect(held.count).toBe(1);
+    });
+    // The tree mounts on the stale listing mid-fetch.
+    const tree = subscribeTree(queryClient);
+    try {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+      held.release();
+
+      await vi.waitFor(() => {
+        expect(sheetCssText()).toContain("rgb(9, 2, 1)");
+        expect(tree.observer.getCurrentResult().data?.map((child) => child.id)).toEqual([
+          "styles-dir",
+          "fresh-dir",
+        ]);
+      });
+      expect(held.count).toBe(1);
+    } finally {
+      unmount();
+      tree.unsubscribe();
+    }
+  });
+
+  it("keeps a shared root listing fetch alive for the tree when custom CSS stops mid-fetch", async () => {
+    updateSettings({ stylesFolder: "_styles" });
+    const held = heldRootListing();
+    const queryClient = hydratedClient();
+
+    const { unmount } = renderHarness(queryClient);
+    await vi.waitFor(() => {
+      expect(held.count).toBe(1);
+    });
+    const tree = subscribeTree(queryClient);
+    try {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      });
+      // Custom CSS aborts its recompute (e.g. unmount) while the tree waits on the same listing.
+      unmount();
+      held.release();
+
+      await vi.waitFor(() => {
+        expect(tree.observer.getCurrentResult()).toMatchObject({
+          status: "success",
+          fetchStatus: "idle",
+        });
+      });
+      expect(tree.observer.getCurrentResult().data?.map((child) => child.id)).toEqual([
+        "styles-dir",
+        "fresh-dir",
+      ]);
+      expect(held.count).toBe(1);
+    } finally {
+      tree.unsubscribe();
+    }
+  });
+
+  it("still recomputes for a manual root listing write made while its own root fetch is in flight", async () => {
+    updateSettings({ stylesFolder: "_styles" });
+    const held = heldRootListing();
+    let contentFetches = 0;
+    server.use(
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      // A failing read keeps the note uncached, so each recompute reads it again.
+      http.get("/api/files/look-id/content", () => {
+        contentFetches += 1;
+        return new HttpResponse(null, { status: 500 });
+      }),
+    );
+    const queryClient = hydratedClient();
+
+    const { unmount } = renderHarness(queryClient);
+    try {
+      await vi.waitFor(() => {
+        expect(held.count).toBe(1);
+      });
+      // A local write to the root listing (e.g. an ops-queue overlay) lands mid-fetch.
+      queryClient.setQueryData(childrenKey("root-id"), [
+        node("styles-dir", "_styles", "folder"),
+        node("local-dir", "Local", "folder"),
+      ]);
+      held.release();
+
+      await vi.waitFor(() => {
+        expect(contentFetches).toBe(2);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+      expect(contentFetches).toBe(2);
+      expect(held.count).toBe(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("aborts its own shared root refresh when signed out with no tree mounted", async () => {
+    updateSettings({ stylesFolder: "_styles" });
+    let requestSignal: AbortSignal | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async ({ request }) => {
+        requestSignal = request.signal;
+        await new Promise((resolve) => request.signal.addEventListener("abort", resolve));
+        return HttpResponse.json({ nodes: [] });
+      }),
+    );
+    const queryClient = hydratedClient();
+
+    function SessionHarness({ signedOut }: { signedOut: boolean }) {
+      useCustomCss({ accountEmail: "owner@example.com", signedOut });
+      return null;
+    }
+    const { rerender, unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <SessionHarness signedOut={false} />
+      </QueryClientProvider>,
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(requestSignal).not.toBeNull();
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <SessionHarness signedOut />
+        </QueryClientProvider>,
+      );
+      await vi.waitFor(() => {
+        expect(requestSignal!.aborted).toBe(true);
+      });
+    } finally {
+      unmount();
+    }
+  });
+
+  it("refreshes a stale root listing with no tree mounted without recomputing for its own fetch", async () => {
+    updateSettings({ stylesFolder: "_styles" });
+    const held = heldRootListing();
+    held.release();
+    let contentFetches = 0;
+    server.use(
+      http.get("/api/folders/styles-dir/children", () =>
+        HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
+      ),
+      // A failing read keeps the note uncached, so any extra recompute would read it again.
+      http.get("/api/files/look-id/content", () => {
+        contentFetches += 1;
+        return new HttpResponse(null, { status: 500 });
+      }),
+    );
+    const queryClient = hydratedClient();
+
+    const { unmount } = renderHarness(queryClient);
+    try {
+      await vi.waitFor(() => {
+        expect(contentFetches).toBe(1);
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      });
+      expect(held.count).toBe(1);
+      expect(contentFetches).toBe(1);
+      expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root-id"))).toHaveLength(2);
+    } finally {
+      unmount();
     }
   });
 });

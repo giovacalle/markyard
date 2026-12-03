@@ -371,6 +371,9 @@ export function useCustomCss({
     let needsFollowUp = false;
     let scheduled = false;
     let ignoreSelfQueryUpdates = false;
+    // Set while a recompute fetches the root listing through the shared query, whose success event
+    // the recompute consumes itself (a tree that joined the fetch receives the same listing).
+    let ownRootFetchInFlight = false;
     const pendingForceIds = new Set<string>();
     const pinnedWatchers = new Map<string, () => void>();
     const folderPath = settings.stylesFolder;
@@ -557,6 +560,14 @@ export function useCustomCss({
           forceIds,
           opsQueue: opsQueue ?? undefined,
           requireRootListing: true,
+          wrapSharedRootFetch: async (fetch) => {
+            ownRootFetchInFlight = true;
+            try {
+              return await fetch();
+            } finally {
+              ownRootFetchInFlight = false;
+            }
+          },
           onCacheWrite: (write) => {
             ignoreSelfQueryUpdates = true;
             try {
@@ -644,6 +655,9 @@ export function useCustomCss({
         }
         const root = queryClient.getQueryData<DriveNode>(["root"]);
         if (root !== undefined && folderId === root.id) {
+          if (ownRootFetchInFlight && event.action.type === "success" && !event.action.manual) {
+            return;
+          }
           handleRootCheck();
           syncFolderRefs(false);
           scheduleRecompute();

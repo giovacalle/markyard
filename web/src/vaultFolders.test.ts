@@ -19,6 +19,7 @@ import {
   ensureVaultFolder,
   folderSubtreeIds,
   listVaultFolderPaths,
+  loadFolderChildren,
   matchFolderChild,
   resolveAttachmentsFolderId,
   resolveFolderInMap,
@@ -405,6 +406,81 @@ describe("resolveVaultFolder", () => {
     });
     expect(rootFetches).toBe(1);
     expect(afterRename).toMatchObject({ status: "missing", missingSegment: "Meta" });
+  });
+});
+
+describe("loadFolderChildren", () => {
+  it("rejects only the aborting caller and lets the shared fetch finish for the others", async () => {
+    const fresh = [node("fresh-id", "Fresh")];
+    let release: (() => void) | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({ nodes: fresh });
+      }),
+    );
+    const client = makeClient();
+    client.setQueryData(childrenKey(ROOT.id), [node("meta-id", "Meta")], {
+      updatedAt: CACHE_STALE_TIMESTAMP,
+    });
+
+    const waiting = loadFolderChildren(client, ROOT.id);
+    const controller = new AbortController();
+    const aborting = loadFolderChildren(client, ROOT.id, { signal: controller.signal });
+    await vi.waitFor(() => {
+      expect(release).not.toBeNull();
+    });
+    controller.abort();
+    await expect(aborting).rejects.toMatchObject({ name: "AbortError" });
+
+    release!();
+    await expect(waiting).resolves.toEqual(fresh);
+    expect(client.getQueryState(childrenKey(ROOT.id))).toMatchObject({
+      status: "success",
+      fetchStatus: "idle",
+      data: fresh,
+    });
+  });
+});
+
+describe("resolveVaultFolder shared root refresh", () => {
+  it("answers unknown, not missing, when a tree joining the root refresh unmounts and reverts it", async () => {
+    let release: (() => void) | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({ nodes: [node("meta-id", "Meta")] });
+      }),
+    );
+    // The stale cached listing predates the "Meta" folder.
+    const client = makeClient();
+    client.setQueryData(childrenKey(ROOT.id), [node("old-id", "Old")], {
+      updatedAt: CACHE_STALE_TIMESTAMP,
+    });
+
+    const resolving = resolveVaultFolder(client, "Meta", { requireRootListing: true });
+    await vi.waitFor(() => {
+      expect(release).not.toBeNull();
+    });
+    // A tree mounts mid-fetch, joins it, then unmounts: TanStack cancels the fetch with revert.
+    const tree = new QueryObserver(client, {
+      queryKey: childrenKey(ROOT.id),
+      queryFn: async () => [] as DriveNode[],
+    });
+    tree.subscribe(() => {})();
+
+    try {
+      await expect(resolving).resolves.toMatchObject({
+        status: "unknown",
+        unloadedFolderId: ROOT.id,
+      });
+    } finally {
+      release!();
+    }
   });
 });
 

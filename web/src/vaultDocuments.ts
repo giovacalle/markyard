@@ -136,6 +136,8 @@ export interface ReadFolderNotesOptions {
    * actively observed, while still refetching an already-loaded inactive stale/invalidated root.
    */
   requireRootListing?: boolean;
+  /** See `ResolveVaultFolderOptions.wrapSharedRootFetch`. */
+  wrapSharedRootFetch?: (fetch: () => Promise<DriveNode[]>) => Promise<DriveNode[]>;
 }
 
 /**
@@ -163,6 +165,7 @@ export async function readFolderNotes(
     onCacheWrite: options?.onCacheWrite,
     online,
     requireRootListing: options?.requireRootListing,
+    wrapSharedRootFetch: options?.wrapSharedRootFetch,
   });
   if (resolution.status === "unknown") {
     return { state: "unknown", notes: [], resolution };

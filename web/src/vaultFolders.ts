@@ -384,7 +384,9 @@ export function isListingStale(queryClient: QueryClient, folderId: string): bool
  * Returns `folderId`'s fresh cached children listing, or fetches it from Drive (overlaying any
  * pending offline ops when `opsQueue` is provided) and stores it in both TanStack Query and
  * IndexedDB. Uses `queryClient.fetchQuery` when `onCacheWrite` is not supplied so concurrent
- * callers share a single request. Never fetches `local:` folder ids over HTTP.
+ * callers, including a query observer that mounts mid-fetch, share a single request. Aborting
+ * `signal` rejects only this caller; the shared request still finishes and caches its listing
+ * for whoever else waits on it. Never fetches `local:` folder ids over HTTP.
  */
 export async function loadFolderChildren(
   queryClient: QueryClient,
@@ -413,11 +415,23 @@ export async function loadFolderChildren(
     return children;
   }
 
-  return queryClient.fetchQuery({
+  const callerSignal = options?.signal;
+  callerSignal?.throwIfAborted();
+  const shared = queryClient.fetchQuery({
     queryKey: childrenKey(folderId),
-    queryFn: ({ signal }) => fetchListing(options?.signal ?? signal),
+    queryFn: ({ signal }) => fetchListing(signal),
     staleTime: 0,
     retry: false,
+  });
+  if (callerSignal === undefined) {
+    return shared;
+  }
+  return new Promise<DriveNode[]>((resolve, reject) => {
+    const onAbort = () => reject(callerSignal.reason);
+    callerSignal.addEventListener("abort", onAbort, { once: true });
+    shared.then(resolve, reject).finally(() => {
+      callerSignal.removeEventListener("abort", onAbort);
+    });
   });
 }
 
@@ -433,6 +447,13 @@ export interface ResolveVaultFolderOptions extends LoadFolderChildrenOptions {
    * is still refetched.
    */
   requireRootListing?: boolean;
+  /**
+   * With `requireRootListing`, an inactive stale root listing is fetched through the shared query
+   * (never through `onCacheWrite`) so a tree mounting mid-fetch joins it instead of listing the
+   * root again. TanStack Query writes that listing and emits its cache event before the fetch
+   * resolves, so `onCacheWrite` cannot wrap it; this wraps the whole fetch instead.
+   */
+  wrapSharedRootFetch?: (fetch: () => Promise<DriveNode[]>) => Promise<DriveNode[]>;
 }
 
 function isOnlineDefault(): boolean {
@@ -513,7 +534,19 @@ export async function resolveVaultFolder(
         };
       } else {
         try {
-          children = await loadFolderChildren(queryClient, current.id, options);
+          if (i === 0 && options?.requireRootListing === true) {
+            const folderId = current.id;
+            const fetchShared = () =>
+              loadFolderChildren(queryClient, folderId, { ...options, onCacheWrite: undefined });
+            children = await (options.wrapSharedRootFetch?.(fetchShared) ?? fetchShared());
+            // An observer that joined the shared fetch and then unsubscribed cancels it with
+            // `revert`, which resolves with the old stale listing instead of rejecting.
+            if (isListingStale(queryClient, folderId)) {
+              throw new Error("Vault root listing refresh was cancelled");
+            }
+          } else {
+            children = await loadFolderChildren(queryClient, current.id, options);
+          }
         } catch {
           if (cachedChildren === undefined) {
             return {
