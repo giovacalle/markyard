@@ -5,8 +5,7 @@
 
 import * as Effect from "effect/Effect";
 
-import { kindOf } from "../domain/drive.ts";
-import { listChildren, type DriveFailure, type DriveR } from "../infrastructure/drive-client.ts";
+import { VaultStore, type StoreFailure } from "./ports.ts";
 
 /** How many folders are listed at once. */
 export const INDEX_CONCURRENCY = 4;
@@ -28,24 +27,23 @@ export interface VaultIndex {
 }
 
 export const vaultIndex = (
-  token: string,
   rootFolderId: string,
-): Effect.Effect<VaultIndex, DriveFailure, DriveR> =>
+): Effect.Effect<VaultIndex, StoreFailure, VaultStore> =>
   Effect.gen(function* () {
+    const store = yield* VaultStore;
     const seen = new Set([rootFolderId]);
     const folders: Array<IndexEntry> = [];
     const files: Array<IndexEntry> = [];
     let truncated = false;
     let level = [rootFolderId];
     while (level.length > 0) {
-      const listings = yield* Effect.forEach(level, (id) => listChildren(token, id), {
+      const listings = yield* Effect.forEach(level, (id) => store.listChildren(id), {
         concurrency: INDEX_CONCURRENCY,
       });
       const next: Array<string> = [];
       for (const [i, children] of listings.entries()) {
         const parentId = level[i]!;
-        for (const { id, name, mimeType, modifiedTime } of children) {
-          const kind = kindOf({ name, mimeType });
+        for (const { id, name, kind, modifiedTime } of children) {
           if (kind === "other" || seen.has(id)) continue;
           const into = kind === "folder" ? folders : files;
           if (into.length >= (kind === "folder" ? MAX_INDEX_FOLDERS : MAX_INDEX_FILES)) {

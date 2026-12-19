@@ -3,7 +3,7 @@
 
 import * as Effect from "effect/Effect";
 
-import { isLiveFolder, isValidId, toNode, type Node } from "../domain/drive.ts";
+import { isValidId, type Node } from "../domain/drive.ts";
 import {
   invalidName,
   invalidRequest,
@@ -14,14 +14,8 @@ import {
 } from "../domain/errors.ts";
 import { folderNameProblem, rustTrim } from "../domain/folders.ts";
 import { parseJson } from "../domain/session.ts";
-import {
-  createFolder,
-  getFile,
-  listChildFolders,
-  listChildren,
-  type DriveFailure,
-  type DriveR,
-} from "../infrastructure/drive-client.ts";
+import { isLiveFolderItem, nodeOf } from "../domain/vault.ts";
+import { VaultStore, type StoreFailure } from "./ports.ts";
 
 export const MY_DRIVE = "root";
 const MY_DRIVE_NAME = "My Drive";
@@ -35,14 +29,13 @@ export interface FolderListing {
 
 /** The `{id, name}` of a picker parent: My Drive as is, any other id a live folder (else 404). */
 const pickerParent = (
-  token: string,
   id: string,
-): Effect.Effect<{ id: string; name: string }, DriveFailure, DriveR> =>
+): Effect.Effect<{ id: string; name: string }, StoreFailure, VaultStore> =>
   Effect.gen(function* () {
     if (id === MY_DRIVE) return { id: MY_DRIVE, name: MY_DRIVE_NAME };
     if (!isValidId(id)) return yield* Effect.fail(notFound());
-    const folder = yield* getFile(token, id);
-    return isLiveFolder(folder)
+    const folder = yield* (yield* VaultStore).getItem(id);
+    return isLiveFolderItem(folder)
       ? { id: folder.id, name: folder.name }
       : yield* Effect.fail(notFound());
   });
@@ -55,16 +48,14 @@ const byName = (a: Node, b: Node): number => {
 
 /** `GET /api/drive/folders?parentId=`: the live subfolders of a folder, by name (case-insensitive). */
 export const listDriveFolders = (
-  token: string,
   rawParentId: string | null,
-): Effect.Effect<FolderListing, DriveFailure, DriveR> =>
+): Effect.Effect<FolderListing, StoreFailure, VaultStore> =>
   Effect.gen(function* () {
     const parent = yield* pickerParent(
-      token,
       rawParentId === null || rawParentId === "" ? MY_DRIVE : rawParentId,
     );
-    const files = yield* listChildFolders(token, parent.id);
-    return { parent, folders: files.filter(isLiveFolder).map(toNode).sort(byName) };
+    const files = yield* (yield* VaultStore).listSubfolders(parent.id);
+    return { parent, folders: files.filter(isLiveFolderItem).map(nodeOf).sort(byName) };
   });
 
 const decodeBody = (bytes: Uint8Array): { parentId: string; name: string } | undefined => {
@@ -84,17 +75,17 @@ const decodeBody = (bytes: Uint8Array): { parentId: string; name: string } | und
 
 /** `POST /api/drive/folders`: create a folder in My Drive or a live folder of the account. */
 export const createDriveFolder = (
-  token: string,
   body: Uint8Array,
-): Effect.Effect<Node, DriveFailure | InvalidRequest | NameExists, DriveR> =>
+): Effect.Effect<Node, StoreFailure | InvalidRequest | NameExists, VaultStore> =>
   Effect.gen(function* () {
     const input = decodeBody(body);
     if (input === undefined) return yield* Effect.fail(invalidRequest(BAD_BODY));
     const name = rustTrim(input.name);
     const problem = folderNameProblem(name);
     if (problem !== undefined) return yield* Effect.fail(invalidName(problem));
-    const parent = yield* pickerParent(token, input.parentId);
-    const siblings = yield* listChildren(token, parent.id);
+    const parent = yield* pickerParent(input.parentId);
+    const store = yield* VaultStore;
+    const siblings = yield* store.listChildren(parent.id);
     if (siblings.some((c) => c.name === name)) return yield* Effect.fail(nameExists(NAME_TAKEN));
-    return yield* createFolder(token, parent.id, name);
+    return yield* store.createFolder(parent.id, name);
   });

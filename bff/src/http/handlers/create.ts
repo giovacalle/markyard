@@ -7,7 +7,13 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { createFile } from "../../application/create.ts";
 import { tooLarge } from "../../domain/errors.ts";
 import { Api } from "../api.ts";
-import { accessToken, MAX_CREATE_BODY_BYTES, pathId, readBodyBytes } from "../request.ts";
+import {
+  accessToken,
+  MAX_CREATE_BODY_BYTES,
+  pathId,
+  readBodyBytes,
+  withVault,
+} from "../request.ts";
 
 export const CreateLive = HttpApiBuilder.group(Api, "create", (handlers) =>
   handlers.handleRaw("createFile", () =>
@@ -16,7 +22,7 @@ export const CreateLive = HttpApiBuilder.group(Api, "create", (handlers) =>
       const folderId = yield* pathId("/api/folders/", "/files");
       const body = yield* readBodyBytes(MAX_CREATE_BODY_BYTES);
       if (body === undefined) return yield* Effect.fail(tooLarge());
-      return yield* createFile(token, folderId, body);
+      return yield* createFile(folderId, body).pipe(withVault(token));
     }),
   ),
 );

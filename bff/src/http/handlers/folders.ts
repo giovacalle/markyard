@@ -7,39 +7,41 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as Folders from "../../application/folders.ts";
 import { Api } from "../api.ts";
-import { accessToken, bodyBytes, pathId, vaultAccess } from "../request.ts";
+import { accessToken, bodyBytes, pathId, vaultAccess, withVault } from "../request.ts";
 
 const PREFIX = "/api/folders/";
 
 export const FoldersLive = HttpApiBuilder.group(Api, "folders", (handlers) =>
   handlers
     .handle("root", () =>
-      Effect.flatMap(vaultAccess, ({ token, rootFolderId }) => Folders.root(token, rootFolderId)),
+      Effect.flatMap(vaultAccess, ({ token, rootFolderId }) =>
+        Folders.root(rootFolderId).pipe(withVault(token)),
+      ),
     )
     .handle("children", () =>
       Effect.gen(function* () {
         const token = yield* accessToken;
-        return yield* Folders.children(token, yield* pathId(PREFIX, "/children"));
+        return yield* Folders.children(yield* pathId(PREFIX, "/children")).pipe(withVault(token));
       }),
     )
     .handleRaw("createFolder", () =>
       Effect.gen(function* () {
         const token = yield* accessToken;
         const id = yield* pathId(PREFIX, "/folders");
-        return yield* Folders.create(token, id, yield* bodyBytes);
+        return yield* Folders.create(id, yield* bodyBytes).pipe(withVault(token));
       }),
     )
     .handleRaw("updateFolder", () =>
       Effect.gen(function* () {
         const { token, rootFolderId } = yield* vaultAccess;
         const id = yield* pathId(PREFIX);
-        return yield* Folders.update(token, rootFolderId, id, yield* bodyBytes);
+        return yield* Folders.update(rootFolderId, id, yield* bodyBytes).pipe(withVault(token));
       }),
     )
     .handle("deleteFolder", () =>
       Effect.gen(function* () {
         const { token, rootFolderId } = yield* vaultAccess;
-        return yield* Folders.remove(token, rootFolderId, yield* pathId(PREFIX));
+        return yield* Folders.remove(rootFolderId, yield* pathId(PREFIX)).pipe(withVault(token));
       }),
     ),
 );

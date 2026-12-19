@@ -7,11 +7,7 @@ import {
   MAX_FILE_BYTES,
   isEtagShaped,
   isHeaderValue,
-  isLiveFile,
-  isReadableBlob,
   isValidId,
-  parentId,
-  toNode,
   type Node,
 } from "../domain/drive.ts";
 import {
@@ -31,34 +27,38 @@ import {
 } from "../domain/errors.ts";
 import { decodeRenameBody, nameProblem, parseU64, rustTrim } from "../domain/files.ts";
 import { decodePatchBody } from "../domain/move.ts";
-import * as Drive from "../infrastructure/drive-client.ts";
+import {
+  isLiveFileItem,
+  nodeOf,
+  parentOf,
+  type ItemChange,
+  type UploadBody,
+} from "../domain/vault.ts";
 import { badMoveBody, checkDestinationId, planMove } from "./move.ts";
-import { ResponseSink } from "./ports.ts";
+import { ResponseSink, VaultStore, type StoreFailure } from "./ports.ts";
 
-type DriveEffect<A, E = Drive.DriveFailure> = Effect.Effect<A, E, Drive.DriveR>;
-
-/** What `GET /api/files/{id}/content` answers: Drive's raw body stream and the v2 etag. */
+/** What `GET /api/files/{id}/content` answers: the raw body stream and revision etag. */
 export interface FileContent {
   readonly etag: string;
-  /** Drive's `alt=media` body, unread (ADR 0003 constraint 1). */
+  /** Raw media body, unread (ADR 0003 constraint 1). */
   readonly body: ReadableStream<Uint8Array> | null;
 }
 
 /** `GET /api/files/{id}/content`: metadata first (type, size cap, etag), then the media stream. */
 export const readContent = (
-  accessToken: string,
   id: string,
-): DriveEffect<FileContent, Drive.DriveFailure | NotFound | TooLarge> =>
+): Effect.Effect<FileContent, StoreFailure | NotFound | TooLarge, VaultStore> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
-    const rev = yield* Drive.getRevision(accessToken, id);
-    if (!isReadableBlob(rev)) return yield* Effect.fail(notFound());
-    const size = parseU64(rev.fileSize);
+    const store = yield* VaultStore;
+    const rev = yield* store.noteRevision(id);
+    if (!rev.readable) return yield* Effect.fail(notFound());
+    const size = parseU64(rev.size);
     if (size === undefined) return yield* Effect.fail(driveUnreachable());
     if (size > BigInt(MAX_FILE_BYTES)) return yield* Effect.fail(tooLarge());
     if (!isHeaderValue(rev.etag)) return yield* Effect.fail(driveUnreachable());
-    const res = yield* Drive.download(accessToken, id);
-    return { etag: rev.etag, body: res.body };
+    const body = yield* store.openNote(id);
+    return { etag: rev.etag, body };
   });
 
 /** The body of a save: a raw stream with its declared `Content-Length`, or a stream without one. */
@@ -104,20 +104,20 @@ export const readAtMost = (
  * into memory up to the cap, since Drive needs a length and Rust accepted any body.
  */
 export const saveContent = (
-  accessToken: string,
   id: string,
   ifMatchHeader: string | null,
   body: SaveBody,
-): DriveEffect<
+): Effect.Effect<
   string,
-  Drive.DriveFailure | NotFound | PreconditionRequired | TooLarge | Conflict
+  StoreFailure | NotFound | PreconditionRequired | TooLarge | Conflict,
+  VaultStore
 > =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     const ifMatch = ifMatchHeader?.trim();
     if (ifMatch === undefined || !isEtagShaped(ifMatch))
       return yield* Effect.fail(preconditionRequired());
-    let upload: Drive.UploadBody;
+    let upload: UploadBody;
     if (body.contentLength !== undefined) {
       if (body.contentLength > MAX_FILE_BYTES) return yield* Effect.fail(tooLarge());
       upload =
@@ -130,10 +130,10 @@ export const saveContent = (
       if (bytes === undefined) return yield* Effect.fail(tooLarge());
       upload = bytes;
     }
-    return yield* Drive.upload(accessToken, id, ifMatch, upload);
+    return yield* (yield* VaultStore).saveNote(id, ifMatch, upload);
   });
 
-type UpdateFailure = Drive.DriveFailure | NotFound | InvalidRequest | NameExists;
+type UpdateFailure = StoreFailure | NotFound | InvalidRequest | NameExists;
 
 /** The trimmed, valid Markdown file name of a request, or its 400. */
 const fileName = (rawName: string): Effect.Effect<string, InvalidRequest> => {
@@ -142,14 +142,13 @@ const fileName = (rawName: string): Effect.Effect<string, InvalidRequest> => {
   return problem === undefined ? Effect.succeed(name) : Effect.fail(invalidName(problem));
 };
 
-/** Applies a Drive update to a Markdown file; its new etag goes out as `ETag`. */
+/** Applies a store update to a Markdown file; its new etag goes out as `ETag`. */
 const applyUpdate = (
-  accessToken: string,
   id: string,
-  update: Drive.FileUpdate,
-): DriveEffect<Node> =>
+  update: ItemChange,
+): Effect.Effect<Node, StoreFailure, VaultStore | ResponseSink> =>
   Effect.gen(function* () {
-    const { node, etag } = yield* Drive.updateMarkdown(accessToken, id, update);
+    const { node, etag } = yield* (yield* VaultStore).updateNote(id, update);
     (yield* ResponseSink).setHeader("etag", etag);
     return node;
   });
@@ -159,57 +158,54 @@ const applyUpdate = (
  * `ETag`. A body without a `parentId` is a rename, decoded as it always was.
  */
 export const updateFile = (
-  accessToken: string,
   rootFolderId: string,
   id: string,
   rawBody: Uint8Array,
-): DriveEffect<Node, UpdateFailure> =>
+): Effect.Effect<Node, UpdateFailure, VaultStore | ResponseSink> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     const body = decodePatchBody(rawBody);
-    if (body.kind === "rename") return yield* renameFile(accessToken, id, rawBody);
+    if (body.kind === "rename") return yield* renameFile(id, rawBody);
     if (body.kind === "invalid") return yield* badMoveBody();
     yield* checkDestinationId(body.parentId);
     const name = body.name === undefined ? undefined : yield* fileName(body.name);
-    const file = yield* Drive.getFile(accessToken, id);
-    if (!isLiveFile(file)) return yield* Effect.fail(notFound());
-    const update = yield* planMove(accessToken, rootFolderId, file, body.parentId, name);
-    return update === undefined ? toNode(file) : yield* applyUpdate(accessToken, id, update);
+    const file = yield* (yield* VaultStore).getItem(id);
+    if (!isLiveFileItem(file)) return yield* Effect.fail(notFound());
+    const update = yield* planMove(rootFolderId, file, body.parentId, name);
+    return update === undefined ? nodeOf(file) : yield* applyUpdate(id, update);
   });
 
 /** A rename-only `PATCH /api/files/{id}` (`{"name"}`), as Rust `files::rename` answered it. */
 const renameFile = (
-  accessToken: string,
   id: string,
   rawBody: Uint8Array,
-): DriveEffect<Node, UpdateFailure> =>
+): Effect.Effect<Node, UpdateFailure, VaultStore | ResponseSink> =>
   Effect.gen(function* () {
     const rawName = decodeRenameBody(rawBody);
     if (rawName === undefined)
       return yield* Effect.fail(invalidRequest('The request body must be JSON with a "name".'));
     const name = yield* fileName(rawName);
-    const file = yield* Drive.getFile(accessToken, id);
-    if (!isLiveFile(file)) return yield* Effect.fail(notFound());
-    if (file.name === name) return toNode(file);
-    const parent = parentId(file);
+    const store = yield* VaultStore;
+    const file = yield* store.getItem(id);
+    if (!isLiveFileItem(file)) return yield* Effect.fail(notFound());
+    if (file.name === name) return nodeOf(file);
+    const parent = parentOf(file);
     if (parent !== undefined && isValidId(parent)) {
-      const children = yield* Drive.listChildren(accessToken, parent);
+      const children = yield* store.listChildren(parent);
       if (children.some((c) => c.id !== id && c.name === name))
         return yield* Effect.fail(
           nameExists("A file with this name already exists in this folder."),
         );
     }
-    return yield* applyUpdate(accessToken, id, { name });
+    return yield* applyUpdate(id, { name });
   });
 
-/** `DELETE /api/files/{id}`: move a live file (never a folder) to the Drive trash. */
-export const trashFile = (
-  accessToken: string,
-  id: string,
-): DriveEffect<void, Drive.DriveFailure | NotFound> =>
+/** `DELETE /api/files/{id}`: move a live file (never a folder) to the trash. */
+export const trashFile = (id: string): Effect.Effect<void, StoreFailure | NotFound, VaultStore> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
-    const file = yield* Drive.getFile(accessToken, id);
-    if (!isLiveFile(file)) return yield* Effect.fail(notFound());
-    yield* Drive.trashFile(accessToken, id);
+    const store = yield* VaultStore;
+    const file = yield* store.getItem(id);
+    if (!isLiveFileItem(file)) return yield* Effect.fail(notFound());
+    yield* store.trash(id);
   });

@@ -9,7 +9,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 
 import { readContent, saveContent } from "../../application/files.ts";
 import { parseContentLength } from "../../domain/files.ts";
-import { accessToken, pathId, webRequest } from "../request.ts";
+import { accessToken, pathId, webRequest, withVault } from "../request.ts";
 import { handleErrors } from "./respond.ts";
 
 const PREFIX = "/api/files/";
@@ -22,7 +22,7 @@ export const FileContentLive = HttpRouter.addAll([
     handleErrors(
       Effect.gen(function* () {
         const token = yield* accessToken;
-        const content = yield* readContent(token, yield* pathId(PREFIX, SUFFIX));
+        const content = yield* readContent(yield* pathId(PREFIX, SUFFIX)).pipe(withVault(token));
         return new Response(content.body, {
           status: 200,
           headers: { etag: content.etag, "content-type": "application/octet-stream" },
@@ -38,14 +38,13 @@ export const FileContentLive = HttpRouter.addAll([
         const token = yield* accessToken;
         const request = yield* webRequest;
         const etag = yield* saveContent(
-          token,
           yield* pathId(PREFIX, SUFFIX),
           request.headers.get("if-match"),
           {
             stream: request.body,
             contentLength: parseContentLength(request.headers.get("content-length")),
           },
-        );
+        ).pipe(withVault(token));
         return new Response(null, { status: 204, headers: { etag } });
       }),
     ),
