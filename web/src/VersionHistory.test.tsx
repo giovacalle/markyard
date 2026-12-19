@@ -72,11 +72,13 @@ function getEditorView(region: HTMLElement): EditorView {
   return view;
 }
 
-function openNote() {
+function openNote(sessionOverride: Record<string, unknown> = {}) {
   history.replaceState(null, "", "/?file=doc-id");
   const puts: { ifMatch: string | null; body: string }[] = [];
   server.use(
-    http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+    http.get("/api/session", () =>
+      HttpResponse.json({ email: "owner@example.com", ...sessionOverride }),
+    ),
     http.get("/api/root", () =>
       HttpResponse.json({ id: "root-id", name: "Notes", kind: "folder", modifiedTime: MODIFIED }),
     ),
@@ -398,5 +400,60 @@ describe("Version history with read-only notes", () => {
     openNote();
     const preview = await screen.findByRole("region", { name: "Preview" });
     expect(await within(preview).findByRole("button", { name: "Version history" })).toBeEnabled();
+  });
+});
+
+describe("Version history capability gating", () => {
+  it("hides the header button and palette command when revisions capability is false", async () => {
+    openNote({
+      backend: "drive",
+      capabilities: {
+        revisions: false,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "delta",
+      },
+    });
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    await within(preview).findByRole("button", { name: "Read-only mode" });
+    expect(within(preview).queryByRole("button", { name: "Version history" })).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">Version" } });
+    expect(within(palette).queryByRole("option", { name: /Version history/i })).toBeNull();
+  });
+
+  it("keeps the header button and palette command when revisions capability is true", async () => {
+    openNote({
+      backend: "drive",
+      capabilities: {
+        revisions: true,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "delta",
+      },
+    });
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    expect(await within(preview).findByRole("button", { name: "Version history" })).toBeEnabled();
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">Version" } });
+    expect(
+      await within(palette).findByRole("option", { name: /Version history/i }),
+    ).toBeInTheDocument();
   });
 });

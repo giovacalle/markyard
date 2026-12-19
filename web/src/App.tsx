@@ -1749,7 +1749,9 @@ function SessionContent({
               onThemeChange={onThemeChange}
               onSignOut={() => signOutMutation.mutate()}
               onJumpToHeading={(heading) => documentRef.current?.jumpToHeading(heading)}
-              onVersionHistory={() => documentRef.current?.openVersionHistory()}
+              onVersionHistory={
+                capabilities.revisions ? () => documentRef.current?.openVersionHistory() : undefined
+              }
             />
 
             <DeleteFileDialog
