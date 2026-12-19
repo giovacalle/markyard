@@ -7,6 +7,8 @@ import { syncThemeColor } from "./theme";
 // `/api/state` by `cloudState.ts`.
 
 export const SETTINGS_STORAGE_KEY = "markyard:settings";
+/** Device-local map from plugin note id to its last seen approved hash (cleared with settings). */
+export const PLUGIN_APPROVAL_SEEN_KEY = "markyard:plugin-approval-seen";
 /** Maximum number of approved user plugin hashes stored in settings and synced to Cloud State. */
 export const MAX_APPROVED_PLUGINS = 64;
 
@@ -310,6 +312,7 @@ export function resetSettings({ keepStorage = false }: { keepStorage?: boolean }
   if (!keepStorage) {
     try {
       window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      window.localStorage.removeItem(PLUGIN_APPROVAL_SEEN_KEY);
     } catch {
       // Ignore storage errors.
     }
