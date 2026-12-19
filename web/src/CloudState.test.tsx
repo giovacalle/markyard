@@ -259,6 +259,9 @@ describe("cloud state sync", () => {
         templatesFolder: "Snippets",
         stylesFolder: "_styles",
         customCss: true,
+        pluginsFolder: "_plugins",
+        userPlugins: true,
+        approvedPlugins: [],
         layout: "default",
         defaultMode: "edit",
         linkPreviewsEnabled: false,
@@ -403,6 +406,48 @@ describe("cloud state sync", () => {
 
     expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000");
     expect(puts).toEqual([]);
+  });
+
+  it("syncs pluginsFolder, userPlugins and approvedPlugins through /api/state", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    vault({ cloudSync: true });
+    cloud({
+      state: {
+        theme: "light",
+        rootFolderId: "root-id",
+        pluginsFolder: " / Meta / Plugins / ",
+        userPlugins: false,
+        approvedPlugins: [hashB, hashA],
+      },
+      updatedAt: 5000,
+    });
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    await vi.waitFor(() =>
+      expect(getSettings()).toMatchObject({
+        pluginsFolder: "Meta/Plugins",
+        userPlugins: false,
+        approvedPlugins: [hashA, hashB],
+      }),
+    );
+    await settle(1300);
+    expect(stateRequests).toEqual(["GET"]);
+
+    // No-op update with same approved hashes in another order does not push.
+    act(() => updateSettings({ approvedPlugins: [hashB, hashA] }));
+    await settle(1300);
+    expect(puts).toEqual([]);
+
+    // Changing approvals or master switch pushes them up.
+    const hashC = "c".repeat(64);
+    act(() => updateSettings({ userPlugins: true, approvedPlugins: [hashA, hashC] }));
+    await vi.waitFor(() => expect(puts.length).toBe(1), PUSH_WAIT);
+    expect(puts[0].state).toMatchObject({
+      pluginsFolder: "Meta/Plugins",
+      userPlugins: true,
+      approvedPlugins: [hashA, hashC],
+    });
   });
 
   it("degrades silently when /api/state fails", async () => {

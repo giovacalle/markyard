@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   DEFAULT_SETTINGS,
   FOLDER_SETTING_RULES,
+  MAX_APPROVED_PLUGINS,
   SETTINGS_STORAGE_KEY,
   SYNCED_SETTINGS_KEYS,
   applyLayout,
@@ -26,6 +27,9 @@ describe("settings store", () => {
       templatesFolder: "Templates",
       stylesFolder: "_styles",
       customCss: true,
+      pluginsFolder: "_plugins",
+      userPlugins: true,
+      approvedPlugins: [],
       layout: "default",
       defaultMode: "preview",
       linkPreviewsEnabled: true,
@@ -160,6 +164,64 @@ describe("settings store", () => {
     expect(getSettings().stylesFolder).toBe("_styles");
   });
 
+  it("persists and sanitizes pluginsFolder, userPlugins and approvedPlugins across reloads", () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    const upperC = "C".repeat(64);
+    const hashC = "c".repeat(64);
+
+    expect(Object.isFrozen(DEFAULT_SETTINGS.approvedPlugins)).toBe(true);
+
+    updateSettings({
+      pluginsFolder: " / Meta / Plugins / ",
+      userPlugins: false,
+      approvedPlugins: [hashB, hashA, hashB, upperC, "not-a-hash"],
+    });
+    expect(getSettings()).toMatchObject({
+      pluginsFolder: "Meta/Plugins",
+      userPlugins: false,
+      approvedPlugins: [hashA, hashB, hashC],
+    });
+
+    resetSettings({ keepStorage: true });
+    expect(getSettings()).toMatchObject({
+      pluginsFolder: "Meta/Plugins",
+      userPlugins: false,
+      approvedPlugins: [hashA, hashB, hashC],
+    });
+
+    // No-op array update with equal values does not notify listeners.
+    const listener = vi.fn();
+    const unsubscribe = subscribeSettings(listener);
+    updateSettings({ approvedPlugins: [hashC, hashA, hashB] });
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
+
+    // Capped at MAX_APPROVED_PLUGINS (64) unique sorted hashes.
+    const overLimit = Array.from({ length: MAX_APPROVED_PLUGINS + 5 }, (_, i) =>
+      i.toString(16).padStart(64, "0"),
+    );
+    updateSettings({ approvedPlugins: overLimit });
+    expect(getSettings().approvedPlugins).toHaveLength(MAX_APPROVED_PLUGINS);
+    expect(getSettings().approvedPlugins).toEqual(overLimit.slice(0, MAX_APPROVED_PLUGINS));
+
+    // Invalid paths and non-boolean / non-array values are ignored.
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        pluginsFolder: "Meta//Plugins",
+        userPlugins: "yes",
+        approvedPlugins: "not-an-array",
+      }),
+    );
+    resetSettings({ keepStorage: true });
+    expect(getSettings()).toMatchObject({
+      pluginsFolder: "_plugins",
+      userPlugins: true,
+      approvedPlugins: [],
+    });
+  });
+
   it("persists, sanitizes and applies layout on documentElement and theme-color", () => {
     const meta = document.createElement("meta");
     meta.name = "theme-color";
@@ -271,6 +333,9 @@ describe("settings store", () => {
       "templatesFolder",
       "stylesFolder",
       "customCss",
+      "pluginsFolder",
+      "userPlugins",
+      "approvedPlugins",
       "layout",
       "defaultMode",
       "linkPreviewsEnabled",
@@ -283,6 +348,9 @@ describe("settings store", () => {
       templatesFolder: "Templates",
       stylesFolder: "_styles",
       customCss: true,
+      pluginsFolder: "_plugins",
+      userPlugins: true,
+      approvedPlugins: [],
       layout: "default",
       defaultMode: "preview",
       linkPreviewsEnabled: true,
@@ -332,6 +400,7 @@ describe("parseFolderSetting", () => {
       dailyNotesFolder: { allowEmpty: true },
       templatesFolder: { allowEmpty: false },
       stylesFolder: { allowEmpty: false },
+      pluginsFolder: { allowEmpty: false },
     });
 
     expect(parseFolderSetting("dailyNotesFolder", "  ")).toEqual({ ok: true, normalized: "" });
@@ -360,5 +429,11 @@ describe("parseFolderSetting", () => {
       normalized: "Meta/Styles",
     });
     expect(parseFolderSetting("stylesFolder", "Meta/../Styles")).toMatchObject({ ok: false });
+    expect(parseFolderSetting("pluginsFolder", " Meta / Plugins ")).toEqual({
+      ok: true,
+      normalized: "Meta/Plugins",
+    });
+    expect(parseFolderSetting("pluginsFolder", "")).toMatchObject({ ok: false });
+    expect(parseFolderSetting("pluginsFolder", "Meta/../Plugins")).toMatchObject({ ok: false });
   });
 });

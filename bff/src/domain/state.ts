@@ -9,6 +9,8 @@ import { isU64, parseJson } from "./session.ts";
 export const MAX_STATE_BYTES = 16_384;
 /** The most expanded folders one state may list. */
 export const MAX_EXPANDED_FOLDERS = 500;
+/** The most approved user plugin hashes one state may list. */
+export const MAX_APPROVED_PLUGINS = 64;
 
 export type ThemePreference = "light" | "dark" | "system";
 export type LayoutPreference = "default" | "borderless";
@@ -36,6 +38,12 @@ export interface UserState {
   readonly stylesFolder?: string;
   /** Whether custom CSS from `stylesFolder` is applied. */
   readonly customCss?: boolean;
+  /** Vault-relative folder path whose notes provide user fence plugins. */
+  readonly pluginsFolder?: string;
+  /** Whether approved user plugins from `pluginsFolder` are enabled. */
+  readonly userPlugins?: boolean;
+  /** Unique lower-case 64-hex SHA-256 hashes of approved user plugins (at most 64). */
+  readonly approvedPlugins?: ReadonlyArray<string>;
   /** Chrome framing preset: edge-to-edge (`default`) or inset card (`borderless`). */
   readonly layout?: LayoutPreference;
   readonly defaultMode?: EditorMode;
@@ -64,6 +72,7 @@ const FLAGS = [
   "showAttachmentsFolder",
   "linkPreviewsEnabled",
   "customCss",
+  "userPlugins",
 ] as const;
 /** Folder settings: `[key, allowEmpty, allowPath]`. Only `dailyNotesFolder` may be `""`. */
 const FOLDER_SETTINGS = [
@@ -71,9 +80,12 @@ const FOLDER_SETTINGS = [
   ["dailyNotesFolder", true, true],
   ["templatesFolder", false, true],
   ["stylesFolder", false, true],
+  ["pluginsFolder", false, true],
 ] as const;
 
 const isDriveId = (u: unknown): u is string => typeof u === "string" && isValidId(u);
+const PLUGIN_HASH_RE = /^[0-9a-f]{64}$/;
+const isPluginHash = (u: unknown): u is string => typeof u === "string" && PLUGIN_HASH_RE.test(u);
 
 /** A folder setting normalized, or `undefined` when it is not a valid folder name/path. */
 const folderSetting = (u: unknown, allowEmpty: boolean, allowPath: boolean): string | undefined => {
@@ -127,6 +139,14 @@ export const decodeUserState = (value: unknown): UserState | undefined => {
     const name = folderSetting(v, allowEmpty, allowPath);
     if (name === undefined) return undefined;
     out[key] = name;
+  }
+
+  const approved = value["approvedPlugins"];
+  if (approved !== undefined) {
+    if (!Array.isArray(approved) || !approved.every(isPluginHash)) return undefined;
+    const unique = [...new Set(approved)];
+    if (unique.length > MAX_APPROVED_PLUGINS) return undefined;
+    out.approvedPlugins = unique;
   }
 
   const layout = value["layout"];

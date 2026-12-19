@@ -29,6 +29,9 @@ export interface CloudUserState {
   templatesFolder?: string;
   stylesFolder?: string;
   customCss?: boolean;
+  pluginsFolder?: string;
+  userPlugins?: boolean;
+  approvedPlugins?: readonly string[];
   layout?: "default" | "borderless";
   defaultMode?: "preview" | "edit";
   linkPreviewsEnabled?: boolean;
