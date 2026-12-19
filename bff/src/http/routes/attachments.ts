@@ -17,7 +17,7 @@ import {
 import { thumbSizeOf } from "../../domain/attachments.ts";
 import { invalidRequest } from "../../domain/errors.ts";
 import { parseContentLength } from "../../domain/files.ts";
-import { pathId, vaultAccess, webRequest } from "../request.ts";
+import { pathId, vaultAccess, webRequest, withVault } from "../request.ts";
 import { handleErrors } from "./respond.ts";
 
 /** Private (per-user) caching for an hour; `no-transform` keeps proxies from recompressing. */
@@ -47,7 +47,6 @@ export const AttachmentsLive = HttpRouter.addAll([
             new URL(request.url).searchParams.get("folder"),
         );
         const attachment = yield* uploadAttachment(
-          token,
           { rootFolderId, folderPath },
           request.headers.get("content-type"),
           request.headers.get("x-filename"),
@@ -55,7 +54,7 @@ export const AttachmentsLive = HttpRouter.addAll([
             stream: request.body,
             contentLength: parseContentLength(request.headers.get("content-length")),
           },
-        );
+        ).pipe(withVault(token));
         return new Response(JSON.stringify(attachment), {
           status: 201,
           headers: { "content-type": "application/json" },
@@ -69,7 +68,9 @@ export const AttachmentsLive = HttpRouter.addAll([
     handleErrors(
       Effect.gen(function* () {
         const { token, rootFolderId } = yield* vaultAccess;
-        const blob = yield* readBlob(token, rootFolderId, yield* pathId("/api/files/", "/blob"));
+        const blob = yield* readBlob(rootFolderId, yield* pathId("/api/files/", "/blob")).pipe(
+          withVault(token),
+        );
         return new Response(blob.body, {
           status: 200,
           headers: {
@@ -91,11 +92,10 @@ export const AttachmentsLive = HttpRouter.addAll([
         const size = thumbSizeOf(new URL(request.url).searchParams.get("size"));
         if (size === undefined) return yield* Effect.fail(invalidRequest(BAD_THUMB_SIZE));
         const thumb = yield* readThumb(
-          token,
           rootFolderId,
           yield* pathId("/api/files/", "/thumb"),
           size,
-        );
+        ).pipe(withVault(token));
         return new Response(thumb.body, {
           status: 200,
           headers: {

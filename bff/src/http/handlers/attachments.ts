@@ -12,7 +12,7 @@ import {
   uploadedRange,
 } from "../../application/attachments.ts";
 import { Api } from "../api.ts";
-import { bodyBytes, pathId, queryParam, vaultAccess } from "../request.ts";
+import { bodyBytes, pathId, queryParam, vaultAccess, withVault } from "../request.ts";
 
 const PREFIX = "/api/attachments/";
 
@@ -26,24 +26,23 @@ export const AttachmentsListLive = HttpApiBuilder.group(Api, "attachments", (han
           yield* queryParam("uploadedFrom"),
           yield* queryParam("uploadedBefore"),
         );
-        return yield* listAttachments(token, { rootFolderId, folderPath }, range);
+        return yield* listAttachments({ rootFolderId, folderPath }, range).pipe(withVault(token));
       }),
     )
     .handle("getAttachment", () =>
       Effect.gen(function* () {
         const { token, rootFolderId } = yield* vaultAccess;
-        return yield* getAttachment(token, rootFolderId, yield* pathId(PREFIX));
+        return yield* getAttachment(rootFolderId, yield* pathId(PREFIX)).pipe(withVault(token));
       }),
     )
     .handleRaw("updateAttachmentTags", () =>
       Effect.gen(function* () {
         const { token, rootFolderId } = yield* vaultAccess;
         return yield* updateAttachmentTags(
-          token,
           rootFolderId,
           yield* pathId(PREFIX, "/tags"),
           yield* bodyBytes,
-        );
+        ).pipe(withVault(token));
       }),
     ),
 );
