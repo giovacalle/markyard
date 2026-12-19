@@ -807,7 +807,7 @@ export function CommandPalette({
             }
           }
         }
-        if (onOpenAttachments) {
+        if (onOpenAttachments && capabilities.tags) {
           for (const attachment of attachments) {
             for (const tag of attachment.tags ?? []) {
               const key = tag.toLowerCase();
@@ -876,7 +876,7 @@ export function CommandPalette({
       }));
 
       const attachmentResults: PaletteItem[] = [];
-      if (onOpenAttachments) {
+      if (onOpenAttachments && capabilities.tags) {
         const matchedAttachments: {
           attachment: (typeof attachments)[number];
           tags: string[];
@@ -1160,14 +1160,16 @@ export function CommandPalette({
       result.push(...contentItems);
     }
 
-    // 4c2. Matching attachments (filename or direct Drive tags).
+    // 4c2. Matching attachments (filename or direct tags when supported).
     if (onOpenAttachments && attachments.length > 0) {
       const needle = trimmed.replace(/^#+/, "").toLowerCase();
       const attMatches = attachments
         .map((attachment) => {
           const nameHit = fuzzyMatch(trimmed, attachment.name);
           const matchedTags =
-            needle.length > 0 ? matchAttachmentTags(attachment.tags, trimmed) : [];
+            capabilities.tags && needle.length > 0
+              ? matchAttachmentTags(attachment.tags, trimmed)
+              : [];
           if (!nameHit && matchedTags.length === 0) {
             return null;
           }
@@ -1184,8 +1186,11 @@ export function CommandPalette({
         .slice(0, 6);
 
       for (const { attachment, indices, matchedTags } of attMatches) {
-        const displayTags =
-          matchedTags.length > 0 ? matchedTags : (attachment.tags ?? []).slice(0, 3);
+        const displayTags = capabilities.tags
+          ? matchedTags.length > 0
+            ? matchedTags
+            : (attachment.tags ?? []).slice(0, 3)
+          : [];
         result.push({
           id: `attachment:${attachment.id}`,
           section: "Attachments",
@@ -1307,6 +1312,7 @@ export function CommandPalette({
     driveHits,
     cachedFiles,
     attachments,
+    capabilities.tags,
     capabilities.thumbnails,
     offline,
     getCurrentText,

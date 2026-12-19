@@ -142,7 +142,7 @@ function NoteAttachments({
       <ul className="space-y-1">
         {refs.map((ref) => {
           const cached = byId.get(ref.id);
-          const itemTags = cached?.tags ?? [];
+          const itemTags = capabilities.tags ? (cached?.tags ?? []) : [];
           return (
             <li
               key={ref.id}

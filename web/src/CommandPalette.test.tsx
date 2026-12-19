@@ -1055,4 +1055,74 @@ describe("Command Palette (Cmd+K)", () => {
     expect(await within(palette).findByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
     expect(within(palette).queryByText(/pin the vault offline/i)).toBeNull();
   });
+
+  it("drops attachment tag hits and badges and uses full blob thumbs when tags and thumbnails are false", async () => {
+    await writeCachedFile("work-id", "---\ntags: [Cybercore]\n---\nNotes.\n", "r1");
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({
+          email: "owner@example.com",
+          backend: "drive",
+          capabilities: {
+            revisions: true,
+            thumbnails: false,
+            fullTextSearch: false,
+            tags: false,
+            trash: true,
+            changes: "delta",
+          },
+        }),
+      ),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("work-id", "work.md", "markdown")] }),
+      ),
+      http.get("/api/attachments", () =>
+        HttpResponse.json({
+          folderId: "att-folder",
+          attachments: [
+            {
+              id: "img-cyber",
+              name: "moodboard.png",
+              mimeType: "image/png",
+              size: 1024,
+              modifiedTime: "2026-11-22T10:00:00.000Z",
+              createdTime: "2026-11-22T10:00:00.000Z",
+              url: "/api/files/img-cyber/blob",
+              tags: ["Cybercore", "Y2K aesthetic"],
+            },
+          ],
+        }),
+      ),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /work\.md/ });
+
+    pressCmdK();
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    // Frontmatter note tags stay, while attachment tags are excluded from `tag:` counts.
+    fireEvent.change(input, { target: { value: "tag:" } });
+    const cyberTag = await within(dialog).findByRole("option", { name: /#Cybercore/ });
+    expect(cyberTag).toHaveTextContent("1 note");
+    expect(cyberTag).not.toHaveTextContent("image");
+    expect(within(dialog).queryByRole("option", { name: /#Y2K aesthetic/ })).toBeNull();
+
+    // `tag:y2k` yields no attachment match.
+    fireEvent.change(input, { target: { value: "tag:y2k" } });
+    expect(within(dialog).queryByRole("option", { name: /moodboard\.png/ })).toBeNull();
+
+    // Global search drops tag-only matches, strips tag badges, and uses full blob URLs.
+    fireEvent.change(input, { target: { value: "y2k" } });
+    expect(within(dialog).queryByRole("option", { name: /moodboard\.png/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "moodboard" } });
+    const attOption = await within(dialog).findByRole("option", { name: /moodboard\.png/ });
+    expect(attOption).not.toHaveTextContent("#Cybercore");
+    expect(attOption).not.toHaveTextContent("#Y2K aesthetic");
+    const img = attOption.querySelector<HTMLImageElement>("img")!;
+    expect(img.getAttribute("src")).toBe("/api/files/img-cyber/blob");
+  });
 });

@@ -658,27 +658,29 @@ export function AttachmentInfoDialog({
             )}
           </div>
 
-          <section aria-label="Tags" className="space-y-1.5">
-            <h3 className="text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
-              Tags
-            </h3>
-            {item === undefined && query.isLoading ? (
-              <p className="text-xs text-neutral-400 dark:text-neutral-500">Loading tags…</p>
-            ) : item === undefined && query.isError ? (
-              <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-                Unable to load image metadata.
-              </p>
-            ) : (
-              <AttachmentTagsEditor
-                attachmentId={attachmentId}
-                tags={item?.tags ?? []}
-                noteTags={noteTags}
-                suggestions={suggestions}
-                disabled={tagsDisabled}
-                disabledHint={disabledHint}
-              />
-            )}
-          </section>
+          {capabilities.tags && (
+            <section aria-label="Tags" className="space-y-1.5">
+              <h3 className="text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
+                Tags
+              </h3>
+              {item === undefined && query.isLoading ? (
+                <p className="text-xs text-neutral-400 dark:text-neutral-500">Loading tags…</p>
+              ) : item === undefined && query.isError ? (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  Unable to load image metadata.
+                </p>
+              ) : (
+                <AttachmentTagsEditor
+                  attachmentId={attachmentId}
+                  tags={item?.tags ?? []}
+                  noteTags={noteTags}
+                  suggestions={suggestions}
+                  disabled={tagsDisabled}
+                  disabledHint={disabledHint}
+                />
+              )}
+            </section>
+          )}
 
           {details.length > 0 && (
             <section aria-label="Details" className="space-y-1.5">

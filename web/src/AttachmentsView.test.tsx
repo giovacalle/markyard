@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { AttachmentItem } from "./api";
+import { CapabilitiesContext, DEFAULT_CAPABILITIES, type VaultCapabilities } from "./capabilities";
 import { startOfMonth, todayDate } from "@ui-sdk/core/date";
 import { AttachmentsPanel, attachmentMarkdown, formatBytes } from "./components/AttachmentsView";
 import { dayRangeLabel } from "./components/UploadDateFilter";
@@ -68,11 +69,13 @@ function renderPanel({
   offline = false,
   docs = DOCS,
   focusAttachment,
+  capabilities = DEFAULT_CAPABILITIES,
 }: {
   readOnly?: boolean;
   offline?: boolean;
   docs?: VaultDocument[] | null;
   focusAttachment?: { id: string; key: number } | null;
+  capabilities?: VaultCapabilities;
 } = {}) {
   const deleted: string[] = [];
   const patchedTags: { id: string; tags: string[] }[] = [];
@@ -127,14 +130,16 @@ function renderPanel({
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <AttachmentsPanel
-        docs={docs}
-        vaultPinned={false}
-        offline={offline}
-        readOnly={readOnly}
-        focusAttachment={focusAttachment}
-        onOpenNote={onOpenNote}
-      />
+      <CapabilitiesContext.Provider value={capabilities}>
+        <AttachmentsPanel
+          docs={docs}
+          vaultPinned={false}
+          offline={offline}
+          readOnly={readOnly}
+          focusAttachment={focusAttachment}
+          onOpenNote={onOpenNote}
+        />
+      </CapabilitiesContext.Provider>
     </QueryClientProvider>,
   );
   return { deleted, patchedTags, listUrls, onOpenNote };
@@ -499,6 +504,38 @@ describe("AttachmentsPanel", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByText(/No attachments yet/)).toBeInTheDocument();
+  });
+
+  it("hides tag UI, disables tag filtering, and falls back to full blob previews when tags and thumbnails are false", async () => {
+    renderPanel({
+      capabilities: { ...DEFAULT_CAPABILITIES, tags: false, thumbnails: false },
+    });
+    const list = await screen.findByRole("list", { name: "Attachment list" });
+
+    const searchInput = screen.getByRole("searchbox", { name: "Search attachments" });
+    expect(searchInput).toHaveAttribute("placeholder", "Search by filename…");
+
+    // Card thumbnail falls back to the full blob URL, lazy, without inline styles.
+    const diagramCard = within(list).getByRole("listitem", { name: "diagram.png" });
+    const cardImg = diagramCard.querySelector<HTMLImageElement>("img")!;
+    expect(cardImg.getAttribute("src")).toBe("/api/files/img-a/blob");
+    expect(cardImg.getAttribute("style")).toBeNull();
+
+    // Opening details hides the Tags section and uses the full blob preview.
+    fireEvent.click(within(diagramCard).getByRole("button", { name: "Details for diagram.png" }));
+    const info = screen.getByRole("complementary", { name: "Attachment info" });
+    expect(within(info).queryByRole("region", { name: "Tags" })).toBeNull();
+    expect(within(info).queryByRole("textbox", { name: "Add image tag" })).toBeNull();
+    const detailImg = info.querySelector<HTMLImageElement>("img")!;
+    expect(detailImg.getAttribute("src")).toBe("/api/files/img-a/blob");
+
+    // Searching by tag matches nothing, while filename search still works.
+    fireEvent.change(searchInput, { target: { value: "architecture" } });
+    expect(screen.getByText("No attachments match.")).toBeInTheDocument();
+    fireEvent.change(searchInput, { target: { value: "#architecture" } });
+    expect(screen.getByText("No attachments match.")).toBeInTheDocument();
+    fireEvent.change(searchInput, { target: { value: "diagram" } });
+    expect(cardNames()).toEqual(["diagram.png"]);
   });
 });
 

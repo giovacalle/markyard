@@ -45,10 +45,12 @@ const NOTE = [
   "",
 ].join("\n");
 
-function openNote(text = NOTE) {
+function openNote(text = NOTE, sessionOverride: Record<string, unknown> = {}) {
   history.replaceState(null, "", "/?file=doc-id");
   server.use(
-    http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+    http.get("/api/session", () =>
+      HttpResponse.json({ email: "owner@example.com", ...sessionOverride }),
+    ),
     http.get("/api/root", () =>
       HttpResponse.json({ id: "root-id", name: "Notes", kind: "folder", modifiedTime: MODIFIED }),
     ),
@@ -456,5 +458,71 @@ describe("Info Drawer attachments", () => {
         .getAllByRole("listitem")
         .map((row) => row.textContent),
     ).toEqual(["Beach×2", "nested-shot.png"]);
+  });
+
+  it("hides attachment tags and uses full blob thumbs in InfoDrawer and AttachmentInfoDialog when tags and thumbnails are false", async () => {
+    server.use(
+      http.get("/api/attachments", () =>
+        HttpResponse.json({
+          folderId: "att-folder",
+          attachments: [
+            {
+              id: "img-1",
+              name: "beach.png",
+              mimeType: "image/png",
+              size: 1024,
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+              url: "/api/files/img-1/blob",
+              tags: ["Coastal"],
+            },
+          ],
+        }),
+      ),
+      http.get("/api/attachments/img-1", () =>
+        HttpResponse.json({
+          id: "img-1",
+          name: "beach.png",
+          mimeType: "image/png",
+          size: 1024,
+          modifiedTime: MODIFIED,
+          createdTime: MODIFIED,
+          url: "/api/files/img-1/blob",
+          tags: ["Coastal"],
+        }),
+      ),
+    );
+
+    await openNote("---\ntags: [Summer]\n---\n\n![Beach](/api/files/img-1/blob)\n", {
+      backend: "drive",
+      capabilities: {
+        revisions: true,
+        thumbnails: false,
+        fullTextSearch: true,
+        tags: false,
+        trash: true,
+        changes: "delta",
+      },
+    });
+    // Populate cached attachments list so InfoDrawer has cached tags available.
+    fireEvent.click(screen.getByRole("button", { name: "Attachments" }));
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("treeitem", { name: /plan\.md/ }));
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    fireEvent.click(await within(preview).findByRole("button", { name: "Document info" }));
+    const drawer = screen.getByRole("complementary", { name: "Document info" });
+    const section = within(drawer).getByRole("region", { name: "Attachments" });
+
+    expect(within(section).queryByText("#Coastal")).toBeNull();
+    const drawerImg = section.querySelector<HTMLImageElement>("img")!;
+    expect(drawerImg.getAttribute("src")).toBe("/api/files/img-1/blob");
+
+    fireEvent.click(within(section).getByRole("button", { name: "Details for Beach" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("region", { name: "Tags" })).toBeNull();
+    expect(within(dialog).queryByRole("textbox", { name: "Add image tag" })).toBeNull();
+    const modalImg = dialog.querySelector<HTMLImageElement>("img")!;
+    expect(modalImg.getAttribute("src")).toBe("/api/files/img-1/blob");
   });
 });

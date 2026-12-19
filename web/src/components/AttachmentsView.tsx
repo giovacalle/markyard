@@ -348,17 +348,19 @@ function AttachmentDetails({
             </dl>
           </section>
 
-          <section aria-label="Tags" className="space-y-1.5">
-            <h3 className={SECTION_TITLE_CLASS}>Tags</h3>
-            <AttachmentTagsEditor
-              attachmentId={attachment.id}
-              tags={attachment.tags ?? []}
-              suggestions={tagSuggestions}
-              disabled={!canEditTags}
-              disabledHint={canEditTags ? undefined : editTagsHint}
-              onTagClick={onFilterTag}
-            />
-          </section>
+          {capabilities.tags && (
+            <section aria-label="Tags" className="space-y-1.5">
+              <h3 className={SECTION_TITLE_CLASS}>Tags</h3>
+              <AttachmentTagsEditor
+                attachmentId={attachment.id}
+                tags={attachment.tags ?? []}
+                suggestions={tagSuggestions}
+                disabled={!canEditTags}
+                disabledHint={canEditTags ? undefined : editTagsHint}
+                onTagClick={onFilterTag}
+              />
+            </section>
+          )}
 
           <section aria-label="Used in" className="space-y-1.5">
             <h3 className={SECTION_TITLE_CLASS}>
@@ -488,6 +490,7 @@ export function AttachmentsPanel({
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
+  const capabilities = useCapabilities();
   const usage = useMemo(() => attachmentUsage(docs ?? []), [docs]);
   const attachments = useMemo(
     () =>
@@ -496,8 +499,16 @@ export function AttachmentsPanel({
       ),
     [query.data],
   );
-  const tagSuggestions = useMemo(() => collectKnownTags(attachments, docs), [attachments, docs]);
-  const visible = attachments.filter((item) => matchesAttachmentSearch(item, search));
+  const tagSuggestions = useMemo(
+    () => (capabilities.tags ? collectKnownTags(attachments, docs) : []),
+    [capabilities.tags, attachments, docs],
+  );
+  const trimmedSearch = search.trim().toLowerCase();
+  const visible = attachments.filter((item) =>
+    capabilities.tags
+      ? matchesAttachmentSearch(item, search)
+      : trimmedSearch.length === 0 || item.name.toLowerCase().includes(trimmedSearch),
+  );
   // Nothing picked yet, or the pick left the list (trashed, outside the dates, filtered out by
   // name): the sidebar shows the first card instead.
   const selected = infoOpen
@@ -611,7 +622,7 @@ export function AttachmentsPanel({
           <input
             type="search"
             aria-label="Search attachments"
-            placeholder="Search by filename or tag…"
+            placeholder={capabilities.tags ? "Search by filename or tag…" : "Search by filename…"}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             className={`${controlClass} min-w-0 flex-1 basis-40`}
@@ -631,7 +642,11 @@ export function AttachmentsPanel({
           tagSuggestions={tagSuggestions}
           canEditTags={canDelete}
           editTagsHint={editTagsHint}
-          onFilterTag={(tag) => setSearch(`#${tag}`)}
+          onFilterTag={(tag) => {
+            if (capabilities.tags) {
+              setSearch(`#${tag}`);
+            }
+          }}
           onOpenNote={onOpenNote}
           onClose={() => setInfoOpen(false)}
         />
