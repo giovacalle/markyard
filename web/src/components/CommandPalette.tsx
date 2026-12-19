@@ -406,7 +406,15 @@ export function CommandPalette({
 
   // Debounced Google Drive search for notes not yet cached locally.
   useEffect(() => {
-    if (!open || offline || isCommandMode || isHeadingMode || isTagMode || trimmed.length < 2) {
+    if (
+      !open ||
+      offline ||
+      !capabilities.fullTextSearch ||
+      isCommandMode ||
+      isHeadingMode ||
+      isTagMode ||
+      trimmed.length < 2
+    ) {
       setDriveHits([]);
       setSearchingDrive(false);
       return;
@@ -433,7 +441,15 @@ export function CommandPalette({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, offline, isCommandMode, isHeadingMode, isTagMode, trimmed]);
+  }, [
+    open,
+    offline,
+    capabilities.fullTextSearch,
+    isCommandMode,
+    isHeadingMode,
+    isTagMode,
+    trimmed,
+  ]);
 
   const defaultTargetFolder = useMemo<FolderTarget | null>(() => {
     if (openFileId !== null) {
@@ -1461,6 +1477,29 @@ export function CommandPalette({
             ))}
           </CommandList>
         </Command>
+
+        {!capabilities.fullTextSearch &&
+          !vaultPinned &&
+          !isCommandMode &&
+          !isHeadingMode &&
+          !isTagMode &&
+          trimmed.length >= 2 && (
+            <div
+              role="note"
+              className="flex items-center justify-between gap-2 border-t border-neutral-200 bg-neutral-50/70 px-3.5 py-1.5 text-xs text-neutral-500 dark:border-neutral-800 dark:bg-neutral-900/80 dark:text-neutral-400"
+            >
+              <span>Searching cached notes only. Pin the vault offline to search every note.</span>
+              {onPinVaultChange && (
+                <button
+                  type="button"
+                  onClick={() => runAndClose(() => onPinVaultChange(true))}
+                  className="shrink-0 font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Pin offline
+                </button>
+              )}
+            </div>
+          )}
 
         <div className="hidden items-center justify-between gap-3 border-t border-neutral-200 bg-neutral-50/70 px-3.5 py-1.5 text-[11px] text-neutral-500 sm:flex dark:border-neutral-800 dark:bg-neutral-900/80 dark:text-neutral-400">
           <div className="flex items-center gap-3">
