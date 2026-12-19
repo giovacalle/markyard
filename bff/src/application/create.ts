@@ -5,7 +5,7 @@
 import * as Effect from "effect/Effect";
 
 import { decodeCreateBody, nameProblem, rustTrim } from "../domain/create.ts";
-import { isLiveFolder, isValidId, MAX_FILE_BYTES, type Node } from "../domain/drive.ts";
+import { isValidId, MAX_FILE_BYTES, type Node } from "../domain/drive.ts";
 import { utf8 } from "../domain/encoding.ts";
 import {
   invalidName,
@@ -17,23 +17,16 @@ import {
   type NameExists,
   type TooLarge,
 } from "../domain/errors.ts";
-import {
-  getFile,
-  insertMarkdown,
-  listChildren,
-  type DriveFailure,
-  type DriveR,
-} from "../infrastructure/drive-client.ts";
-import { ResponseSink } from "./ports.ts";
+import { isLiveFolderItem } from "../domain/vault.ts";
+import { ResponseSink, VaultStore, type StoreFailure } from "./ports.ts";
 
-export type CreateFailure = DriveFailure | InvalidRequest | NameExists | TooLarge;
+export type CreateFailure = StoreFailure | InvalidRequest | NameExists | TooLarge;
 
 /** Creates a Markdown note in `folderId` (the raw path id) from the raw request `body`. */
 export const createFile = (
-  accessToken: string,
   folderId: string,
   body: Uint8Array,
-): Effect.Effect<Node, CreateFailure, DriveR> =>
+): Effect.Effect<Node, CreateFailure, VaultStore | ResponseSink> =>
   Effect.gen(function* () {
     if (!isValidId(folderId)) return yield* Effect.fail(notFound());
     const parsed = decodeCreateBody(body);
@@ -46,13 +39,14 @@ export const createFile = (
     const content = utf8(parsed.content);
     if (content.length > MAX_FILE_BYTES) return yield* Effect.fail(tooLarge());
 
-    const folder = yield* getFile(accessToken, folderId);
-    if (!isLiveFolder(folder)) return yield* Effect.fail(notFound());
-    const children = yield* listChildren(accessToken, folderId);
+    const store = yield* VaultStore;
+    const folder = yield* store.getItem(folderId);
+    if (!isLiveFolderItem(folder)) return yield* Effect.fail(notFound());
+    const children = yield* store.listChildren(folderId);
     if (children.some((c) => c.name === name)) {
       return yield* Effect.fail(nameExists("A file with this name already exists in this folder."));
     }
-    const created = yield* insertMarkdown(accessToken, folderId, name, content);
+    const created = yield* store.createNote(folderId, name, content);
     (yield* ResponseSink).setHeader("etag", created.etag);
     return created.node;
   });

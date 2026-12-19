@@ -5,8 +5,23 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 
-import type { UpstreamError } from "../domain/errors.ts";
+import type { Node } from "../domain/drive.ts";
+import type {
+  Conflict,
+  NameExists,
+  NotFound,
+  RateLimited,
+  Unauthenticated,
+  UpstreamError,
+} from "../domain/errors.ts";
 import type { StoredUserState, UserState } from "../domain/state.ts";
+import type {
+  ItemChange,
+  NodeWithEtag,
+  NoteRevision,
+  UploadBody,
+  VaultItem,
+} from "../domain/vault.ts";
 import type { Config } from "./config.ts";
 
 /** The raw Worker `env` bindings of the current request. */
@@ -87,6 +102,52 @@ export interface StateStoreService {
 
 export class StateStore extends Context.Service<StateStore, StateStoreService>()(
   "@markyard/bff/StateStore",
+) {}
+
+/** Expected storage failures shared across backends. */
+export type StoreFailure = Unauthenticated | RateLimited | NotFound | UpstreamError;
+
+/** Storage operations for notes, folders, and the vault tree (ADR 0007). */
+export interface VaultStoreService {
+  readonly getItem: (id: string) => Effect.Effect<VaultItem, StoreFailure>;
+  readonly listChildren: (
+    folderId: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  readonly listSubfolders: (
+    folderId: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  readonly noteRevision: (id: string) => Effect.Effect<NoteRevision, StoreFailure>;
+  /** The note's raw body stream, unread (ADR 0003 constraint 1). */
+  readonly openNote: (id: string) => Effect.Effect<ReadableStream<Uint8Array> | null, StoreFailure>;
+  /** Conditional save guarded by `If-Match`; returns the new etag. */
+  readonly saveNote: (
+    id: string,
+    ifMatch: string,
+    body: UploadBody,
+  ) => Effect.Effect<string, StoreFailure | Conflict>;
+  readonly createNote: (
+    folderId: string,
+    name: string,
+    content: Uint8Array,
+  ) => Effect.Effect<NodeWithEtag, StoreFailure | NameExists>;
+  readonly createFolder: (
+    parentId: string,
+    name: string,
+  ) => Effect.Effect<Node, StoreFailure | NameExists>;
+  readonly updateNote: (
+    id: string,
+    change: ItemChange,
+  ) => Effect.Effect<NodeWithEtag, StoreFailure>;
+  readonly updateFolder: (id: string, change: ItemChange) => Effect.Effect<Node, StoreFailure>;
+  readonly trash: (id: string) => Effect.Effect<void, StoreFailure>;
+}
+
+/**
+ * Storage port provided by handlers after authentication (not part of `RequestServices`), so
+ * unauthenticated requests never construct a backend adapter.
+ */
+export class VaultStore extends Context.Service<VaultStore, VaultStoreService>()(
+  "@markyard/bff/VaultStore",
 ) {}
 
 /** Everything a handler may require from the per-request context. */

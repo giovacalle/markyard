@@ -38,10 +38,11 @@ import {
   type TooLarge,
 } from "../domain/errors.ts";
 import * as Drive from "../infrastructure/drive-client.ts";
+import { driveVaultStore } from "../infrastructure/drive-vault-store.ts";
 import { readAtMost, type SaveBody } from "./files.ts";
 import { matchFolderByName, parseFolderPath, rustTrim } from "../domain/folders.ts";
 import { pathToRoot } from "./move.ts";
-import { Entropy } from "./ports.ts";
+import { Entropy, VaultStore } from "./ports.ts";
 
 export const NOT_AN_IMAGE = "Only PNG, JPEG, WebP and GIF images are allowed.";
 export const EMPTY_IMAGE = "The image is empty.";
@@ -235,7 +236,9 @@ const checkedImage = (
       return yield* Effect.fail(notFound());
     const parent = meta.parents[0];
     if (parent === undefined) return yield* Effect.fail(notFound());
-    yield* pathToRoot(accessToken, rootFolderId, parent);
+    yield* pathToRoot(rootFolderId, parent).pipe(
+      Effect.provideServiceEffect(VaultStore, driveVaultStore(accessToken)),
+    );
     const mimeType = imageMimeOf(meta.mimeType);
     if (mimeType === undefined) return yield* Effect.fail(invalidRequest(NOT_AN_IMAGE));
     return mimeType;

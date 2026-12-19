@@ -4,7 +4,7 @@
 
 import * as Effect from "effect/Effect";
 
-import { isLiveFolder, isValidId, parentId, type DriveFile } from "../domain/drive.ts";
+import { isValidId } from "../domain/drive.ts";
 import {
   invalidMove,
   invalidRequest,
@@ -13,13 +13,8 @@ import {
   type InvalidRequest,
   type NameExists,
 } from "../domain/errors.ts";
-import {
-  getFile,
-  listChildren,
-  type DriveFailure,
-  type DriveR,
-  type FileUpdate,
-} from "../infrastructure/drive-client.ts";
+import { isLiveFolderItem, parentOf, type ItemChange, type VaultItem } from "../domain/vault.ts";
+import { VaultStore, type StoreFailure } from "./ports.ts";
 
 /** How many folders a destination may sit below the root folder. */
 export const MAX_MOVE_DEPTH = 64;
@@ -29,14 +24,14 @@ export const CYCLE = "Cannot move a folder into itself or one of its subfolders.
 export const ROOT_MOVE = "The root folder cannot be moved.";
 const NAME_TAKEN = "An item with this name already exists in this folder.";
 
-export type MoveFailure = DriveFailure | InvalidRequest | NameExists;
+export type MoveFailure = StoreFailure | InvalidRequest | NameExists;
 
 /** The body of a move that is not `{"parentId": "<string>", "name"?: "<string>"}`. */
 export const badMoveBody = (): Effect.Effect<never, InvalidRequest> =>
   Effect.fail(invalidRequest(BAD_MOVE_BODY));
 
-/** A destination id that cannot be a Drive id is a folder that does not exist. */
-export const checkDestinationId = (id: string): Effect.Effect<void, DriveFailure> =>
+/** A destination id that cannot be a valid id is a folder that does not exist. */
+export const checkDestinationId = (id: string): Effect.Effect<void, StoreFailure> =>
   isValidId(id) ? Effect.void : Effect.fail(notFound());
 
 /**
@@ -44,11 +39,11 @@ export const checkDestinationId = (id: string): Effect.Effect<void, DriveFailure
  * not a live folder inside it. Also the subtree check of the blob route.
  */
 export const pathToRoot = (
-  token: string,
   rootFolderId: string,
   folderId: string,
-): Effect.Effect<ReadonlyArray<string>, DriveFailure, DriveR> =>
+): Effect.Effect<ReadonlyArray<string>, StoreFailure, VaultStore> =>
   Effect.gen(function* () {
+    const store = yield* VaultStore;
     const path: Array<string> = [];
     let current: string | undefined = folderId;
     while (
@@ -59,36 +54,36 @@ export const pathToRoot = (
     ) {
       path.push(current);
       if (current === rootFolderId) return path;
-      const folder = yield* getFile(token, current);
-      if (!isLiveFolder(folder)) break;
-      current = parentId(folder);
+      const folder = yield* store.getItem(current);
+      if (!isLiveFolderItem(folder)) break;
+      current = parentOf(folder);
     }
     return yield* Effect.fail(notFound());
   });
 
 /**
- * The Drive update that moves `item` into `destination` (renamed to `name` when given), or
+ * The store update that moves `item` into `destination` (renamed to `name` when given), or
  * `undefined` when it is already there under that name.
  */
 export const planMove = (
-  token: string,
   rootFolderId: string,
-  item: DriveFile,
+  item: VaultItem,
   destination: string,
   name: string | undefined,
-): Effect.Effect<FileUpdate | undefined, MoveFailure, DriveR> =>
+): Effect.Effect<ItemChange | undefined, MoveFailure, VaultStore> =>
   Effect.gen(function* () {
-    const path = yield* pathToRoot(token, rootFolderId, destination);
+    const store = yield* VaultStore;
+    const path = yield* pathToRoot(rootFolderId, destination);
     if (path.includes(item.id)) return yield* Effect.fail(invalidMove(CYCLE));
     const finalName = name ?? item.name;
     const inPlace = item.parents.includes(destination);
     if (inPlace && finalName === item.name) return undefined;
-    const siblings = yield* listChildren(token, destination);
+    const siblings = yield* store.listChildren(destination);
     if (siblings.some((c) => c.id !== item.id && c.name === finalName)) {
       return yield* Effect.fail(nameExists(NAME_TAKEN));
     }
     return {
       name: finalName === item.name ? undefined : finalName,
-      parents: inPlace ? undefined : { add: destination, remove: item.parents.join(",") },
+      move: inPlace ? undefined : { to: destination, from: item.parents },
     };
   });

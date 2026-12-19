@@ -5,7 +5,7 @@
 
 import * as Effect from "effect/Effect";
 
-import { isLiveFolder, isValidId, toNode, type Node } from "../domain/drive.ts";
+import { isValidId, type Node } from "../domain/drive.ts";
 import {
   invalidRequest,
   notFound,
@@ -14,9 +14,16 @@ import {
   type UpstreamError,
 } from "../domain/errors.ts";
 import { parseJson, type Session } from "../domain/session.ts";
-import { getFile, type DriveFailure, type DriveR } from "../infrastructure/drive-client.ts";
+import { isLiveFolderItem, nodeOf } from "../domain/vault.ts";
 import { resealSession } from "./auth.ts";
-import { CookieSealer, Entropy, ResponseSink, StateStore } from "./ports.ts";
+import {
+  CookieSealer,
+  Entropy,
+  ResponseSink,
+  StateStore,
+  VaultStore,
+  type StoreFailure,
+} from "./ports.ts";
 
 /** The account's own vault folder, or `undefined` when not yet chosen. */
 export const effectiveRootFolderId = (session: Session): string | undefined => session.rootFolderId;
@@ -70,15 +77,14 @@ export const selectVaultRoot = (
   body: Uint8Array,
 ): Effect.Effect<
   { root: Node },
-  DriveFailure | InvalidRequest | UpstreamError,
-  DriveR | StateStore | Entropy | CookieSealer
+  StoreFailure | InvalidRequest | UpstreamError,
+  VaultStore | StateStore | Entropy | CookieSealer | ResponseSink
 > =>
   Effect.gen(function* () {
-    const token = session.at ?? "";
     const folderId = decodeFolderId(body);
     if (folderId === undefined) return yield* Effect.fail(invalidRequest(BAD_BODY));
-    const folder = yield* getFile(token, folderId);
-    if (!isLiveFolder(folder) || !isValidId(folder.id)) return yield* Effect.fail(notFound());
+    const folder = yield* (yield* VaultStore).getItem(folderId);
+    if (!isLiveFolderItem(folder) || !isValidId(folder.id)) return yield* Effect.fail(notFound());
 
     yield* resealSession({ ...session, rootFolderId: folder.id });
 
@@ -89,5 +95,5 @@ export const selectVaultRoot = (
       const updatedAt = Math.max(nowMs, (existing?.updatedAt ?? 0) + 1);
       yield* store.put(session.email, { ...existing?.state, rootFolderId: folder.id }, updatedAt);
     }
-    return { root: toNode(folder) };
+    return { root: nodeOf(folder) };
   });

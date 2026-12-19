@@ -5,20 +5,20 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { createDriveFolder, listDriveFolders } from "../../application/driveFolders.ts";
 import { Api } from "../api.ts";
-import { accessToken, bodyBytes, queryParam } from "../request.ts";
+import { accessToken, bodyBytes, queryParam, withVault } from "../request.ts";
 
 export const DriveLive = HttpApiBuilder.group(Api, "drive", (handlers) =>
   handlers
     .handle("listFolders", () =>
       Effect.gen(function* () {
         const token = yield* accessToken;
-        return yield* listDriveFolders(token, yield* queryParam("parentId"));
+        return yield* listDriveFolders(yield* queryParam("parentId")).pipe(withVault(token));
       }),
     )
     .handleRaw("createFolder", () =>
       Effect.gen(function* () {
         const token = yield* accessToken;
-        return yield* createDriveFolder(token, yield* bodyBytes);
+        return yield* createDriveFolder(yield* bodyBytes).pipe(withVault(token));
       }),
     ),
 );
