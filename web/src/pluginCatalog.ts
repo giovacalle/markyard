@@ -1,4 +1,4 @@
-import { fencePluginLanguages } from "./components/fencePlugins";
+import { builtInFenceLanguages } from "./fencePluginMeta";
 import { type EditableFrontmatterProperty, parseFrontmatterEditable } from "./frontmatter";
 
 /** Manifest fields recognized in a user plugin note's YAML frontmatter, in canonical hash order. */
@@ -98,7 +98,7 @@ export interface BuildPluginCatalogOptions {
   readonly masterEnabled: boolean;
   /** Session recovery flag (`?noplugins=1`). */
   readonly disabledByQuery: boolean;
-  /** Built-in claimed languages and aliases (lower-cased). Defaults to `fencePluginLanguages()`. */
+  /** Built-in claimed languages and aliases (lower-cased). Defaults to `builtInFenceLanguages()`. */
   readonly builtInLanguages?: readonly string[];
 }
 
@@ -407,7 +407,7 @@ export async function buildPluginCatalog({
   seenApprovedByNoteId,
   masterEnabled,
   disabledByQuery,
-  builtInLanguages = fencePluginLanguages(),
+  builtInLanguages = builtInFenceLanguages(),
 }: BuildPluginCatalogOptions): Promise<PluginCatalogEntry[]> {
   const sortedNotes = [...notes].sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),

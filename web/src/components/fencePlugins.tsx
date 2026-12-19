@@ -1,16 +1,10 @@
 import { type ComponentType, createContext, useContext } from "react";
+import { BUILT_IN_FENCE_META, type FenceCapability, type FenceSurface } from "../fencePluginMeta";
 import { type LazyModule, lazyModule, loadedModule } from "../lazyModule";
 import { MermaidBlock } from "./MermaidBlock";
 import { QueryBlock } from "./QueryBlock";
 
-/** Where a fence plugin renders: the Preview, or the Edit-mode live preview. */
-export type FenceSurface = "preview" | "live-preview";
-
-/**
- * What a fence plugin may touch (ADR 0006): `source` (its fence text), `vault-read` (cached vault
- * documents) and `rewrite-own-fence` (proposing a new body for its own fence, applied by the host).
- */
-export type FenceCapability = "source" | "vault-read" | "rewrite-own-fence";
+export type { FenceCapability, FenceSurface };
 
 export interface FencePluginProps {
   source: string;
@@ -54,21 +48,15 @@ function PreviewQueryBlock({ source, ordinal }: FencePluginProps) {
 
 export const FENCE_PLUGINS: readonly FencePlugin[] = [
   {
-    language: "mermaid",
-    surfaces: ["preview"],
-    capabilities: ["source"],
+    ...BUILT_IN_FENCE_META.mermaid,
     renderer: loadedModule(MermaidBlock),
   },
   {
-    language: "query",
-    surfaces: ["preview", "live-preview"],
-    capabilities: ["source", "vault-read"],
+    ...BUILT_IN_FENCE_META.query,
     renderer: loadedModule(PreviewQueryBlock),
   },
   {
-    language: "kanban",
-    surfaces: ["preview"],
-    capabilities: ["source", "rewrite-own-fence"],
+    ...BUILT_IN_FENCE_META.kanban,
     // The first truly lazy renderer: its own chunk, fetched only for notes with a kanban fence.
     renderer: lazyModule(() => import("./KanbanBlock").then((module) => module.KanbanBlock)),
   },
