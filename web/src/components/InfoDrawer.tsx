@@ -3,11 +3,12 @@ import { type RefObject, useMemo, useRef, useState } from "react";
 import { fetchAttachments } from "../api";
 import {
   type AttachmentRef,
-  attachmentThumbUrl,
+  attachmentPreviewUrl,
   extractAttachmentRefs,
   removeAttachmentRefs,
 } from "../attachmentRefs";
 import { collectKnownTags } from "../attachmentTags";
+import { useCapabilities } from "../capabilities";
 import { extractHeadings, type HeadingItem } from "../commandSearch";
 import { documentStats } from "../documentStats";
 import { extractFrontmatterTags, type Frontmatter } from "../frontmatter";
@@ -103,6 +104,7 @@ function NoteAttachments({
   onEditText?: (nextText: string) => void;
 }) {
   const { attachmentsFolder } = useSettings();
+  const capabilities = useCapabilities();
   const pkm = usePkm();
   const refs = useMemo(() => extractAttachmentRefs(text), [text]);
   const noteTags = useMemo(() => extractFrontmatterTags(text), [text]);
@@ -153,7 +155,7 @@ function NoteAttachments({
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-0.5 py-0.5 text-left focus-visible:outline-2 focus-visible:outline-blue-600"
               >
                 <AttachmentThumb
-                  src={attachmentThumbUrl(ref.id, 96)}
+                  src={attachmentPreviewUrl(ref.id, 96, capabilities.thumbnails)}
                   alt={label(ref)}
                   className="size-8 shrink-0 rounded border border-neutral-200 dark:border-neutral-700"
                 />

@@ -28,8 +28,9 @@ import {
   type DriveNode,
   type SearchHit,
 } from "../api";
-import { attachmentThumbUrl } from "../attachmentRefs";
+import { attachmentPreviewUrl } from "../attachmentRefs";
 import { matchAttachmentTags } from "../attachmentTags";
+import { useCapabilities } from "../capabilities";
 import { attachmentsQueryKey, AttachmentThumb } from "./AttachmentDialogs";
 import { ATTACHMENT_TAGS_MUTATION_KEY } from "./AttachmentTags";
 import {
@@ -392,6 +393,7 @@ export function CommandPalette({
     };
   }, [open, offline, queryClient, opsQueue, rootFolder, attachmentsFolder, showAttachmentsFolder]);
 
+  const capabilities = useCapabilities();
   const trimmed = query.trim();
   const isCommandMode = trimmed.startsWith(">");
   const isHeadingMode = trimmed.startsWith("#");
@@ -884,7 +886,7 @@ export function CommandPalette({
             badge: tags.map((tag) => `#${tag}`).join(" "),
             icon: (
               <AttachmentThumb
-                src={attachmentThumbUrl(attachment.id, 64)}
+                src={attachmentPreviewUrl(attachment.id, 64, capabilities.thumbnails)}
                 alt=""
                 className="size-5 rounded border border-neutral-200 dark:border-neutral-700"
               />
@@ -1176,7 +1178,7 @@ export function CommandPalette({
           badge: matchedTags.length > 0 ? "Tag" : "Image",
           icon: (
             <AttachmentThumb
-              src={attachmentThumbUrl(attachment.id, 64)}
+              src={attachmentPreviewUrl(attachment.id, 64, capabilities.thumbnails)}
               alt=""
               className="size-5 rounded border border-neutral-200 dark:border-neutral-700"
             />
@@ -1289,6 +1291,7 @@ export function CommandPalette({
     driveHits,
     cachedFiles,
     attachments,
+    capabilities.thumbnails,
     offline,
     getCurrentText,
     runAndClose,

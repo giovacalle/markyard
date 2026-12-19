@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/react/menu";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type AttachmentItem, describeError, fetchAttachments, type UploadedRange } from "../api";
-import { attachmentThumbUrl, attachmentUsage } from "../attachmentRefs";
+import { attachmentPreviewUrl, attachmentUsage } from "../attachmentRefs";
 import { collectKnownTags, matchesAttachmentSearch } from "../attachmentTags";
+import { useCapabilities } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
 import { usePkm } from "../pkm";
 import { useSettings } from "../settings";
@@ -173,6 +174,7 @@ function AttachmentCard({
   onDelete: () => void;
   onFeedback: (message: string) => void;
 }) {
+  const capabilities = useCapabilities();
   return (
     <li
       aria-label={attachment.name}
@@ -192,7 +194,7 @@ function AttachmentCard({
             className="block w-full cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600"
           >
             <AttachmentThumb
-              src={attachmentThumbUrl(attachment.id, CARD_THUMB_PX)}
+              src={attachmentPreviewUrl(attachment.id, CARD_THUMB_PX, capabilities.thumbnails)}
               alt=""
               className="aspect-video w-full"
             />
@@ -265,6 +267,7 @@ function AttachmentDetails({
   onOpenNote: (id: string) => void;
   onClose: () => void;
 }) {
+  const capabilities = useCapabilities();
   const details: [string, string | null][] = [
     ["Type", imageKind(attachment.mimeType)],
     ["Size", formatBytes(attachment.size)],
@@ -320,7 +323,7 @@ function AttachmentDetails({
               }
             >
               <AttachmentThumb
-                src={attachmentThumbUrl(attachment.id, INFO_THUMB_PX)}
+                src={attachmentPreviewUrl(attachment.id, INFO_THUMB_PX, capabilities.thumbnails)}
                 alt={attachment.name}
                 fit="contain"
                 className="aspect-video w-full"

@@ -17,8 +17,9 @@ import {
   isUnauthenticated,
   updateAttachmentTags,
 } from "../api";
-import { attachmentThumbUrl } from "../attachmentRefs";
+import { attachmentPreviewUrl } from "../attachmentRefs";
 import { addAttachmentTags, isValidAttachmentTag, removeAttachmentTag } from "../attachmentTags";
+import { useCapabilities } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
 import { ATTACHMENTS_QUERY_KEY, AttachmentThumb } from "./AttachmentDialogs";
 import { CloseIcon, CopyIcon, ImageIcon } from "./icons";
@@ -539,6 +540,7 @@ export function AttachmentInfoDialog({
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
+  const capabilities = useCapabilities();
   const item = query.data ?? cachedItem;
   const title = item?.name ?? fallbackLabel;
   const blobUrl = item?.url ?? `/api/files/${encodeURIComponent(attachmentId)}/blob`;
@@ -605,7 +607,7 @@ export function AttachmentInfoDialog({
             }
           >
             <AttachmentThumb
-              src={attachmentThumbUrl(attachmentId, MODAL_THUMB_PX)}
+              src={attachmentPreviewUrl(attachmentId, MODAL_THUMB_PX, capabilities.thumbnails)}
               alt={title}
               fit="contain"
               className="aspect-video w-full"

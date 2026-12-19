@@ -4,7 +4,7 @@
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, type Range, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
-import { attachmentThumbUrl } from "./attachmentRefs";
+import { attachmentPreviewUrl } from "./attachmentRefs";
 
 /** Longest edge of the preview, px: the info sidebar's size, so the browser cache is shared. */
 const PREVIEW_PX = 800;
@@ -55,17 +55,18 @@ class LinkChip extends WidgetType {
   }
 }
 
-/** The thumbnail shown as a block under the image's line. */
+/** The thumbnail (or full blob when thumbnails are unavailable) shown under the image's line. */
 class ImagePreview extends WidgetType {
   constructor(
     readonly id: string,
     readonly alt: string,
+    readonly thumbnails: boolean,
   ) {
     super();
   }
 
   eq(other: ImagePreview): boolean {
-    return other.id === this.id && other.alt === this.alt;
+    return other.id === this.id && other.alt === this.alt && other.thumbnails === this.thumbnails;
   }
 
   get estimatedHeight(): number {
@@ -76,7 +77,7 @@ class ImagePreview extends WidgetType {
     const box = document.createElement("div");
     box.className = "cm-image-preview";
     const img = document.createElement("img");
-    img.src = attachmentThumbUrl(this.id, PREVIEW_PX);
+    img.src = attachmentPreviewUrl(this.id, PREVIEW_PX, this.thumbnails);
     img.alt = this.alt;
     img.loading = "lazy";
     img.decoding = "async";
@@ -102,7 +103,7 @@ class ImagePreview extends WidgetType {
 
 const CHIP = Decoration.replace({ widget: new LinkChip() });
 
-function previewDecorations(state: EditorState): DecorationSet {
+function previewDecorations(state: EditorState, thumbnails: boolean): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const selection = state.selection.ranges;
   syntaxTree(state).iterate({
@@ -128,9 +129,11 @@ function previewDecorations(state: EditorState): DecorationSet {
       }
       const line = state.doc.lineAt(node.to);
       ranges.push(
-        Decoration.widget({ widget: new ImagePreview(id, alt), block: true, side: 1 }).range(
-          line.to,
-        ),
+        Decoration.widget({
+          widget: new ImagePreview(id, alt, thumbnails),
+          block: true,
+          side: 1,
+        }).range(line.to),
       );
       return false;
     },
@@ -138,57 +141,57 @@ function previewDecorations(state: EditorState): DecorationSet {
   return Decoration.set(ranges, true);
 }
 
-const previews = StateField.define<DecorationSet>({
-  create: previewDecorations,
-  update(value, tr) {
-    return tr.docChanged ||
-      tr.selection !== undefined ||
-      syntaxTree(tr.state) !== syntaxTree(tr.startState)
-      ? previewDecorations(tr.state)
-      : value;
+const IMAGE_PREVIEW_THEME = EditorView.theme({
+  ".cm-image-link": {
+    display: "inline-flex",
+    alignItems: "center",
+    verticalAlign: "-0.15em",
+    margin: "0 0.125rem",
+    padding: "0.0625rem 0.3125rem",
+    borderRadius: "0.3125rem",
+    color: "var(--cm-muted, #737373)",
+    backgroundColor: "var(--cm-code-bg, #f5f5f5)",
+    cursor: "pointer",
   },
-  provide: (field) => EditorView.decorations.from(field),
+  ".cm-image-link svg": {
+    width: "0.875rem",
+    height: "0.875rem",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.75",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+  },
+  ".cm-image-preview": {
+    padding: "0.375rem 0 0.625rem",
+  },
+  ".cm-image-preview img": {
+    display: "block",
+    maxWidth: "100%",
+    maxHeight: "20rem",
+    borderRadius: "0.5rem",
+    border: "1px solid var(--cm-popup-border, #e5e5e5)",
+    backgroundColor: "var(--cm-code-bg, #f5f5f5)",
+  },
+  ".cm-image-preview-missing": {
+    color: "var(--cm-muted, #737373)",
+    fontSize: "0.8125rem",
+    fontStyle: "italic",
+  },
 });
 
 /** Attachment image previews under their lines, with their URLs folded while not edited. */
-export const imagePreviews: Extension = [
-  previews,
-  EditorView.theme({
-    ".cm-image-link": {
-      display: "inline-flex",
-      alignItems: "center",
-      verticalAlign: "-0.15em",
-      margin: "0 0.125rem",
-      padding: "0.0625rem 0.3125rem",
-      borderRadius: "0.3125rem",
-      color: "var(--cm-muted, #737373)",
-      backgroundColor: "var(--cm-code-bg, #f5f5f5)",
-      cursor: "pointer",
+export function imagePreviews({ thumbnails = true }: { thumbnails?: boolean } = {}): Extension {
+  const previews = StateField.define<DecorationSet>({
+    create: (state) => previewDecorations(state, thumbnails),
+    update(value, tr) {
+      return tr.docChanged ||
+        tr.selection !== undefined ||
+        syntaxTree(tr.state) !== syntaxTree(tr.startState)
+        ? previewDecorations(tr.state, thumbnails)
+        : value;
     },
-    ".cm-image-link svg": {
-      width: "0.875rem",
-      height: "0.875rem",
-      fill: "none",
-      stroke: "currentColor",
-      strokeWidth: "1.75",
-      strokeLinecap: "round",
-      strokeLinejoin: "round",
-    },
-    ".cm-image-preview": {
-      padding: "0.375rem 0 0.625rem",
-    },
-    ".cm-image-preview img": {
-      display: "block",
-      maxWidth: "100%",
-      maxHeight: "20rem",
-      borderRadius: "0.5rem",
-      border: "1px solid var(--cm-popup-border, #e5e5e5)",
-      backgroundColor: "var(--cm-code-bg, #f5f5f5)",
-    },
-    ".cm-image-preview-missing": {
-      color: "var(--cm-muted, #737373)",
-      fontSize: "0.8125rem",
-      fontStyle: "italic",
-    },
-  }),
-];
+    provide: (field) => EditorView.decorations.from(field),
+  });
+  return [previews, IMAGE_PREVIEW_THEME];
+}
