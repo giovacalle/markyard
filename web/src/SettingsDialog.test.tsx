@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -9,6 +10,7 @@ import { Preview } from "./components/Preview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getCustomCssSheet, resetCustomCssForTests } from "./customCss";
 import { getSettings, resetSettings, updateSettings } from "./settings";
+import { resetUserPluginsForTests } from "./userPlugins";
 import { getViewPrefs } from "./viewPrefs";
 
 const server = setupServer();
@@ -111,7 +113,7 @@ async function renderSettledSettings() {
   return dialog;
 }
 
-const SECTIONS = ["Appearance", "Editor", "Vault", "Sync & Storage"];
+const SECTIONS = ["Appearance", "Editor", "Vault", "Plugins", "Sync & Storage"];
 
 /** Every control, by the section it must live in. */
 const SECTION_CONTROLS: Record<string, ((dialog: HTMLElement) => HTMLElement | null)[]> = {
@@ -136,6 +138,11 @@ const SECTION_CONTROLS: Record<string, ((dialog: HTMLElement) => HTMLElement | n
     (d) => within(d).queryByRole("switch", { name: "Show attachments folder" }),
     (d) => within(d).queryByLabelText("Daily notes folder"),
     (d) => within(d).queryByLabelText("Templates folder"),
+  ],
+  Plugins: [
+    (d) => within(d).queryByRole("switch", { name: "User plugins" }),
+    (d) => within(d).queryByLabelText("Plugins folder"),
+    (d) => within(d).queryByTestId("settings-user-plugins-status"),
   ],
   "Sync & Storage": [
     (d) => within(d).queryByTestId("settings-cloud-sync"),
@@ -166,7 +173,7 @@ describe("Settings sections", () => {
     });
   }
 
-  it("lists the four sections in order with Appearance selected", () => {
+  it("lists the five sections in order with Appearance selected", () => {
     const dialog = renderSettings();
     const list = within(dialog).getByRole("tablist", { name: "Settings sections" });
     const tabs = within(list).getAllByRole("tab");
@@ -216,7 +223,7 @@ describe("Settings sections", () => {
     mockNarrowViewport(true);
     const dialog = await renderSettledSettings();
     const list = within(dialog).getByRole("tablist", { name: "Settings sections" });
-    expect(within(list).getAllByRole("tab")).toHaveLength(4);
+    expect(within(list).getAllByRole("tab")).toHaveLength(5);
     expect(within(dialog).queryByRole("tabpanel")).toBeNull();
 
     const vaultTab = within(list).getByRole("tab", { name: "Vault" });
@@ -238,7 +245,7 @@ describe("Settings sections", () => {
     mockNarrowViewport(true);
     const dialog = renderSettings();
     const tabs = within(dialog).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1"]);
+    expect(tabs.map((tab) => tab.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1", "-1"]);
   });
 
   it("returns focus to the section tab after Back when the screen narrowed while a section was open", async () => {
@@ -1099,5 +1106,299 @@ describe("folder picker", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Reset daily notes folder" }));
     expect(getSettings().dailyNotesFolder).toBe("");
     expect(daily).toHaveValue("");
+  });
+});
+
+describe("Settings Plugins section", () => {
+  const CHART_PLUGIN = [
+    "---",
+    "name: Chart",
+    "kind: fence",
+    "language: chart",
+    "aliases: [graph]",
+    "surfaces: [preview, live-preview]",
+    "capabilities: [source, rewrite-own-fence]",
+    "description: Renders charts",
+    "---",
+    "",
+    "```js",
+    "export default (root, ctx) => { root.textContent = ctx.source; };",
+    "```",
+  ].join("\n");
+
+  const BROKEN_PLUGIN = "---\nname: Broken\nkind: command\nlanguage: broken\n---\nNo js fence";
+
+  it("lists plugins with metadata and warnings, approves through confirmation dialog, revokes directly, and reflects master switch and ?noplugins=1", async () => {
+    vault({}, [node("a-id", "a.md", "markdown"), node("plugins-dir", "_plugins", "folder")]);
+    server.use(
+      http.get("/api/folders/plugins-dir/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("chart-id", "chart.md", "markdown"),
+            node("broken-id", "broken.md", "markdown"),
+          ],
+        }),
+      ),
+      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
+      http.get("/api/files/broken-id/content", () => markdown(BROKEN_PLUGIN, "e1")),
+    );
+
+    const { unmount } = render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Plugins");
+
+    const panel = within(dialog).getByRole("tabpanel", { name: "Plugins" });
+    await vi.waitFor(() => {
+      expect(within(panel).getByText("Chart")).toBeInTheDocument();
+    });
+
+    const list = within(panel).getByRole("list", { name: "User plugins" });
+    expect(list).toHaveTextContent("chart.md");
+    expect(list).toHaveTextContent("chart");
+    expect(list).toHaveTextContent("rewrite-own-fence");
+    expect(list).toHaveTextContent("Needs approval");
+    expect(list).toHaveTextContent(/live-preview/);
+    expect(list).toHaveTextContent("Broken");
+    expect(list).toHaveTextContent("Invalid");
+
+    const approveSwitch = within(list).getByRole("switch", { name: "Approve Chart" });
+    expect(approveSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Clicking the switch opens the confirmation alert dialog listing capabilities; Cancel leaves it off.
+    fireEvent.click(approveSwitch);
+    const confirmDialog = await screen.findByRole("alertdialog", { name: /Approve “Chart”/ });
+    expect(confirmDialog).toHaveTextContent("chart.md");
+    expect(confirmDialog).toHaveTextContent("chart");
+    expect(confirmDialog).toHaveTextContent("source");
+    expect(confirmDialog).toHaveTextContent("rewrite-own-fence");
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+    expect(getSettings().approvedPlugins).toEqual([]);
+    expect(approveSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Approving enables the plugin and persists its hash.
+    fireEvent.click(approveSwitch);
+    const confirmDialog2 = await screen.findByRole("alertdialog", { name: /Approve “Chart”/ });
+    fireEvent.click(within(confirmDialog2).getByRole("button", { name: "Approve" }));
+    await vi.waitFor(() => {
+      expect(getSettings().approvedPlugins).toHaveLength(1);
+    });
+    await vi.waitFor(() => {
+      expect(approveSwitch).toHaveAttribute("aria-checked", "true");
+      expect(list).toHaveTextContent("Enabled");
+    });
+
+    // Turning the master switch off turns enabled plugins off in the list.
+    const masterSwitch = within(panel).getByRole("switch", { name: "User plugins" });
+    fireEvent.click(masterSwitch);
+    expect(getSettings().userPlugins).toBe(false);
+    await vi.waitFor(() => {
+      expect(within(panel).getByTestId("settings-user-plugins-status")).toHaveTextContent(
+        "User plugins are off",
+      );
+      expect(list).toHaveTextContent("Off");
+    });
+    fireEvent.click(masterSwitch);
+    await vi.waitFor(() => {
+      expect(list).toHaveTextContent("Enabled");
+    });
+
+    // Revoking uses the same switch without opening a confirmation dialog.
+    fireEvent.click(approveSwitch);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await vi.waitFor(() => {
+      expect(getSettings().approvedPlugins).toEqual([]);
+      expect(approveSwitch).toHaveAttribute("aria-checked", "false");
+      expect(list).toHaveTextContent("Needs approval");
+    });
+
+    // Refuses a 65th approval with an alert message.
+    const fullApprovals = Array.from({ length: 64 }, (_, i) => i.toString(16).padStart(64, "0"));
+    act(() => updateSettings({ approvedPlugins: fullApprovals }));
+    fireEvent.click(approveSwitch);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(within(panel).getByRole("alert")).toHaveTextContent(/64/);
+    expect(getSettings().approvedPlugins).toHaveLength(64);
+    unmount();
+
+    // ?noplugins=1 reports disabled status and makes nothing enabled.
+    resetSettings();
+    history.replaceState(null, "", "/?noplugins=1");
+    resetUserPluginsForTests();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    const dialogNoPlugins = await openSettingsFromAccount();
+    showSection(dialogNoPlugins, "Plugins");
+    const panelNoPlugins = within(dialogNoPlugins).getByRole("tabpanel", { name: "Plugins" });
+    expect(within(panelNoPlugins).getByTestId("settings-user-plugins-status")).toHaveTextContent(
+      "Disabled for this load by ?noplugins=1",
+    );
+  });
+
+  it("updates the Plugins section live when a plugin folder setting changes", async () => {
+    vault({}, [node("a-id", "a.md", "markdown"), node("plugins-dir", "_plugins", "folder")]);
+    server.use(
+      http.get("/api/folders/plugins-dir/children", () =>
+        HttpResponse.json({ nodes: [node("chart-id", "chart.md", "markdown")] }),
+      ),
+      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Plugins");
+    const panel = within(dialog).getByRole("tabpanel", { name: "Plugins" });
+    await vi.waitFor(() => {
+      expect(within(panel).getByText("Chart")).toBeInTheDocument();
+    });
+
+    const folderInput = within(panel).getByLabelText("Plugins folder");
+    expect(folderInput).toHaveValue("_plugins");
+    fireEvent.change(folderInput, { target: { value: "MissingPlugins" } });
+    fireEvent.blur(folderInput);
+    expect(getSettings().pluginsFolder).toBe("MissingPlugins");
+    await vi.waitFor(() => {
+      expect(within(panel).getByTestId("settings-user-plugins-status")).toHaveTextContent(
+        "MissingPlugins does not exist",
+      );
+    });
+  });
+
+  it("updates an approved plugin to Changed after saving a local edit and shows shadowed/conflict statuses", async () => {
+    let chartContent = CHART_PLUGIN;
+    const SHADOWED_PLUGIN = [
+      "---",
+      "name: Mermaid Override",
+      "kind: fence",
+      "language: mermaid",
+      "---",
+      "",
+      "```js",
+      "export default () => {};",
+      "```",
+    ].join("\n");
+    const CHART_TWO = [
+      "---",
+      "name: Chart Two",
+      "kind: fence",
+      "language: chart",
+      "---",
+      "",
+      "```js",
+      "export default () => { /* two */ };",
+      "```",
+    ].join("\n");
+
+    vault({}, [node("a-id", "a.md", "markdown"), node("plugins-dir", "_plugins", "folder")]);
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "1" })),
+      http.get("/api/folders/plugins-dir/children", () =>
+        HttpResponse.json({
+          nodes: [
+            node("chart-id", "chart.md", "markdown"),
+            node("chart2-id", "chart-two.md", "markdown"),
+            node("mermaid-id", "mermaid.md", "markdown"),
+          ],
+        }),
+      ),
+      http.get("/api/files/chart-id/content", () => markdown(chartContent, "e1")),
+      http.get("/api/files/chart2-id/content", () => markdown(CHART_TWO, "e1")),
+      http.get("/api/files/mermaid-id/content", () => markdown(SHADOWED_PLUGIN, "e1")),
+      http.put("/api/files/chart-id/content", async ({ request }) => {
+        chartContent = await request.text();
+        return HttpResponse.json(
+          { id: "chart-id", etag: '"e2"', modifiedTime: MODIFIED },
+          { headers: { ETag: '"e2"' } },
+        );
+      }),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    // Open Settings -> Plugins: Mermaid Override is Shadowed (disabled switch); approve both Chart plugins -> Conflict.
+    let dialog = await openSettingsFromAccount();
+    showSection(dialog, "Plugins");
+    let panel = within(dialog).getByRole("tabpanel", { name: "Plugins" });
+    await vi.waitFor(() => {
+      expect(within(panel).getByText("Chart")).toBeInTheDocument();
+      expect(within(panel).getByText("Mermaid Override")).toBeInTheDocument();
+    });
+    const list = within(panel).getByRole("list", { name: "User plugins" });
+    expect(list).toHaveTextContent("Shadowed");
+    expect(within(list).getByRole("switch", { name: "Approve Mermaid Override" })).toBeDisabled();
+
+    // Approve Chart, then Chart Two -> Conflict shown.
+    fireEvent.click(within(list).getByRole("switch", { name: "Approve Chart" }));
+    let confirm = await screen.findByRole("alertdialog", { name: /Approve “Chart”/ });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Approve" }));
+    await vi.waitFor(() => expect(getSettings().approvedPlugins).toHaveLength(1));
+
+    fireEvent.click(within(list).getByRole("switch", { name: "Approve Chart Two" }));
+    confirm = await screen.findByRole("alertdialog", { name: /Approve “Chart Two”/ });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Approve" }));
+    await vi.waitFor(() => {
+      expect(list).toHaveTextContent("Conflict");
+      expect(list).toHaveTextContent(/Conflicts on chart/);
+    });
+
+    // Revoke Chart Two so Chart is Enabled, then close Settings.
+    fireEvent.click(within(list).getByRole("switch", { name: "Approve Chart Two" }));
+    await vi.waitFor(() => expect(list).toHaveTextContent("Enabled"));
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+
+    // Open chart.md in the tree, switch to Edit mode, change the JS block, and save with Cmd+S.
+    fireEvent.click(await screen.findByRole("treeitem", { name: /_plugins/ }));
+    fireEvent.click(await screen.findByRole("treeitem", { name: /chart\.md/ }));
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    fireEvent.click(await within(preview).findByTestId("editor-canvas"));
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await vi.waitFor(() => {
+      const textbox = editor
+        .querySelector('[data-testid="editor-host"]')
+        ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
+      const found = textbox ? EditorView.findFromDOM(textbox) : null;
+      if (!found) {
+        throw new Error("CodeMirror EditorView not mounted");
+      }
+      return found;
+    });
+    act(() => {
+      view.dispatch({
+        changes: {
+          from: 0,
+          to: view.state.doc.length,
+          insert: CHART_PLUGIN.replace("ctx.source", "ctx.source.toUpperCase()"),
+        },
+      });
+    });
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(chartContent).toContain("toUpperCase()");
+    });
+
+    // Reopen Settings -> Plugins without reloading: Chart is now Changed and its switch is off.
+    dialog = await openSettingsFromAccount();
+    showSection(dialog, "Plugins");
+    panel = within(dialog).getByRole("tabpanel", { name: "Plugins" });
+    await vi.waitFor(() => {
+      const updatedList = within(panel).getByRole("list", { name: "User plugins" });
+      expect(updatedList).toHaveTextContent("Changed");
+      expect(within(updatedList).getByRole("switch", { name: "Approve Chart" })).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
+    });
   });
 });
