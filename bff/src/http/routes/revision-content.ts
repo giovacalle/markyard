@@ -7,7 +7,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 
 import { readRevision } from "../../application/revisions.ts";
 import { rawPathId } from "../../domain/drive.ts";
-import { accessToken, webRequest } from "../request.ts";
+import { accessToken, webRequest, withVault } from "../request.ts";
 import { handleErrors } from "./respond.ts";
 
 /** The raw (still percent-encoded) `{id}` and `{revisionId}` of the current path. */
@@ -26,7 +26,7 @@ export const RevisionContentLive = HttpRouter.addAll([
       Effect.gen(function* () {
         const token = yield* accessToken;
         const { id, revisionId } = yield* revisionPath;
-        const body = yield* readRevision(token, id, revisionId);
+        const body = yield* readRevision(id, revisionId).pipe(withVault(token));
         return new Response(body, {
           status: 200,
           headers: { "content-type": "application/octet-stream" },

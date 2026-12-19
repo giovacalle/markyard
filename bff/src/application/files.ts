@@ -57,7 +57,7 @@ export const readContent = (
     if (size === undefined) return yield* Effect.fail(driveUnreachable());
     if (size > BigInt(MAX_FILE_BYTES)) return yield* Effect.fail(tooLarge());
     if (!isHeaderValue(rev.etag)) return yield* Effect.fail(driveUnreachable());
-    const body = yield* store.openNote(id);
+    const body = yield* store.openFile(id);
     return { etag: rev.etag, body };
   });
 

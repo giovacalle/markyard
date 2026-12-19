@@ -1,18 +1,48 @@
 // Google Drive adapter for the `VaultStore` port (ADR 0007). Wraps the existing Drive HTTP
 // helpers without changing request URLs, headers, error mapping, or stream pass-through.
 
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
-import type { VaultStoreService } from "../application/ports.ts";
+import { ResponseSink, type VaultStoreService } from "../application/ports.ts";
+import {
+  MAX_ATTACHMENT_TAGS,
+  decodeAttachmentTags,
+  diffTagAppProperties,
+  imageMimeOf,
+  nonTagAppPropertyCount,
+  thumbnailUrl,
+  type AttachmentMeta,
+  type BlobMeta,
+} from "../domain/attachments.ts";
 import {
   isBlobMime,
   isReadableBlob,
   kindOf,
+  toChange,
   type DriveFile,
   type DriveRevision,
 } from "../domain/drive.ts";
-import type { ItemChange, NoteRevision, VaultItem } from "../domain/vault.ts";
+import { invalidRequest } from "../domain/errors.ts";
+import type {
+  AttachmentRecord,
+  BlobItem,
+  ItemChange,
+  NoteRevision,
+  VaultCapabilities,
+  VaultItem,
+} from "../domain/vault.ts";
 import * as Drive from "./drive-client.ts";
+
+const DRIVE_CAPABILITIES: VaultCapabilities = {
+  revisions: true,
+  thumbnails: true,
+  fullTextSearch: true,
+  tags: true,
+  trash: true,
+  changes: "delta",
+};
 
 const toVaultItem = (file: DriveFile): VaultItem => ({
   id: file.id,
@@ -30,6 +60,28 @@ const toNoteRevision = (rev: DriveRevision): NoteRevision => ({
   readable: isReadableBlob(rev),
 });
 
+const toBlobItem = (meta: BlobMeta): BlobItem => ({
+  id: meta.id,
+  mimeType: meta.mimeType,
+  size: meta.size,
+  parents: meta.parents,
+  live: !meta.trashed,
+  blob: isBlobMime(meta.mimeType),
+});
+
+const toThumbMeta = (meta: BlobMeta): BlobItem & { readonly thumbnail?: string } =>
+  meta.thumbnailLink === undefined
+    ? toBlobItem(meta)
+    : { ...toBlobItem(meta), thumbnail: meta.thumbnailLink };
+
+const toAttachmentRecord = (meta: AttachmentMeta): AttachmentRecord => ({
+  ...toBlobItem(meta),
+  name: meta.name,
+  modifiedTime: meta.modifiedTime,
+  ...(meta.createdTime === undefined ? {} : { createdTime: meta.createdTime }),
+  tags: decodeAttachmentTags(meta.appProperties),
+});
+
 const toFileUpdate = (change: ItemChange): Drive.FileUpdate => ({
   name: change.name,
   parents:
@@ -38,14 +90,24 @@ const toFileUpdate = (change: ItemChange): Drive.FileUpdate => ({
       : { add: change.move.to, remove: change.move.from.join(",") },
 });
 
+const discard = (response: Response): void => {
+  void response.body?.cancel().catch(() => undefined);
+};
+
 /** Builds a Drive-backed `VaultStore` bound to `accessToken` and the current request context. */
 export const driveVaultStore = (
   accessToken: string,
-): Effect.Effect<VaultStoreService, never, Drive.DriveR> =>
-  Effect.map(Effect.context<Drive.DriveR>(), (ctx): VaultStoreService => {
+): Effect.Effect<Required<VaultStoreService>, never, Drive.DriveR> =>
+  Effect.map(Effect.context<Drive.DriveR>(), (ctx): Required<VaultStoreService> => {
     const run = <A, E>(effect: Effect.Effect<A, E, Drive.DriveR>): Effect.Effect<A, E> =>
-      Effect.provideContext(effect, ctx);
+      Effect.flatMap(Effect.serviceOption(ResponseSink), (sink) =>
+        Effect.provideContext(
+          effect,
+          Option.isSome(sink) ? Context.add(ctx, ResponseSink, sink.value) : ctx,
+        ),
+      );
     return {
+      capabilities: DRIVE_CAPABILITIES,
       getItem: (id) => run(Drive.getFile(accessToken, id).pipe(Effect.map(toVaultItem))),
       listChildren: (folderId) =>
         run(
@@ -57,9 +119,15 @@ export const driveVaultStore = (
             Effect.map((fs) => fs.map(toVaultItem)),
           ),
         ),
+      listSubfoldersOldestFirst: (parentId) =>
+        run(
+          Drive.findChildFolders(accessToken, parentId).pipe(
+            Effect.map((fs) => fs.map(toVaultItem)),
+          ),
+        ),
       noteRevision: (id) =>
         run(Drive.getRevision(accessToken, id).pipe(Effect.map(toNoteRevision))),
-      openNote: (id) => run(Drive.download(accessToken, id).pipe(Effect.map((res) => res.body))),
+      openFile: (id) => run(Drive.download(accessToken, id).pipe(Effect.map((res) => res.body))),
       saveNote: (id, ifMatch, body) => run(Drive.upload(accessToken, id, ifMatch, body)),
       createNote: (folderId, name, content) =>
         run(Drive.insertMarkdown(accessToken, folderId, name, content)),
@@ -67,5 +135,82 @@ export const driveVaultStore = (
       updateNote: (id, change) => run(Drive.updateMarkdown(accessToken, id, toFileUpdate(change))),
       updateFolder: (id, change) => run(Drive.updateFolder(accessToken, id, toFileUpdate(change))),
       trash: (id) => run(Drive.trashFile(accessToken, id)),
+      blobMeta: (id) => run(Drive.getBlobMeta(accessToken, id).pipe(Effect.map(toBlobItem))),
+      uploadBlob: (folderId, name, mimeType, body) =>
+        run(Drive.uploadImage(accessToken, folderId, name, mimeType, body)),
+      listAttachments: (folderId, range) =>
+        run(Drive.listAttachments(accessToken, folderId, range)),
+      attachment: (id) =>
+        run(Drive.getAttachmentMeta(accessToken, id).pipe(Effect.map(toAttachmentRecord))),
+      revisions: {
+        list: (id) => run(Drive.listRevisions(accessToken, id)),
+        meta: (id, revisionId) => run(Drive.getRevisionMeta(accessToken, id, revisionId)),
+        open: (id, revisionId) =>
+          run(Drive.downloadRevision(accessToken, id, revisionId).pipe(Effect.map((r) => r.body))),
+      },
+      thumbnails: {
+        meta: (id) => run(Drive.getThumbMeta(accessToken, id).pipe(Effect.map(toThumbMeta))),
+        open: (source, size) =>
+          run(
+            Effect.gen(function* () {
+              const url = source === undefined ? undefined : thumbnailUrl(source, size);
+              if (url === undefined) return undefined;
+              const res = yield* Drive.fetchThumbnail(accessToken, url);
+              if (res === undefined) return undefined;
+              const mimeType = res.ok ? imageMimeOf(res.headers.get("content-type")) : undefined;
+              if (mimeType !== undefined && res.body !== null) return { mimeType, body: res.body };
+              discard(res);
+              return undefined;
+            }),
+          ),
+      },
+      fullTextSearch: {
+        search: (queryText) =>
+          run(
+            Drive.searchFiles(accessToken, queryText).pipe(Effect.map((fs) => fs.map(toVaultItem))),
+          ),
+      },
+      tags: {
+        edit: (id) =>
+          run(
+            Effect.map(Drive.getAttachmentMeta(accessToken, id), (meta) => {
+              const record = toAttachmentRecord(meta);
+              return {
+                record,
+                replace: (nextTags) =>
+                  Effect.gen(function* () {
+                    const available = Math.max(
+                      0,
+                      MAX_ATTACHMENT_TAGS - nonTagAppPropertyCount(meta.appProperties),
+                    );
+                    if (nextTags.length > available) {
+                      return yield* Effect.fail(
+                        invalidRequest(
+                          available === 0
+                            ? "This image has no remaining Google Drive metadata slots for tags."
+                            : `This image can have at most ${available} tags.`,
+                        ),
+                      );
+                    }
+                    const patch = diffTagAppProperties(meta.appProperties, nextTags);
+                    if (patch === undefined) return record;
+                    const updated = yield* run(
+                      Drive.updateAttachmentAppProperties(accessToken, id, patch),
+                    );
+                    return toAttachmentRecord(updated);
+                  }),
+              };
+            }),
+          ),
+      },
+      changeFeed: {
+        startToken: run(Drive.getStartPageToken(accessToken)),
+        page: (pageToken) =>
+          run(
+            Drive.listChanges(accessToken, pageToken).pipe(
+              Effect.map((p) => ({ changes: p.changes.map(toChange), next: p.next })),
+            ),
+          ),
+      },
     };
   });

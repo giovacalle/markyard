@@ -52,4 +52,4 @@ Conditional updates on v2 files are not described in Google's current documentat
 
 ## Note (December 2026)
 
-With [ADR 0007](0007-vault-storage-behind-a-vaultstore-port.md), vault storage sits behind the `VaultStore` port and this compare-and-swap contract generalises from the Drive v2 `etag` to any backend's ETag (`If-Match` on `saveNote`, metadata-first reads via `noteRevision` then `openNote`, and 412 conflict on mismatch). This extends ADR 0002 and does not contradict it: the Drive adapter continues to use Drive v2 `files.get` and `uploadType=media` with `If-Match`.
+With [ADR 0007](0007-vault-storage-behind-a-vaultstore-port.md), vault storage sits behind the `VaultStore` port and this compare-and-swap contract generalises from the Drive v2 `etag` to any backend's ETag (`If-Match` on `saveNote`, metadata-first reads via `noteRevision` then `openFile`, and 412 conflict on mismatch). This extends ADR 0002 and does not contradict it: the Drive adapter continues to use Drive v2 `files.get` and `uploadType=media` with `If-Match`.

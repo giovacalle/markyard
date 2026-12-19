@@ -5,21 +5,35 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 
+import type {
+  AttachmentItem,
+  CreatedBlob,
+  ImageMime,
+  UploadedRange,
+} from "../domain/attachments.ts";
 import type { Node } from "../domain/drive.ts";
 import type {
   Conflict,
+  Forbidden,
+  InvalidRequest,
   NameExists,
   NotFound,
   RateLimited,
+  TokenExpired,
   Unauthenticated,
   UpstreamError,
 } from "../domain/errors.ts";
+import type { Revision, RevisionMeta } from "../domain/revisions.ts";
 import type { StoredUserState, UserState } from "../domain/state.ts";
 import type {
+  AttachmentRecord,
+  BlobItem,
+  ChangeFeedPage,
   ItemChange,
   NodeWithEtag,
   NoteRevision,
   UploadBody,
+  VaultCapabilities,
   VaultItem,
 } from "../domain/vault.ts";
 import type { Config } from "./config.ts";
@@ -107,8 +121,14 @@ export class StateStore extends Context.Service<StateStore, StateStoreService>()
 /** Expected storage failures shared across backends. */
 export type StoreFailure = Unauthenticated | RateLimited | NotFound | UpstreamError;
 
-/** Storage operations for notes, folders, and the vault tree (ADR 0007). */
+/**
+ * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
+ *
+ * Capability invariant: each boolean flag in `capabilities` is `true` iff the matching optional
+ * capability group is present, and `capabilities.changes === "delta"` iff `changeFeed` is present.
+ */
 export interface VaultStoreService {
+  readonly capabilities: VaultCapabilities;
   readonly getItem: (id: string) => Effect.Effect<VaultItem, StoreFailure>;
   readonly listChildren: (
     folderId: string,
@@ -116,9 +136,13 @@ export interface VaultStoreService {
   readonly listSubfolders: (
     folderId: string,
   ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  /** Direct live subfolders of `parentId`, oldest first (used for attachment path resolution). */
+  readonly listSubfoldersOldestFirst: (
+    parentId: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
   readonly noteRevision: (id: string) => Effect.Effect<NoteRevision, StoreFailure>;
-  /** The note's raw body stream, unread (ADR 0003 constraint 1). */
-  readonly openNote: (id: string) => Effect.Effect<ReadableStream<Uint8Array> | null, StoreFailure>;
+  /** A file's raw body stream, unread (ADR 0003 constraint 1). */
+  readonly openFile: (id: string) => Effect.Effect<ReadableStream<Uint8Array> | null, StoreFailure>;
   /** Conditional save guarded by `If-Match`; returns the new etag. */
   readonly saveNote: (
     id: string,
@@ -140,6 +164,62 @@ export interface VaultStoreService {
   ) => Effect.Effect<NodeWithEtag, StoreFailure>;
   readonly updateFolder: (id: string, change: ItemChange) => Effect.Effect<Node, StoreFailure>;
   readonly trash: (id: string) => Effect.Effect<void, StoreFailure>;
+  readonly blobMeta: (id: string) => Effect.Effect<BlobItem, StoreFailure>;
+  readonly uploadBlob: (
+    folderId: string,
+    name: string,
+    mimeType: string,
+    body: UploadBody,
+  ) => Effect.Effect<CreatedBlob, StoreFailure>;
+  readonly listAttachments: (
+    folderId: string,
+    range?: UploadedRange,
+  ) => Effect.Effect<ReadonlyArray<AttachmentItem>, StoreFailure>;
+  readonly attachment: (id: string) => Effect.Effect<AttachmentRecord, StoreFailure>;
+  readonly revisions?: {
+    readonly list: (id: string) => Effect.Effect<ReadonlyArray<Revision>, StoreFailure>;
+    readonly meta: (id: string, revisionId: string) => Effect.Effect<RevisionMeta, StoreFailure>;
+    readonly open: (
+      id: string,
+      revisionId: string,
+    ) => Effect.Effect<ReadableStream<Uint8Array> | null, StoreFailure>;
+  };
+  readonly thumbnails?: {
+    readonly meta: (
+      id: string,
+    ) => Effect.Effect<BlobItem & { readonly thumbnail?: string }, StoreFailure>;
+    /**
+     * Fetches a backend thumbnail at `size` pixels as an unread stream. Never fails: answers
+     * `undefined` for a missing ref, disallowed host, transport error, non-2xx, non-allowlisted
+     * content type, or empty body (cancelling any discarded response body).
+     */
+    readonly open: (
+      source: string | undefined,
+      size: number,
+    ) => Effect.Effect<
+      { readonly mimeType: ImageMime; readonly body: ReadableStream<Uint8Array> } | undefined
+    >;
+  };
+  readonly fullTextSearch?: {
+    readonly search: (queryText: string) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  };
+  readonly tags?: {
+    readonly edit: (id: string) => Effect.Effect<
+      {
+        readonly record: AttachmentRecord;
+        readonly replace: (
+          tags: ReadonlyArray<string>,
+        ) => Effect.Effect<AttachmentRecord, StoreFailure | InvalidRequest | Forbidden>;
+      },
+      StoreFailure
+    >;
+  };
+  readonly changeFeed?: {
+    readonly startToken: Effect.Effect<string, StoreFailure>;
+    readonly page: (
+      pageToken: string,
+    ) => Effect.Effect<ChangeFeedPage, StoreFailure | TokenExpired>;
+  };
 }
 
 /**

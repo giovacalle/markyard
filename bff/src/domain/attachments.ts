@@ -4,6 +4,7 @@
 
 import { asciiLower } from "./drive.ts";
 import { utf8 } from "./encoding.ts";
+import type { AttachmentRecord } from "./vault.ts";
 
 /** The only image types the BFF stores or serves inline. SVG and HTML can carry scripts. */
 export const IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
@@ -450,20 +451,20 @@ export const decodeAttachmentMeta = (json: unknown): AttachmentMeta | undefined 
   };
 };
 
-/** Converts verified Drive attachment metadata into the wire `AttachmentItem`. */
-export const toAttachmentItem = (meta: AttachmentMeta, mimeType: ImageMime): AttachmentItem => {
-  const tags = decodeAttachmentTags(meta.appProperties);
-  return {
-    id: meta.id,
-    name: meta.name,
-    mimeType,
-    ...(meta.size === undefined ? {} : { size: meta.size }),
-    modifiedTime: meta.modifiedTime,
-    ...(meta.createdTime === undefined ? {} : { createdTime: meta.createdTime }),
-    url: blobUrl(meta.id),
-    ...(tags.length === 0 ? {} : { tags }),
-  };
-};
+/** Converts verified attachment metadata into the wire `AttachmentItem`. */
+export const toAttachmentItem = (
+  record: AttachmentRecord,
+  mimeType: ImageMime,
+): AttachmentItem => ({
+  id: record.id,
+  name: record.name,
+  mimeType,
+  ...(record.size === undefined ? {} : { size: record.size }),
+  modifiedTime: record.modifiedTime,
+  ...(record.createdTime === undefined ? {} : { createdTime: record.createdTime }),
+  url: blobUrl(record.id),
+  ...(record.tags.length === 0 ? {} : { tags: record.tags }),
+});
 
 /** A half-open `[from, before)` window on `createdTime`, as normalized RFC 3339 UTC instants. */
 export interface UploadedRange {
