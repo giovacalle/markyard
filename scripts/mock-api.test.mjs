@@ -310,6 +310,43 @@ describe("loadFixture validation", () => {
     );
   });
 
+  it("accepts partial session.capabilities and rejects invalid capability values", () => {
+    const partial = loadFixture({
+      session: { email: "a@b.c", capabilities: { revisions: false, changes: "snapshot" } },
+      files: {},
+    });
+    assert.deepEqual(partial.session, {
+      email: "a@b.c",
+      backend: "drive",
+      capabilities: {
+        revisions: false,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "snapshot",
+      },
+    });
+
+    assert.throws(
+      () => loadFixture({ session: { email: "a@b.c", capabilities: "bad" }, files: {} }),
+      /capabilities/,
+    );
+    assert.throws(
+      () => loadFixture({ session: { email: "a@b.c", capabilities: { unknown: true } }, files: {} }),
+      /unknown/,
+    );
+    assert.throws(
+      () => loadFixture({ session: { email: "a@b.c", capabilities: { tags: "no" } }, files: {} }),
+      /tags/,
+    );
+    assert.throws(
+      () =>
+        loadFixture({ session: { email: "a@b.c", capabilities: { changes: "poll" } }, files: {} }),
+      /changes/,
+    );
+  });
+
   it("rejects empty, dot, and dot-dot path segments and file/folder collisions", () => {
     for (const badPath of ["", "/a.md", "a//b.md", "./a.md", "a/../b.md", "a/.", "a/"]) {
       assert.throws(() => loadFixture({ files: { [badPath]: "x" } }), /path/i, badPath);
@@ -344,7 +381,19 @@ describe("session, root, and folder children endpoints", () => {
     const res = await fetch(`${running.baseUrl}/api/session`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-security-policy"), null);
-    assert.deepEqual(await res.json(), { email: "alice@example.com", name: "Alice" });
+    assert.deepEqual(await res.json(), {
+      email: "alice@example.com",
+      name: "Alice",
+      backend: "drive",
+      capabilities: {
+        revisions: true,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "delta",
+      },
+    });
   });
 
   it("returns root folder node and sorted children with folders first", async () => {
@@ -783,7 +832,19 @@ describe("default fixture, 501 routes, CLI, and package.json", () => {
     try {
       const baseUrl = cli.firstLine.replace("mock-api listening on ", "");
       const session = await (await fetch(`${baseUrl}/api/session`)).json();
-      assert.deepEqual(session, { email: "seeded@example.com", name: "Seeded" });
+      assert.deepEqual(session, {
+        email: "seeded@example.com",
+        name: "Seeded",
+        backend: "drive",
+        capabilities: {
+          revisions: true,
+          thumbnails: true,
+          fullTextSearch: true,
+          tags: true,
+          trash: true,
+          changes: "delta",
+        },
+      });
 
       const index = await (await fetch(`${baseUrl}/api/vault/index`)).json();
       assert.deepEqual(

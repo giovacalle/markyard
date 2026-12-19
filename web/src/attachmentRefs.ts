@@ -24,6 +24,11 @@ export function attachmentThumbUrl(id: string, size: number): string {
   return `/api/files/${encodeURIComponent(id)}/thumb?size=${size}`;
 }
 
+/** Thumbnail URL when the backend supports thumbnails, otherwise the full blob URL. */
+export function attachmentPreviewUrl(id: string, size: number, thumbnails: boolean): string {
+  return thumbnails ? attachmentThumbUrl(id, size) : attachmentUrl(id);
+}
+
 const ID = String.raw`([^\s/?#)>"'\\]+)`;
 const TITLE = String.raw`(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?`;
 /** `![alt](/api/files/<id>/blob "title")`; group 1: alt, group 2: id. */

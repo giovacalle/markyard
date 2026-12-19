@@ -1,3 +1,4 @@
+import type { VaultBackend, VaultCapabilities } from "./capabilities";
 import { forgetCachedImage } from "./imageCache";
 import { markSelfWrite } from "./selfWrites";
 
@@ -11,6 +12,10 @@ export interface Session {
   cloudSync?: boolean;
   /** `true` when this account has no vault folder yet: the app shows the folder picker. */
   needsVaultSetup?: boolean;
+  /** Active storage backend reported by the BFF. */
+  backend?: VaultBackend;
+  /** Optional capabilities reported by the active storage backend. */
+  capabilities?: VaultCapabilities;
 }
 
 /** UI preferences synced across devices through `/api/state`. */

@@ -66,8 +66,30 @@ async function serveStatic(req, res, staticHandler) {
   await sendWebResponse(res, response, method);
 }
 
-const DEFAULT_SESSION = { email: "fixture@example.com", name: "Fixture User" };
-const ALLOWED_SESSION_KEYS = new Set(["email", "name"]);
+const DEFAULT_CAPABILITIES = {
+  revisions: true,
+  thumbnails: true,
+  fullTextSearch: true,
+  tags: true,
+  trash: true,
+  changes: "delta",
+};
+const DEFAULT_SESSION = {
+  email: "fixture@example.com",
+  name: "Fixture User",
+  backend: "drive",
+  capabilities: { ...DEFAULT_CAPABILITIES },
+};
+const ALLOWED_SESSION_KEYS = new Set(["email", "name", "capabilities"]);
+const BOOLEAN_CAPABILITY_KEYS = new Set([
+  "revisions",
+  "thumbnails",
+  "fullTextSearch",
+  "tags",
+  "trash",
+]);
+const ALLOWED_CAPABILITY_KEYS = new Set([...BOOLEAN_CAPABILITY_KEYS, "changes"]);
+const ALLOWED_CHANGE_MODES = new Set(["delta", "snapshot"]);
 const INITIAL_TIME = "2026-01-01T00:00:00.000Z";
 
 function isPlainObject(value) {
@@ -96,7 +118,10 @@ export function loadFixture(json) {
     throw new Error("Fixture must be a JSON object");
   }
 
-  let session = { ...DEFAULT_SESSION };
+  let session = {
+    ...DEFAULT_SESSION,
+    capabilities: { ...DEFAULT_CAPABILITIES },
+  };
   if (json.session !== undefined) {
     if (!isPlainObject(json.session)) {
       throw new Error("Fixture session must be an object");
@@ -112,10 +137,34 @@ export function loadFixture(json) {
     if (json.session.name !== undefined && typeof json.session.name !== "string") {
       throw new Error("Fixture session.name must be a string");
     }
-    session =
-      json.session.name !== undefined
-        ? { email: json.session.email, name: json.session.name }
-        : { email: json.session.email };
+    const capabilities = { ...DEFAULT_CAPABILITIES };
+    if (json.session.capabilities !== undefined) {
+      if (!isPlainObject(json.session.capabilities)) {
+        throw new Error("Fixture session.capabilities must be an object");
+      }
+      for (const [key, value] of Object.entries(json.session.capabilities)) {
+        if (!ALLOWED_CAPABILITY_KEYS.has(key)) {
+          throw new Error(`Unsupported fixture session.capabilities key: "${key}"`);
+        }
+        if (BOOLEAN_CAPABILITY_KEYS.has(key)) {
+          if (typeof value !== "boolean") {
+            throw new Error(`Fixture session.capabilities.${key} must be a boolean`);
+          }
+          capabilities[key] = value;
+        } else if (key === "changes") {
+          if (typeof value !== "string" || !ALLOWED_CHANGE_MODES.has(value)) {
+            throw new Error('Fixture session.capabilities.changes must be "delta" or "snapshot"');
+          }
+          capabilities.changes = value;
+        }
+      }
+    }
+    session = {
+      email: json.session.email,
+      ...(json.session.name !== undefined ? { name: json.session.name } : {}),
+      backend: "drive",
+      capabilities,
+    };
   }
 
   if (!isPlainObject(json.files)) {
