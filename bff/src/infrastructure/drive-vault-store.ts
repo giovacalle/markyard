@@ -35,7 +35,7 @@ import type {
 } from "../domain/vault.ts";
 import * as Drive from "./drive-client.ts";
 
-const DRIVE_CAPABILITIES: VaultCapabilities = {
+export const DRIVE_CAPABILITIES: VaultCapabilities = {
   revisions: true,
   thumbnails: true,
   fullTextSearch: true,

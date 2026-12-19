@@ -27,6 +27,19 @@ export const CLEAR_SESSION = "__Host-s=; Path=/; HttpOnly; Secure; SameSite=Stri
 export const CLEAR_STATE = "__Host-state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
 export const SESSION_ATTRS = " Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000";
 
+/** Backend and capability fields reported by `GET /api/session` for the Drive backend. */
+export const DRIVE_SESSION_FIELDS = {
+  backend: "drive",
+  capabilities: {
+    revisions: true,
+    thumbnails: true,
+    fullTextSearch: true,
+    tags: true,
+    trash: true,
+    changes: "delta",
+  },
+} as const;
+
 /** Rust test `ctx().config.google`. */
 export const FAKE_GOOGLE: GoogleUrls = {
   auth: "https://fake.test/auth",
