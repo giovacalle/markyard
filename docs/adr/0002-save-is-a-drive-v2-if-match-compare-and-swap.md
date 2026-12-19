@@ -49,3 +49,7 @@ Conditional updates on v2 files are not described in Google's current documentat
 
 - **v3 `version` read-compare-write**: the fallback in #1. Rejected: the check and the write are two requests, so two saves can both pass, and `version` moves on views.
 - **`md5Checksum` or `headRevisionId` as the tag**: they follow content exactly, but nothing in Drive accepts them as a precondition.
+
+## Note (December 2026)
+
+With [ADR 0007](0007-vault-storage-behind-a-vaultstore-port.md), vault storage sits behind the `VaultStore` port and this compare-and-swap contract generalises from the Drive v2 `etag` to any backend's ETag (`If-Match` on `saveNote`, metadata-first reads via `noteRevision` then `openNote`, and 412 conflict on mismatch). This extends ADR 0002 and does not contradict it: the Drive adapter continues to use Drive v2 `files.get` and `uploadType=media` with `If-Match`.

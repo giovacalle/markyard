@@ -39,6 +39,7 @@ Architecture Decision Records live in [`docs/adr/`](docs/adr/):
 - [ADR 0003](docs/adr/0003-bff-on-cloudflare-workers-with-effect-v4.md) — TypeScript + Effect v4 BFF on Cloudflare Workers
 - [ADR 0005](docs/adr/0005-second-host-node-24-in-docker.md) — A second host: Node 24 in Docker
 - [ADR 0006](docs/adr/0006-fence-plugins-and-user-plugin-sandbox.md) — Fence plugins from an internal registry; user plugins only in a sandboxed iframe
+- [ADR 0007](docs/adr/0007-vault-storage-behind-a-vaultstore-port.md) — Vault storage behind a `VaultStore` port; separate identity and mandatory conditional writes
 
 User guides (writing, wikilinks, queries, templates, Custom CSS, shortcuts, sync) live at [markyard.giova.dev/docs](https://markyard.giova.dev/docs).
 
