@@ -124,8 +124,10 @@ export type StoreFailure = Unauthenticated | RateLimited | NotFound | UpstreamEr
 /**
  * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
  *
- * Capability invariant: each boolean flag in `capabilities` is `true` iff the matching optional
- * capability group is present, and `capabilities.changes === "delta"` iff `changeFeed` is present.
+ * Capability invariant: each boolean flag in `capabilities` except `trash` is `true` iff its
+ * matching optional group (`revisions`, `thumbnails`, `fullTextSearch`, `tags`) is present;
+ * `trash` is backed by the required `trash` method and has no optional group; and
+ * `capabilities.changes === "delta"` iff `changeFeed` is present.
  */
 export interface VaultStoreService {
   readonly capabilities: VaultCapabilities;

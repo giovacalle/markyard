@@ -1113,6 +1113,67 @@ describe("GET /api/files/{id}/thumb", () => {
     }
   });
 
+  it("cancels_a_discarded_thumbnail_body", async () => {
+    const trackedStream = (): {
+      readonly stream: ReadableStream<Uint8Array>;
+      readonly cancelled: () => boolean;
+    } => {
+      let cancelled = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return { stream, cancelled: () => cancelled };
+    };
+
+    const htmlBody = trackedStream();
+    const forbiddenBody = trackedStream();
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly answer: Answer;
+      readonly expectCancelled?: () => boolean;
+    }> = [
+      {
+        label: "non-allowlisted content-type",
+        answer: { status: 200, headers: { "content-type": "text/html" }, body: htmlBody.stream },
+        expectCancelled: htmlBody.cancelled,
+      },
+      {
+        label: "non-2xx status",
+        answer: {
+          status: 403,
+          headers: { "content-type": "application/json" },
+          body: forbiddenBody.stream,
+        },
+        expectCancelled: forbiddenBody.cancelled,
+      },
+      {
+        label: "empty body",
+        answer: { status: 200, headers: { "content-type": "image/jpeg" } },
+      },
+    ];
+
+    for (const { label, answer, expectCancelled } of cases) {
+      const google = fake([
+        thumbMeta("img-1", "image/png", PNG.length, ["root-id"], THUMB_LINK),
+        ["GET", THUMB_FETCH, answer],
+        media("img-1", { status: 200, body: streamOf(PNG) }),
+      ]);
+      const res = await getThumb("img-1", google);
+      expect(res.status, label).toBe(200);
+      expect(res.headers.get("content-type"), label).toBe("image/png");
+      expect(res.headers.get("x-thumbnail-source"), label).toBe("original");
+      expect(new Uint8Array(await res.arrayBuffer()), label).toEqual(PNG);
+      if (expectCancelled !== undefined) {
+        expect(expectCancelled(), label).toBe(true);
+      }
+    }
+  });
+
   it("keeps_the_blob_routes_subtree_and_type_checks", async () => {
     const outside = fake([
       thumbMeta("img-1", "image/png", 3, ["elsewhere"], THUMB_LINK),
