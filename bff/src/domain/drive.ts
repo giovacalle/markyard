@@ -57,6 +57,10 @@ export const parentId = (file: DriveFile): string | undefined => file.parents[0]
 export const isLiveFolder = (file: DriveFile): boolean =>
   file.mimeType === FOLDER_MIME && !file.trashed;
 
+/** Whether a Drive MIME type is a blob file (not a folder or Google Docs/Sheets/Slides). */
+export const isBlobMime = (mimeType: string): boolean =>
+  mimeType !== FOLDER_MIME && !mimeType.startsWith(GOOGLE_NATIVE_PREFIX);
+
 /** A non-trashed blob file (excludes folders, shortcuts, and Google Docs/Sheets/Slides). */
 export const isLiveFile = (file: DriveFile): boolean =>
   !file.trashed && file.mimeType !== FOLDER_MIME && !file.mimeType.startsWith(GOOGLE_NATIVE_PREFIX);
