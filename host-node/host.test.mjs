@@ -18,18 +18,22 @@ import {
   signedInCookie,
   testEnv,
 } from "../bff/test/support/harness.ts";
-import { CSP, NO_STORE_NO_TRANSFORM } from "../bff/src/http/app.ts";
+import { CSP, NO_STORE_NO_TRANSFORM, SANDBOX_CSP } from "../bff/src/http/app.ts";
 import { BFF_ENV_NAMES, bffEnvFrom, createHost, withAccessLog } from "./host.mjs";
 import { startServer } from "./server.mjs";
 
 const INDEX = "<!doctype html><html><body>ok</body></html>";
+const SANDBOX_INDEX =
+  '<!doctype html><html><body><div id="plugin-root"></div><script src="/assets/plugin-sandbox-deadbeef.js"></script></body></html>';
 const entropy = { nowSeconds: Effect.succeed(NOW), random64: Effect.sync(() => RANDOM.slice()) };
 
 function makeDist() {
   const parent = mkdtempSync(join(tmpdir(), "markyard-host-"));
   const dir = join(parent, "dist");
   mkdirSync(join(dir, "assets"), { recursive: true });
+  mkdirSync(join(dir, "plugin-sandbox"), { recursive: true });
   writeFileSync(join(dir, "index.html"), INDEX);
+  writeFileSync(join(dir, "plugin-sandbox/index.html"), SANDBOX_INDEX);
   writeFileSync(join(dir, "assets/app-1.js"), "console.log(1)");
   return { parent, dir };
 }
@@ -95,6 +99,14 @@ describe("createHost routing", () => {
     // A navigation to /api/* never gets the SPA shell.
     const apiNav = await send("/api/nope", { headers: { "sec-fetch-mode": "navigate" } });
     assert.equal(apiNav.status, 404);
+  });
+
+  it("serves /plugin-sandbox/ with SANDBOX_CSP through the host", async () => {
+    const res = await send("/plugin-sandbox/", { headers: { "sec-fetch-mode": "navigate" } });
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), SANDBOX_INDEX);
+    assert.equal(res.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal((await send("/")).headers.get("content-security-policy"), CSP);
   });
 
   it("does not let static files shadow the BFF", async () => {

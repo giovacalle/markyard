@@ -19,8 +19,14 @@ const rootPackageJson = resolve(repoRoot, "package.json");
 function makeTempDist() {
   const parent = mkdtempSync(join(tmpdir(), "markyard-smoke-"));
   const dir = join(parent, "dist");
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(dir, "assets"), { recursive: true });
+  mkdirSync(join(dir, "plugin-sandbox"), { recursive: true });
   writeFileSync(join(dir, "index.html"), "<!doctype html><html><body>ok</body></html>");
+  writeFileSync(
+    join(dir, "plugin-sandbox/index.html"),
+    '<!doctype html><html><body><div id="plugin-root"></div><script src="/assets/plugin-sandbox-deadbeef.js"></script></body></html>',
+  );
+  writeFileSync(join(dir, "assets/plugin-sandbox-deadbeef.js"), "console.log('sandbox');");
   return { parent, dir };
 }
 
@@ -155,11 +161,17 @@ describe("smoke runner", () => {
   it("t6: runs the host matrix against the Node host", async () => {
     const hostDist = join(parent, "host-dist");
     mkdirSync(join(hostDist, "assets"), { recursive: true });
+    mkdirSync(join(hostDist, "plugin-sandbox"), { recursive: true });
     writeFileSync(
       join(hostDist, "index.html"),
       '<!doctype html><html><head><script type="module" src="/assets/app-1.js"></script></head></html>',
     );
+    writeFileSync(
+      join(hostDist, "plugin-sandbox/index.html"),
+      '<!doctype html><html><body><div id="plugin-root"></div><script src="/assets/plugin-sandbox-deadbeef.js"></script></body></html>',
+    );
     writeFileSync(join(hostDist, "assets/app-1.js"), "console.log(1)");
+    writeFileSync(join(hostDist, "assets/plugin-sandbox-deadbeef.js"), "console.log('sandbox')");
     writeFileSync(join(hostDist, "_headers"), "/*\n  X-Test: 1\n");
     const server = await startServer({
       source: { ...testEnv(), DIST_DIR: hostDist, PORT: "0", HOST: "127.0.0.1" },
@@ -168,6 +180,7 @@ describe("smoke runner", () => {
     const capture = makeMemoryOut();
     try {
       await runHostMatrix(server.url.replace(/\/$/, ""), { out: capture.out });
+      assert.match(capture.text(), /ok sandbox/);
       assert.match(capture.text(), /ok traversal/);
       assert.doesNotMatch(capture.text(), /FAIL/);
     } finally {
