@@ -10,23 +10,10 @@
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
-import {
-  isLiveFile,
-  isLiveFolder,
-  isValidId,
-  kindOf,
-  parentId,
-  toNode,
-  type Node,
-} from "../domain/drive.ts";
-import {
-  getFile,
-  searchFiles,
-  type DriveFailure,
-  type DriveR,
-} from "../infrastructure/drive-client.ts";
-import { NotFound } from "../domain/errors.ts";
-import { ResponseSink } from "./ports.ts";
+import { isValidId, type Node } from "../domain/drive.ts";
+import { NotFound, notImplemented, type NotImplemented } from "../domain/errors.ts";
+import { isLiveFileItem, isLiveFolderItem, nodeOf, parentOf } from "../domain/vault.ts";
+import { ResponseSink, VaultStore, type StoreFailure, type VaultStoreService } from "./ports.ts";
 
 export const MIN_QUERY_CHARS = 2;
 export const MAX_QUERY_CHARS = 200;
@@ -64,9 +51,9 @@ export const queryTextOf = (rawQ: string): string | undefined => {
 type Sink = ResponseSink["Service"];
 type SinkWrite = (sink: Sink) => void;
 
-/** A failed Drive call and the response headers it asked for. */
+/** A failed storage call and the response headers it asked for. */
 interface Failed {
-  readonly failure: DriveFailure;
+  readonly failure: StoreFailure;
   readonly writes: ReadonlyArray<SinkWrite>;
 }
 
@@ -88,14 +75,16 @@ const recordingSink = (writes: Array<SinkWrite>): Sink => ({
   setHeader: (name, value) => void writes.push((s) => s.setHeader(name, value)),
 });
 
-const fetchFolder = (accessToken: string, id: string): Effect.Effect<Lookup, never, DriveR> =>
+const fetchFolder = (store: VaultStoreService, id: string): Effect.Effect<Lookup> =>
   Effect.suspend(() => {
     const writes: Array<SinkWrite> = [];
-    return getFile(accessToken, id).pipe(
+    return store.getItem(id).pipe(
       Effect.provideService(ResponseSink, recordingSink(writes)),
       Effect.match({
-        onSuccess: (file): Lookup => ({
-          folder: isLiveFolder(file) ? { name: file.name, parentId: parentId(file) } : undefined,
+        onSuccess: (item): Lookup => ({
+          folder: isLiveFolderItem(item)
+            ? { name: item.name, parentId: parentOf(item) }
+            : undefined,
         }),
         onFailure: (failure): Lookup =>
           failure instanceof NotFound ? { folder: undefined } : { failure, writes },
@@ -104,17 +93,15 @@ const fetchFolder = (accessToken: string, id: string): Effect.Effect<Lookup, nev
   });
 
 /** Folder lookups memoized for one request: concurrent walks share one in-flight fetch. */
-const folderLookups = (accessToken: string) => {
+const folderLookups = (store: VaultStoreService) => {
   const cache = new Map<string, Deferred.Deferred<Lookup>>();
-  return (id: string): Effect.Effect<Lookup, never, DriveR> =>
+  return (id: string): Effect.Effect<Lookup> =>
     Effect.suspend(() => {
       const hit = cache.get(id);
       if (hit !== undefined) return Deferred.await(hit);
       const deferred = Deferred.makeUnsafe<Lookup>();
       cache.set(id, deferred);
-      return fetchFolder(accessToken, id).pipe(
-        Effect.onExit((exit) => Deferred.done(deferred, exit)),
-      );
+      return fetchFolder(store, id).pipe(Effect.onExit((exit) => Deferred.done(deferred, exit)));
     });
 };
 
@@ -123,10 +110,10 @@ const folderLookups = (accessToken: string) => {
  * `startParentId`, or `undefined` if it does not descend from `rootId` within the depth limit.
  */
 const resolvePathToRoot = (
-  lookup: (id: string) => Effect.Effect<Lookup, never, DriveR>,
+  lookup: (id: string) => Effect.Effect<Lookup>,
   rootId: string,
   startParentId: string,
-): Effect.Effect<Walk, never, DriveR> =>
+): Effect.Effect<Walk> =>
   Effect.gen(function* () {
     const segments: Array<string> = [];
     const visited = new Set<string>();
@@ -145,24 +132,25 @@ const resolvePathToRoot = (
     return { path: undefined };
   });
 
-/** Searches Drive for Markdown notes inside the root folder, each with its folder path. */
+/** Searches the vault for Markdown notes inside the root folder, each with its folder path. */
 export const search = (
-  accessToken: string,
   rootFolderId: string,
   rawQ: string,
-): Effect.Effect<SearchResponse, DriveFailure, DriveR> =>
+): Effect.Effect<SearchResponse, StoreFailure | NotImplemented, VaultStore | ResponseSink> =>
   Effect.gen(function* () {
+    const store = yield* VaultStore;
+    if (store.fullTextSearch === undefined) return yield* Effect.fail(notImplemented());
     const queryText = queryTextOf(rawQ);
     if (queryText === undefined) return { results: [] };
 
-    const candidates = (yield* searchFiles(accessToken, queryText)).flatMap((file) => {
-      const parent = parentId(file);
-      return kindOf(file) === "markdown" && isLiveFile(file) && parent !== undefined
-        ? [{ file, parent }]
+    const candidates = (yield* store.fullTextSearch.search(queryText)).flatMap((item) => {
+      const parent = parentOf(item);
+      return item.kind === "markdown" && isLiveFileItem(item) && parent !== undefined
+        ? [{ item, parent }]
         : [];
     });
 
-    const lookup = folderLookups(accessToken);
+    const lookup = folderLookups(store);
     const walks = yield* Effect.forEach(
       candidates,
       ({ parent }) => resolvePathToRoot(lookup, rootFolderId, parent),
@@ -177,7 +165,7 @@ export const search = (
         return yield* Effect.fail(walk.failure);
       }
       if (walk.path !== undefined)
-        results.push({ node: toNode(candidates[i]!.file), path: walk.path });
+        results.push({ node: nodeOf(candidates[i]!.item), path: walk.path });
     }
     return { results };
   });
