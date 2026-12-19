@@ -21,6 +21,9 @@ export interface CookieKey {
   readonly key: Uint8Array;
 }
 
+/** Supported storage backends selected by `VAULT_BACKEND`. */
+export type VaultBackend = "drive";
+
 export interface Config {
   readonly publicOrigin: string;
   readonly clientId: string;
@@ -32,6 +35,7 @@ export interface Config {
   /** Sorted by ascending version; the last one seals. */
   readonly keys: ReadonlyArray<CookieKey>;
   readonly google: GoogleUrls;
+  readonly vaultBackend: VaultBackend;
 }
 
 export type ConfigResult =
@@ -83,6 +87,12 @@ const parseCookieKeys = (raw: string): Array<CookieKey> => {
   return keys.sort((a, b) => a.version - b.version);
 };
 
+const parseVaultBackend = (raw: string | undefined): VaultBackend => {
+  const trimmed = raw?.trim();
+  if (trimmed === undefined || trimmed === "" || trimmed === "drive") return "drive";
+  throw new BindingError("invalid VAULT_BACKEND");
+};
+
 export const parseConfig = (
   get: (name: string) => string | undefined,
   google: GoogleUrls = productionGoogleUrls,
@@ -99,6 +109,7 @@ export const parseConfig = (
     const clientId = requireNonEmpty(get, "GOOGLE_CLIENT_ID");
     const clientSecret = requireNonEmpty(get, "GOOGLE_CLIENT_SECRET");
     const keys = parseCookieKeys(requireNonEmpty(get, "COOKIE_KEYS"));
+    const vaultBackend = parseVaultBackend(get("VAULT_BACKEND"));
     return {
       ok: true,
       config: {
@@ -109,6 +120,7 @@ export const parseConfig = (
         allowAllEmails,
         keys,
         google,
+        vaultBackend,
       },
     };
   } catch (e) {
