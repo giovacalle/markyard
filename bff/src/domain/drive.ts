@@ -53,10 +53,6 @@ export const toNode = (
 
 export const parentId = (file: DriveFile): string | undefined => file.parents[0];
 
-/** A folder that is not in the trash: the only kind of file whose children can be listed. */
-export const isLiveFolder = (file: DriveFile): boolean =>
-  file.mimeType === FOLDER_MIME && !file.trashed;
-
 /** Whether a Drive MIME type is a blob file (not a folder or Google Docs/Sheets/Slides). */
 export const isBlobMime = (mimeType: string): boolean =>
   mimeType !== FOLDER_MIME && !mimeType.startsWith(GOOGLE_NATIVE_PREFIX);

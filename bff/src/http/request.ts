@@ -5,12 +5,17 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import { authorized, signedIn } from "../application/auth.ts";
 import { readAtMost } from "../application/files.ts";
-import { AppConfig, VaultStore, type VaultStoreService } from "../application/ports.ts";
+import {
+  AppConfig,
+  VaultStore,
+  type ResponseSink,
+  type Upstream,
+  type VaultStoreService,
+} from "../application/ports.ts";
 import { requireVaultRoot } from "../application/vaultRoot.ts";
 import { MAX_FILE_BYTES, rawPathId } from "../domain/drive.ts";
 import { notImplemented, type NotImplemented } from "../domain/errors.ts";
 import { parseContentLength } from "../domain/files.ts";
-import type { DriveR } from "../infrastructure/drive-client.ts";
 import { driveVaultStore } from "../infrastructure/drive-vault-store.ts";
 
 /** Default cap for small JSON control-plane request bodies (rename, move, folder, vault). */
@@ -100,7 +105,9 @@ export const notPorted: Effect.Effect<never, NotImplemented> = Effect.suspend(()
   Effect.fail(notImplemented()),
 );
 
-const selectVaultStore = (token: string): Effect.Effect<VaultStoreService, never, DriveR> =>
+const selectVaultStore = (
+  token: string,
+): Effect.Effect<VaultStoreService, never, AppConfig | Upstream | ResponseSink> =>
   Effect.gen(function* () {
     const { vaultBackend } = yield* AppConfig;
     switch (vaultBackend) {
