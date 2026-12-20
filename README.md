@@ -211,6 +211,7 @@ To check the signed-in UI without Google OAuth, run `pnpm build && pnpm preview:
 | `pnpm dev` | Run local Alchemy Worker (`:8787`) and Vite+ dev server (`:5173`) |
 | `pnpm preview:mock` | Serve built `web/dist` (`:4173`) with production CSP and a fixture `/api`; `GET /__mock/csp-reports` lists CSP violations |
 | `pnpm smoke` | Build, serve `web/dist` with the fixture `/api` on a free port, and run the request and CSP-report smoke matrix |
+| `pnpm smoke:csp` | Run the headless Chromium CSP end-to-end check against the built `web/dist` (requires `pnpm build` first) |
 | `pnpm smoke --target <url>` | Run the host smoke matrix against a running host, such as the Docker container (`http://localhost:8080`) |
 | `pnpm test:scripts` | Run local script and Node host tests (`scripts/`, `host-node/`) |
 | `pnpm build` | Build production web bundle (`web/dist`) and verify BFF types/lint |
