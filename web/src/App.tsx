@@ -802,6 +802,8 @@ function SessionContent({
   };
 
   const clearLocalSession = () => {
+    accountEpochRef.current += 1;
+    lastAccountEmailRef.current = null;
     opsQueue.resetAll();
     syncQueue.resetAll();
     sessionKeysRef.current.clear();

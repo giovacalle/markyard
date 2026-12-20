@@ -1,11 +1,16 @@
 import { EditorView } from "@codemirror/view";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
+import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor, preloadPreview } from "./components/DocumentView";
+import { readCachedVaultIndex, writeCachedSession, writeCachedVaultIndex } from "./localCache";
+import { useMoveNode } from "./moveItem";
 import { updateSettings } from "./settings";
+import { SyncQueue, SyncQueueContext } from "./syncQueue";
 
 const server = setupServer();
 
@@ -692,5 +697,44 @@ describe("moving notes and folders", () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
     expect(puts).toEqual([]);
+  });
+
+  it("useMoveNode fallback without OpsQueueContext persists folder and file moves in the cached vault index", async () => {
+    vault();
+    await writeCachedSession("owner@example.com");
+    await writeCachedVaultIndex({
+      rootId: "root-id",
+      folders: [
+        { id: "projects", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "sub", name: "Sub", parentId: "projects", modifiedTime: MODIFIED },
+        { id: "archive", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+      ],
+      files: [{ id: "note-a", name: "a.md", parentId: "root-id", modifiedTime: MODIFIED }],
+      images: [],
+      truncated: false,
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const syncQueue = new SyncQueue(queryClient);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext value={syncQueue}>{children}</SyncQueueContext>
+      </QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useMoveNode(), { wrapper });
+
+    await act(async () => {
+      await result.current(node("sub", "Sub", "folder"), "archive");
+      await result.current(node("note-a", "a.md", "markdown"), "projects");
+    });
+
+    await vi.waitFor(async () => {
+      const persisted = await readCachedVaultIndex();
+      expect(persisted?.folders.find((folder) => folder.id === "sub")?.parentId).toBe("archive");
+      expect(persisted?.files.find((file) => file.id === "note-a")?.parentId).toBe("projects");
+    });
+
+    queryClient.clear();
   });
 });

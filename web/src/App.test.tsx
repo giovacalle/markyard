@@ -4,19 +4,29 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { writeCachedSession } from "./localCache";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";
 
-// App hydrates the query cache from Dexie once on mount. Tests that clear local data wait for that
-// hydration first: a late one would reseed the cleared session from the not-yet-wiped cache.
-const hydrations = vi.hoisted(() => [] as Promise<unknown>[]);
+// App hydrates the query cache from Dexie once on mount. Tests can observe or pause the mount
+// hydration to cover sign-out racing with an in-flight IndexedDB read.
+const hydrationControl = vi.hoisted(() => ({
+  pending: [] as Promise<unknown>[],
+  gate: null as Promise<void> | null,
+}));
 vi.mock("./localCache", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./localCache")>();
   return {
     ...actual,
     hydrateQueryClient: (...args: Parameters<typeof actual.hydrateQueryClient>) => {
-      const hydration = actual.hydrateQueryClient(...args);
-      hydrations.push(hydration);
+      const hydration = (async () => {
+        const result = await actual.hydrateQueryClient(...args);
+        if (hydrationControl.gate !== null) {
+          await hydrationControl.gate;
+        }
+        return result;
+      })();
+      hydrationControl.pending.push(hydration);
       return hydration;
     },
   };
@@ -41,7 +51,8 @@ beforeAll(() => {
 afterEach(() => {
   server.resetHandlers();
   focusManager.setFocused(undefined);
-  hydrations.length = 0;
+  hydrationControl.pending.length = 0;
+  hydrationControl.gate = null;
 });
 
 afterAll(() => {
@@ -230,6 +241,34 @@ describe("App", () => {
     expect(getSettings()).toEqual(DEFAULT_SETTINGS);
   });
 
+  it("sign out does not show the session-ended banner if mount hydration finishes after logout", async () => {
+    let active = true;
+    let releaseHydration!: () => void;
+    hydrationControl.gate = new Promise<void>((resolve) => {
+      releaseHydration = resolve;
+    });
+    await writeCachedSession("owner@example.com");
+    server.use(
+      http.get("/api/session", () => (active ? signedIn() : signedOut())),
+      http.post("/api/auth/logout", () => {
+        active = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
+    await vi.waitFor(() => expect(hydrationControl.pending).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+    await act(async () => {
+      releaseHydration();
+      await hydrationControl.pending[0];
+    });
+    expect(screen.queryByText(ENDED_MESSAGE)).not.toBeInTheDocument();
+  });
+
   it("hides Sign out everywhere by default and posts to /api/auth/logout-everywhere when enabled", async () => {
     server.use(http.get("/api/session", () => signedIn()));
     const { unmount } = render(<App />);
@@ -303,9 +342,9 @@ describe("App", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Unable to sign out while offline.");
-    await vi.waitFor(() => expect(hydrations).toHaveLength(1));
+    await vi.waitFor(() => expect(hydrationControl.pending).toHaveLength(1));
     await act(async () => {
-      await hydrations[0];
+      await hydrationControl.pending[0];
     });
     const sessionCallsBeforeClear = offlineSessionCalls;
     fireEvent.click(within(alert).getByRole("button", { name: "Clear local data" }));

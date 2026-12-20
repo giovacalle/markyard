@@ -24,7 +24,6 @@ import {
   writeCachedVaultIndex,
 } from "./localCache";
 import { CLOUD_STATE_STAMP_KEY } from "./cloudStateStamp";
-import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 import { useAttachmentRefs } from "./useAttachmentRefs";
 
 const server = setupServer();
@@ -912,10 +911,10 @@ describe("local IndexedDB read cache (Dexie)", () => {
     await hydrateQueryClient(queryClient, fileId);
 
     const renderPathQueryKeys: readonly (readonly unknown[])[] = [
-      VAULT_INDEX_KEY, // useAttachmentRefs
+      ["vault", "index"], // useAttachmentRefs
       ["files", fileId, "content"], // DocumentView
-      childrenKey(rootId), // FileTree
-      childrenKey(folderId), // FileTree
+      ["folders", rootId, "children"], // FileTree
+      ["folders", folderId, "children"], // FileTree
       ["session"], // App
       ["root"], // App
     ];
@@ -926,7 +925,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
         `missing hydrated key ${JSON.stringify(key)}`,
       ).toBeDefined();
     }
-    expect(queryClient.getQueryData(VAULT_INDEX_KEY)).toEqual(expectedIndex);
+    expect(queryClient.getQueryData(["vault", "index"])).toEqual(expectedIndex);
     expect(queryClient.getQueryData(["files", fileId, "content"])).toEqual({
       text: "# Invariant\n",
       revision: '"etag-inv"',
