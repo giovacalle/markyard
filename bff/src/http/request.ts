@@ -9,6 +9,7 @@ import { readAtMost } from "../application/files.ts";
 import {
   AppConfig,
   VaultStore,
+  type Entropy,
   type ResponseSink,
   type Upstream,
   type VaultStoreService,
@@ -17,8 +18,10 @@ import { requireVaultRoot } from "../application/vaultRoot.ts";
 import { MAX_FILE_BYTES, rawPathId } from "../domain/drive.ts";
 import { notImplemented, type NotImplemented } from "../domain/errors.ts";
 import { parseContentLength } from "../domain/files.ts";
+import type { AnySession } from "../domain/session.ts";
 import type { VaultCapabilities } from "../domain/vault.ts";
 import { DRIVE_CAPABILITIES, driveVaultStore } from "../infrastructure/drive-vault-store.ts";
+import { S3_CAPABILITIES, s3VaultStore } from "../infrastructure/s3-vault-store.ts";
 
 /** Default cap for small JSON control-plane request bodies (rename, move, folder, vault). */
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -77,13 +80,13 @@ export const accessToken = Effect.flatMap(cookieHeader, signedIn);
 export const signedInSession = Effect.flatMap(cookieHeader, authorized);
 
 /**
- * The access token and vault root of the signed-in account, for routes that work inside the
+ * The signed-in session and vault root of the signed-in account, for routes that work inside the
  * vault: 401/502 without a usable session, then 400 `vault_not_configured` without a vault root.
  */
 export const vaultAccess = Effect.gen(function* () {
   const session = yield* signedInSession;
   const rootFolderId = yield* requireVaultRoot(session);
-  return { token: accessTokenOf(session), rootFolderId };
+  return { session, rootFolderId };
 });
 
 /** The query parameter `name` of the current request URL (first one wins), or `null`. */
@@ -116,20 +119,24 @@ export const vaultBackendInfo: Effect.Effect<
   switch (vaultBackend) {
     case "drive":
       return { backend: vaultBackend, capabilities: DRIVE_CAPABILITIES };
+    case "s3":
+      return { backend: vaultBackend, capabilities: S3_CAPABILITIES };
   }
 });
 
 const selectVaultStore = (
-  token: string,
-): Effect.Effect<VaultStoreService, never, AppConfig | Upstream | ResponseSink> =>
+  session: AnySession,
+): Effect.Effect<VaultStoreService, never, AppConfig | Upstream | Entropy | ResponseSink> =>
   Effect.gen(function* () {
-    const { vaultBackend } = yield* AppConfig;
-    switch (vaultBackend) {
+    const config = yield* AppConfig;
+    switch (config.vaultBackend) {
       case "drive":
-        return yield* driveVaultStore(token);
+        return yield* driveVaultStore(accessTokenOf(session));
+      case "s3":
+        return yield* s3VaultStore(config.s3!, session.email);
     }
   });
 
 /** Provides the configured `VaultStore` adapter for the current request without upstream I/O. */
-export const withVault = (token: string) =>
-  Effect.provideServiceEffect(VaultStore, selectVaultStore(token));
+export const withVault = (session: AnySession) =>
+  Effect.provideServiceEffect(VaultStore, selectVaultStore(session));

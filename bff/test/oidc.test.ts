@@ -10,7 +10,7 @@ import {
   FUTURE_IAT_SKEW_SECONDS,
   SESSION_RENEW_AFTER,
 } from "../src/application/oidc.ts";
-import { encodeOidcSession, encodeSignInState, type OidcSession } from "../src/domain/session.ts";
+import { encodeSignInState } from "../src/domain/session.ts";
 import { makeFetch } from "../src/http/app.ts";
 import { FakeD1 } from "./support/fake-d1.ts";
 import {
@@ -26,6 +26,7 @@ import {
   KEYS_1,
   leaks,
   NOW,
+  oidcCookieHeader,
   on,
   RANDOM,
   request,
@@ -62,9 +63,6 @@ const queryPairs = (location: string): Array<[string, string]> =>
 
 const stateCookieHeader = async (): Promise<string> =>
   `__Host-state=${await sealWith(KEYS_1, encodeSignInState({ state: STATE, verifier: VERIFIER }))}`;
-
-const oidcCookieHeader = async (session: OidcSession): Promise<string> =>
-  `__Host-s=${await sealWith(KEYS_1, encodeOidcSession(session))}`;
 
 const validClaims = (
   overrides: Readonly<Record<string, unknown>> = {},

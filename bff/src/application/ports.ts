@@ -18,6 +18,7 @@ import type {
   InvalidRequest,
   NameExists,
   NotFound,
+  NotImplemented,
   RateLimited,
   TokenExpired,
   Unauthenticated,
@@ -145,7 +146,12 @@ export class OidcCache extends Context.Service<OidcCache, OidcCacheService>()(
 ) {}
 
 /** Expected storage failures shared across backends. */
-export type StoreFailure = Unauthenticated | RateLimited | NotFound | UpstreamError;
+export type StoreFailure =
+  | Unauthenticated
+  | RateLimited
+  | NotFound
+  | UpstreamError
+  | NotImplemented;
 
 /**
  * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
@@ -157,6 +163,8 @@ export type StoreFailure = Unauthenticated | RateLimited | NotFound | UpstreamEr
  */
 export interface VaultStoreService {
   readonly capabilities: VaultCapabilities;
+  /** Optional backend probe run before selecting a vault root (for example S3 `If-Match` check). */
+  readonly selfTest?: Effect.Effect<void, StoreFailure>;
   readonly getItem: (id: string) => Effect.Effect<VaultItem, StoreFailure>;
   readonly listChildren: (
     folderId: string,

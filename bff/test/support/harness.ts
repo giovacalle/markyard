@@ -16,7 +16,12 @@ import {
   type IdentityMode,
 } from "../../src/application/config.ts";
 import { AppConfig, ResponseSink, Upstream } from "../../src/application/ports.ts";
-import { encodeSession, type Session } from "../../src/domain/session.ts";
+import {
+  encodeOidcSession,
+  encodeSession,
+  type OidcSession,
+  type Session,
+} from "../../src/domain/session.ts";
 import { makeFetch } from "../../src/http/app.ts";
 import { importKeyring, seal, unseal } from "../../src/infrastructure/cookie-seal.ts";
 import { fetchUpstream } from "../../src/infrastructure/fetch-upstream.ts";
@@ -42,6 +47,19 @@ export const DRIVE_SESSION_FIELDS = {
     tags: true,
     trash: true,
     changes: "delta",
+  },
+} as const;
+
+/** Backend and capability fields reported by `GET /api/session` for the S3 backend. */
+export const S3_SESSION_FIELDS = {
+  backend: "s3",
+  capabilities: {
+    revisions: false,
+    thumbnails: false,
+    fullTextSearch: false,
+    tags: false,
+    trash: false,
+    changes: "snapshot",
   },
 } as const;
 
@@ -81,6 +99,22 @@ export const testEnv = (
   }
   return env;
 };
+
+/** Worker bindings configured for `VAULT_BACKEND=s3` against `FakeS3`. */
+export const s3Env = (
+  overrides: Readonly<Record<string, string | undefined>> = {},
+): Record<string, unknown> =>
+  testEnv({
+    VAULT_BACKEND: "s3",
+    S3_ENDPOINT: "https://s3.fake.test",
+    S3_REGION: "us-east-1",
+    S3_BUCKET: "notes-bucket",
+    S3_PREFIX: "vaults",
+    S3_ACCESS_KEY_ID: "AKIAFAKES3EXAMPLE",
+    S3_SECRET_ACCESS_KEY: "fake-s3-secret-key-value",
+    S3_FORCE_PATH_STYLE: "true",
+    ...overrides,
+  });
 
 // ---------------------------------------------------------------------------
 // Fake Google
@@ -202,6 +236,8 @@ export class FakeGoogle {
 
 export interface SendOptions {
   readonly google?: FakeGoogle;
+  /** Alternative upstream fetch seam (for example `FakeS3`); replaces only `fetch`. */
+  readonly upstream?: { readonly fetch: (request: Request) => Promise<Response> };
   readonly env?: Record<string, unknown>;
   readonly now?: number;
   readonly random?: Uint8Array;
@@ -213,10 +249,10 @@ export interface SendOptions {
 
 /** Runs one request through the real Worker `fetch` with the Rust test context. */
 export const send = (request: Request, options: SendOptions = {}): Promise<Response> => {
-  const google = options.google ?? new FakeGoogle();
+  const fetchFn = options.upstream?.fetch ?? (options.google ?? new FakeGoogle()).fetch;
   const random = options.random ?? RANDOM;
   const handle = makeFetch({
-    fetch: google.fetch,
+    fetch: fetchFn,
     google: FAKE_GOOGLE,
     identity: options.identity,
     entropy: {
@@ -351,6 +387,10 @@ export const sessionCookie = (
 export const signedInCookie = async (
   session: Session = { ...storedSession(NOW + 3600), rootFolderId: "root-id" },
 ): Promise<string> => `theme=dark; __Host-s=${await sessionCookie(session)}`;
+
+/** A `Cookie` header carrying a sealed OIDC session cookie. */
+export const oidcCookieHeader = async (session: OidcSession): Promise<string> =>
+  `__Host-s=${await sealWith(KEYS_1, encodeOidcSession(session))}`;
 
 /** Flips one character in the middle of a cookie, like the Rust tests do. */
 export const tamper = (cookie: string): string => {

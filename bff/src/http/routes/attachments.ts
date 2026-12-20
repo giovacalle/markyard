@@ -40,7 +40,7 @@ export const AttachmentsLive = HttpRouter.addAll([
     "/api/attachments",
     handleErrors(
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
+        const { session, rootFolderId } = yield* vaultAccess;
         const request = yield* webRequest;
         const folderPath = yield* attachmentsFolderPath(
           decodeHeaderFolder(request.headers.get("x-attachments-folder")) ??
@@ -54,7 +54,7 @@ export const AttachmentsLive = HttpRouter.addAll([
             stream: request.body,
             contentLength: parseContentLength(request.headers.get("content-length")),
           },
-        ).pipe(withVault(token));
+        ).pipe(withVault(session));
         return new Response(JSON.stringify(attachment), {
           status: 201,
           headers: { "content-type": "application/json" },
@@ -67,9 +67,9 @@ export const AttachmentsLive = HttpRouter.addAll([
     "/api/files/:id/blob",
     handleErrors(
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
+        const { session, rootFolderId } = yield* vaultAccess;
         const blob = yield* readBlob(rootFolderId, yield* pathId("/api/files/", "/blob")).pipe(
-          withVault(token),
+          withVault(session),
         );
         return new Response(blob.body, {
           status: 200,
@@ -87,7 +87,7 @@ export const AttachmentsLive = HttpRouter.addAll([
     "/api/files/:id/thumb",
     handleErrors(
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
+        const { session, rootFolderId } = yield* vaultAccess;
         const request = yield* webRequest;
         const size = thumbSizeOf(new URL(request.url).searchParams.get("size"));
         if (size === undefined) return yield* Effect.fail(invalidRequest(BAD_THUMB_SIZE));
@@ -95,7 +95,7 @@ export const AttachmentsLive = HttpRouter.addAll([
           rootFolderId,
           yield* pathId("/api/files/", "/thumb"),
           size,
-        ).pipe(withVault(token));
+        ).pipe(withVault(session));
         return new Response(thumb.body, {
           status: 200,
           headers: {
