@@ -2,7 +2,7 @@ import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";
@@ -232,8 +232,15 @@ describe("App", () => {
 
   it("offers a Clear local data fallback when sign out fails offline", async () => {
     let online = true;
+    let offlineSessionCalls = 0;
     server.use(
-      http.get("/api/session", () => (online ? signedIn() : HttpResponse.error())),
+      http.get("/api/session", () => {
+        if (online) {
+          return signedIn();
+        }
+        offlineSessionCalls += 1;
+        return HttpResponse.error();
+      }),
       http.post("/api/auth/logout", () => HttpResponse.error()),
     );
     render(<App />);
@@ -244,8 +251,14 @@ describe("App", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Unable to sign out while offline.");
+    const sessionCallsBeforeClear = offlineSessionCalls;
     fireEvent.click(within(alert).getByRole("button", { name: "Clear local data" }));
 
+    // Clearing tears the workspace down, then refetches the session, which fails offline.
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Account: owner@example\.com/ })).toBeNull(),
+    );
+    await vi.waitFor(() => expect(offlineSessionCalls).toBeGreaterThan(sessionCallsBeforeClear));
     expect(await screen.findByText("Unable to reach the server.")).toBeInTheDocument();
     expect(screen.queryByText("owner@example.com")).not.toBeInTheDocument();
   });
