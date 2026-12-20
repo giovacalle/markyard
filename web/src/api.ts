@@ -80,10 +80,15 @@ export interface VaultEntry {
   modifiedTime: string;
 }
 
+export interface VaultImageEntry extends VaultEntry {
+  createdTime?: string;
+}
+
 export interface VaultIndex {
   rootId: string;
   folders: VaultEntry[];
   files: VaultEntry[];
+  images?: VaultImageEntry[];
   truncated: boolean;
 }
 

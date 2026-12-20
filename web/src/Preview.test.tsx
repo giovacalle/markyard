@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { resolveAttachmentRef } from "./attachmentResolver";
 import { Preview } from "./components/Preview";
 
 const lazyModules = vi.hoisted(() => ({ math: 0, mermaid: 0 }));
@@ -232,14 +233,104 @@ describe("Preview images", () => {
           "![b](data:text/html,<script>alert(1)</script>)",
           "![c](https://evil.example/x.png)",
           "![d](//evil.example/y.png)",
+          "![root-non-legacy](/other/secret.png)",
           "![Uploading shot.png…]()",
         ].join("\n\n")}
       />,
     );
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByRole("img", { name: "c" })).toHaveTextContent("Image blocked: c");
+    expect(screen.getByRole("img", { name: "d" })).toHaveTextContent("Image blocked: d");
+    expect(screen.getByRole("img", { name: "root-non-legacy" })).toHaveTextContent(
+      "Image not found: root-non-legacy",
+    );
     expect(screen.getByRole("img", { name: "Uploading shot.png…" })).toHaveTextContent(
       "Uploading shot.png…",
+    );
+  });
+
+  it("resolves relative, spaced, percent, non-ASCII, titled, and /-rooted images and labels broken reasons", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [
+        { id: "img-x", name: "x.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-spaced", name: "my shot.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-pct", name: "100%.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-cafe", name: "café.png", parentId: "f-att", modifiedTime: T },
+      ],
+      truncated: false,
+    };
+    const resolveImage = (ref: string) =>
+      resolveAttachmentRef({
+        ref,
+        noteDir: ["Notes"],
+        index,
+        attachmentsFolder: "_attachments",
+      });
+
+    render(
+      <Preview
+        resolveImage={resolveImage}
+        text={[
+          '![Rel](../_attachments/x.png "Hero")',
+          "![Spaced](<../_attachments/my shot.png>)",
+          "![Pct](../_attachments/100%.png)",
+          "![Cafe](../_attachments/café.png)",
+          "![Rooted](/_attachments/x.png)",
+          "![Missing](../_attachments/nope.png)",
+          "![Escaped](../../secret.png)",
+        ].join("\n\n")}
+      />,
+    );
+
+    const rel = screen.getByRole("img", { name: "Rel" });
+    expect(rel.tagName).toBe("IMG");
+    expect(rel).toHaveAttribute("src", "/api/files/img-x/blob");
+    expect(rel).toHaveAttribute("title", "Hero");
+    expect(screen.getByRole("img", { name: "Spaced" })).toHaveAttribute(
+      "src",
+      "/api/files/img-spaced/blob",
+    );
+    expect(screen.getByRole("img", { name: "Pct" })).toHaveAttribute(
+      "src",
+      "/api/files/img-pct/blob",
+    );
+    expect(screen.getByRole("img", { name: "Cafe" })).toHaveAttribute(
+      "src",
+      "/api/files/img-cafe/blob",
+    );
+    expect(screen.getByRole("img", { name: "Rooted" })).toHaveAttribute(
+      "src",
+      "/api/files/img-x/blob",
+    );
+
+    const missing = screen.getByRole("img", { name: "Missing" });
+    expect(missing.tagName).toBe("SPAN");
+    expect(missing).toHaveTextContent("Image not found: Missing");
+
+    const escaped = screen.getByRole("img", { name: "Escaped" });
+    expect(escaped.tagName).toBe("SPAN");
+    expect(escaped).toHaveTextContent("Image outside vault: Escaped");
+  });
+
+  it("shows index truncated reason when unresolved against a truncated index", () => {
+    const resolveImage = (ref: string) =>
+      resolveAttachmentRef({
+        ref,
+        noteDir: ["Notes"],
+        index: { rootId: "root", folders: [], files: [], images: [], truncated: true },
+        attachmentsFolder: "_attachments",
+      });
+
+    render(<Preview resolveImage={resolveImage} text={"![Cut](../_attachments/cut.png)\n"} />);
+    expect(screen.getByRole("img", { name: "Cut" })).toHaveTextContent(
+      "Image index truncated: Cut",
     );
   });
 });

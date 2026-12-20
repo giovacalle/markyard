@@ -17,6 +17,7 @@ import {
   isUnauthenticated,
 } from "../api";
 import { useCapabilities } from "../capabilities";
+import { removeFromVaultIndex } from "../treeCache";
 import { ImageIcon } from "./icons";
 
 /** Every cached attachments list, whatever its folder (for invalidation). */
@@ -60,6 +61,7 @@ export function useDeleteAttachment(onDeleted?: (id: string) => void) {
           ? prev
           : { ...prev, attachments: prev.attachments.filter((item) => item.id !== id) },
       );
+      removeFromVaultIndex(queryClient, id);
       void queryClient.invalidateQueries({ queryKey: ATTACHMENTS_QUERY_KEY });
       onDeleted?.(id);
     },

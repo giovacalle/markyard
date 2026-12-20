@@ -1,0 +1,90 @@
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { fetchVaultIndex, type UploadedAttachment, type VaultIndex } from "./api";
+import {
+  findFolderIdInIndex,
+  hasResolvableImageRef,
+  type ImageResolver,
+  indexFolderSegmentsOfNote,
+  relativeReference,
+  resolveAttachmentRef,
+} from "./attachmentResolver";
+import { folderPathSegments } from "./folderPath";
+import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
+import { useSettings } from "./settings";
+import { upsertVaultIndexImage, useNodeFolderSegments, VAULT_INDEX_KEY } from "./treeCache";
+
+export interface AttachmentHelpers {
+  readonly resolve: ImageResolver;
+  readonly referenceFor: (uploaded: UploadedAttachment) => string;
+  readonly recordUpload: (uploaded: UploadedAttachment) => void;
+}
+
+/** Shared React Query options for the whole-vault index (with pending ops overlaid). */
+export function vaultIndexQueryOptions(opsQueue: OpsQueue | null) {
+  return queryOptions({
+    queryKey: VAULT_INDEX_KEY,
+    queryFn: async () => {
+      const index = await fetchVaultIndex();
+      return opsQueue === null ? index : opsQueue.overlayVaultIndex(index);
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/**
+ * Resolves relative attachment references and formats/records new image uploads for an open note.
+ * Fetches `GET /api/vault/index` lazily only when the note contains a non-legacy, non-external
+ * image reference (so plain notes and legacy-only notes make zero extra requests).
+ */
+export function useAttachmentRefs(fileId: string, text: string): AttachmentHelpers {
+  const queryClient = useQueryClient();
+  const opsQueue = useOptionalOpsQueue();
+  const settings = useSettings();
+  const treeNoteDir = useNodeFolderSegments(fileId);
+  const needsIndex = useMemo(() => hasResolvableImageRef(text), [text]);
+  const { data: index } = useQuery({
+    ...vaultIndexQueryOptions(opsQueue),
+    enabled: needsIndex,
+  });
+  const noteDir = useMemo(
+    () => indexFolderSegmentsOfNote(index, fileId) ?? treeNoteDir,
+    [index, fileId, treeNoteDir],
+  );
+  const attachmentsFolder = settings.attachmentsFolder;
+
+  return useMemo<AttachmentHelpers>(
+    () => ({
+      resolve: (ref) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir,
+          index,
+          attachmentsFolder,
+        }),
+      referenceFor: (uploaded) =>
+        relativeReference(noteDir, [...folderPathSegments(attachmentsFolder), uploaded.name]),
+      recordUpload: (uploaded) => {
+        const cached = queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+        if (cached === undefined) {
+          return;
+        }
+        const parentId = findFolderIdInIndex(cached, folderPathSegments(attachmentsFolder));
+        if (parentId !== undefined) {
+          const now = new Date().toISOString();
+          upsertVaultIndexImage(queryClient, {
+            id: uploaded.id,
+            name: uploaded.name,
+            parentId,
+            modifiedTime: now,
+            createdTime: now,
+          });
+        } else {
+          void queryClient.invalidateQueries({ queryKey: VAULT_INDEX_KEY });
+        }
+      },
+    }),
+    [noteDir, index, attachmentsFolder, queryClient],
+  );
+}

@@ -32,17 +32,26 @@ export function MoveDialog({
   rootId,
   onClose,
   onMoved,
+  onNotice,
 }: {
   node: DriveNode | null;
   rootId: string | undefined;
   onClose: () => void;
   onMoved?: (node: DriveNode, targetId: string) => void;
+  onNotice?: (message: string) => void;
 }) {
   if (node === null || rootId === undefined) {
     return null;
   }
   return (
-    <OpenMoveDialog key={node.id} node={node} rootId={rootId} onClose={onClose} onMoved={onMoved} />
+    <OpenMoveDialog
+      key={node.id}
+      node={node}
+      rootId={rootId}
+      onClose={onClose}
+      onMoved={onMoved}
+      onNotice={onNotice}
+    />
   );
 }
 
@@ -51,16 +60,18 @@ function OpenMoveDialog({
   rootId,
   onClose,
   onMoved,
+  onNotice,
 }: {
   node: DriveNode;
   rootId: string;
   onClose: () => void;
   onMoved?: (node: DriveNode, targetId: string) => void;
+  onNotice?: (message: string) => void;
 }) {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
   const online = useOnlineStatus();
-  const moveNode = useMoveNode();
+  const moveNode = useMoveNode({ onNotice });
   const inputId = useId();
   const listLabelId = useId();
   const [query, setQuery] = useState("");

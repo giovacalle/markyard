@@ -2202,6 +2202,7 @@ export class OpsQueue {
     }
     let folders = [...index.folders];
     let files = [...index.files];
+    let images = index.images !== undefined ? [...index.images] : undefined;
 
     for (const op of this.ops) {
       switch (op.kind) {
@@ -2235,6 +2236,11 @@ export class OpsQueue {
         }
         case "rename_file": {
           files = files.map((f) => (f.id === op.targetId ? { ...f, name: op.name } : f));
+          if (images !== undefined) {
+            images = images.map((img) =>
+              img.id === op.targetId ? { ...img, name: op.name } : img,
+            );
+          }
           break;
         }
         case "move_folder": {
@@ -2254,9 +2260,14 @@ export class OpsQueue {
           break;
         }
         case "move_file": {
-          const hit = files.some((f) => f.id === op.targetId);
-          if (hit) {
+          const hitFile = files.some((f) => f.id === op.targetId);
+          const hitImage = images?.some((img) => img.id === op.targetId) ?? false;
+          if (hitFile) {
             files = files.map((f) => (f.id === op.targetId ? { ...f, parentId: op.parentId } : f));
+          } else if (hitImage && images !== undefined) {
+            images = images.map((img) =>
+              img.id === op.targetId ? { ...img, parentId: op.parentId } : img,
+            );
           } else {
             files.push({
               id: op.targetId,
@@ -2269,6 +2280,9 @@ export class OpsQueue {
         }
         case "delete_file": {
           files = files.filter((f) => f.id !== op.targetId);
+          if (images !== undefined) {
+            images = images.filter((img) => img.id !== op.targetId);
+          }
           break;
         }
         case "delete_folder": {
@@ -2285,12 +2299,15 @@ export class OpsQueue {
           }
           folders = folders.filter((f) => !dropFolders.has(f.id));
           files = files.filter((f) => !dropFolders.has(f.parentId));
+          if (images !== undefined) {
+            images = images.filter((img) => !dropFolders.has(img.parentId));
+          }
           break;
         }
       }
     }
 
-    return { ...index, folders, files };
+    return { ...index, folders, files, ...(images !== undefined ? { images } : {}) };
   };
 
   /** Cancels in-flight work and clears in-memory state on sign-out or vault switch. */

@@ -49,6 +49,7 @@ import {
   writeCachedRemoteFile,
 } from "../localCache";
 import { isLocalId } from "../localIds";
+import { registerOpenDocument } from "../openDocument";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
 import {
@@ -58,6 +59,8 @@ import {
   useSyncQueue,
 } from "../syncQueue";
 import { renameChild, useNodeFolderPath, useNodeName } from "../treeCache";
+import { useAttachmentRefs } from "../useAttachmentRefs";
+import type { ImageResolver } from "../attachmentResolver";
 import type { HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
 import { CopyRichTextButton } from "./CopyRichTextButton";
@@ -860,6 +863,7 @@ function DocumentSession({
   const frontmatter = useMemo(() => parseFrontmatter(draft), [draft]);
   const editableFrontmatter = useMemo(() => parseFrontmatterEditable(draft), [draft]);
   const split = useMemo(() => splitFrontmatter(draft), [draft]);
+  const attachments = useAttachmentRefs(fileId, draft);
   const isPreview = mode === "preview";
   const editorActive = !isPreview && mergeRemote === null;
   const editorText = rawYamlMode ? draft : split.body;
@@ -1170,6 +1174,28 @@ function DocumentSession({
   const handleRewriteNote = useCallback(
     (nextText: string) => applyWholeNoteEdit(nextText, !isPreviewRef.current),
     [applyWholeNoteEdit],
+  );
+
+  // Register this open note so post-move attachment rewrites preserve unsaved edits, update CM6 in
+  // place, and adopt the move's post-PATCH ETag when no earlier write is queued.
+  useEffect(
+    () =>
+      registerOpenDocument(fileId, {
+        getText: () => draftRef.current,
+        applyRewrite: (nextText, overrideRevision) => {
+          if (overrideRevision !== undefined && overrideRevision.length > 0) {
+            const st = syncQueue.getFileState(fileId);
+            const hasQueuedWrite =
+              st.status === "pending" || st.status === "syncing" || st.status === "error";
+            if (!hasQueuedWrite) {
+              baseRevisionRef.current = overrideRevision;
+              setBase((prev) => ({ ...prev, revision: overrideRevision }));
+            }
+          }
+          applyWholeNoteEdit(nextText, false);
+        },
+      }),
+    [fileId, syncQueue, applyWholeNoteEdit],
   );
 
   const statusText =
@@ -1723,7 +1749,11 @@ function DocumentSession({
                 />
               </Suspense>
             ) : isPreview ? (
-              <DocumentBody text={draft} onRewriteNote={readOnly ? undefined : handleRewriteNote} />
+              <DocumentBody
+                text={draft}
+                resolveImage={attachments.resolve}
+                onRewriteNote={readOnly ? undefined : handleRewriteNote}
+              />
             ) : null}
             {editorWarm && (
               // Kept mounted (hidden) after the first edit so later switches skip CodeMirror setup.
@@ -1751,6 +1781,7 @@ function DocumentSession({
                         : Math.max(0, initialCursor - split.bodyStart)
                   }
                   frontmatter={frontmatter}
+                  attachments={attachments}
                   aboveEditor={
                     <PropertiesEditor
                       text={draft}
@@ -1936,9 +1967,11 @@ function SaveError({
 
 function DocumentBody({
   text,
+  resolveImage,
   onRewriteNote,
 }: {
   text: string;
+  resolveImage?: ImageResolver;
   onRewriteNote?: (nextText: string) => void;
 }) {
   const exceedsPreviewCap = useMemo(
@@ -1968,7 +2001,7 @@ function DocumentBody({
     );
   }
 
-  return <PreviewSlot text={text} onRewriteNote={onRewriteNote} />;
+  return <PreviewSlot text={text} resolveImage={resolveImage} onRewriteNote={onRewriteNote} />;
 }
 
 function DocumentError({ error, onRetry }: { error: unknown; onRetry: () => void }) {

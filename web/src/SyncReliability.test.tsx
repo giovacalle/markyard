@@ -604,6 +604,36 @@ describe("sync reliability", () => {
     const puts: string[] = [];
     server.use(
       http.get("/api/files/doc-1/content", () => contentResponse("Intro\n", '"etag-1"')),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            {
+              id: "att",
+              name: "_attachments",
+              parentId: "root-id",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          files: [
+            {
+              id: "doc-1",
+              name: "doc.md",
+              parentId: "root-id",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          images: [
+            {
+              id: "img-1",
+              name: "shot.png",
+              parentId: "att",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          truncated: false,
+        }),
+      ),
       http.post("/api/attachments", () => uploadGate.promise),
       http.put("/api/files/doc-1/content", async ({ request }) => {
         puts.push(await request.text());
@@ -648,17 +678,18 @@ describe("sync reliability", () => {
           name: "shot.png",
           mimeType: "image/png",
           size: 16,
+          modifiedTime: "2026-11-20T12:00:00.000Z",
           url: "/api/files/img-1/blob",
         },
         { status: 201 },
       ),
     );
     await vi.waitFor(() =>
-      expect(view.state.doc.toString()).toBe("Intro\n![shot](/api/files/img-1/blob)"),
+      expect(view.state.doc.toString()).toBe("Intro\n![shot](_attachments/shot.png)"),
     );
     await act(() => vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS + 50));
     expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-    expect(puts).toEqual(["Intro\n![shot](/api/files/img-1/blob)"]);
+    expect(puts).toEqual(["Intro\n![shot](_attachments/shot.png)"]);
   });
 });
 
