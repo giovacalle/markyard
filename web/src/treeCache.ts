@@ -319,6 +319,25 @@ export function upsertVaultIndexNode(
   });
 }
 
+/** Returns a new `VaultIndex` with `id`'s name (and optional `modifiedTime`) updated. */
+export function renamedInIndex(
+  index: VaultIndex,
+  id: string,
+  name: string,
+  modifiedTime?: string,
+): VaultIndex {
+  const update = <T extends { id: string; name: string; modifiedTime: string }>(entry: T): T =>
+    entry.id === id
+      ? { ...entry, name, ...(modifiedTime !== undefined ? { modifiedTime } : {}) }
+      : entry;
+  return {
+    ...index,
+    folders: index.folders.map(update),
+    files: index.files.map(update),
+    ...(index.images !== undefined ? { images: index.images.map(update) } : {}),
+  };
+}
+
 /** Updates a node's name in `VAULT_INDEX_KEY` when the vault index is cached. */
 export function renameInVaultIndex(
   queryClient: QueryClient,
@@ -326,38 +345,63 @@ export function renameInVaultIndex(
   name: string,
   modifiedTime?: string,
 ): void {
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-    if (index === undefined) {
-      return index;
-    }
-    const update = <T extends { id: string; name: string; modifiedTime: string }>(entry: T): T =>
-      entry.id === id
-        ? { ...entry, name, ...(modifiedTime !== undefined ? { modifiedTime } : {}) }
-        : entry;
-    return {
-      ...index,
-      folders: index.folders.map(update),
-      files: index.files.map(update),
-      ...(index.images !== undefined ? { images: index.images.map(update) } : {}),
-    };
-  });
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : renamedInIndex(index, id, name, modifiedTime),
+  );
+}
+
+/** Returns a new `VaultIndex` with `id`'s `parentId` moved to `toParentId`. */
+export function movedInIndex(index: VaultIndex, id: string, toParentId: string): VaultIndex {
+  const reparent = <T extends { id: string; parentId: string }>(entry: T): T =>
+    entry.id === id ? { ...entry, parentId: toParentId } : entry;
+  return {
+    ...index,
+    folders: index.folders.map(reparent),
+    files: index.files.map(reparent),
+    ...(index.images !== undefined ? { images: index.images.map(reparent) } : {}),
+  };
 }
 
 /** Updates a node's `parentId` in `VAULT_INDEX_KEY` when the vault index is cached. */
 export function moveInVaultIndex(queryClient: QueryClient, id: string, toParentId: string): void {
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-    if (index === undefined) {
-      return index;
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : movedInIndex(index, id, toParentId),
+  );
+}
+
+/**
+ * Returns a new `VaultIndex` with `id`, any given descendant ids, and every folder/file/image
+ * nested beneath dropped folders removed.
+ */
+export function removedFromIndex(
+  index: VaultIndex,
+  id: string,
+  descendantIds?: { folderIds?: readonly string[]; fileIds?: readonly string[] },
+): VaultIndex {
+  const dropFolders = new Set<string>([id, ...(descendantIds?.folderIds ?? [])]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const folder of index.folders) {
+      if (dropFolders.has(folder.parentId) && !dropFolders.has(folder.id)) {
+        dropFolders.add(folder.id);
+        grew = true;
+      }
     }
-    const reparent = <T extends { id: string; parentId: string }>(entry: T): T =>
-      entry.id === id ? { ...entry, parentId: toParentId } : entry;
-    return {
-      ...index,
-      folders: index.folders.map(reparent),
-      files: index.files.map(reparent),
-      ...(index.images !== undefined ? { images: index.images.map(reparent) } : {}),
-    };
-  });
+  }
+  const dropFiles = new Set<string>([id, ...(descendantIds?.fileIds ?? [])]);
+  return {
+    ...index,
+    folders: index.folders.filter((f) => !dropFolders.has(f.id)),
+    files: index.files.filter((f) => !dropFiles.has(f.id) && !dropFolders.has(f.parentId)),
+    ...(index.images !== undefined
+      ? {
+          images: index.images.filter(
+            (img) => !dropFiles.has(img.id) && !dropFolders.has(img.parentId),
+          ),
+        }
+      : {}),
+  };
 }
 
 /** Removes `id` (and any given descendant ids) from `VAULT_INDEX_KEY` when cached. */
@@ -366,25 +410,9 @@ export function removeFromVaultIndex(
   id: string,
   descendantIds?: { folderIds?: readonly string[]; fileIds?: readonly string[] },
 ): void {
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-    if (index === undefined) {
-      return index;
-    }
-    const dropFolders = new Set<string>([id, ...(descendantIds?.folderIds ?? [])]);
-    const dropFiles = new Set<string>([id, ...(descendantIds?.fileIds ?? [])]);
-    return {
-      ...index,
-      folders: index.folders.filter((f) => !dropFolders.has(f.id)),
-      files: index.files.filter((f) => !dropFiles.has(f.id)),
-      ...(index.images !== undefined
-        ? {
-            images: index.images.filter(
-              (img) => !dropFiles.has(img.id) && !dropFolders.has(img.parentId),
-            ),
-          }
-        : {}),
-    };
-  });
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : removedFromIndex(index, id, descendantIds),
+  );
 }
 
 export interface FolderEntry {

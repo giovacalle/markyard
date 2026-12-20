@@ -345,45 +345,47 @@ export function writeCachedVaultIndex(index: VaultIndex): Promise<void> {
   }, undefined);
 }
 
-/** Upserts an uploaded image entry in the persisted vault index when one is cached. */
-export function upsertCachedVaultIndexImage(entry: VaultImageEntry): Promise<void> {
+/** Updates the persisted vault index in place when one is cached for the active account. */
+export function updateCachedVaultIndex(update: (index: VaultIndex) => VaultIndex): Promise<void> {
   return safe(async (db) => {
     await db.transaction("rw", db.meta, async () => {
+      if ((await db.meta.get("account")) === undefined) {
+        return;
+      }
       const row = (await db.meta.get("vaultIndex")) as CachedVaultIndex | undefined;
       if (row === undefined) {
         return;
       }
-      const existing = row.index.images ?? [];
-      await db.meta.put({
-        key: "vaultIndex",
-        index: {
-          ...row.index,
-          images: [...existing.filter((img) => img.id !== entry.id), entry],
-        },
-        updatedAt: Date.now(),
-      });
+      const next = update(row.index);
+      if (next === row.index) {
+        return;
+      }
+      await db.meta.put({ key: "vaultIndex", index: next, updatedAt: Date.now() });
     });
   }, undefined);
 }
 
+/** Upserts an uploaded image entry in the persisted vault index when one is cached. */
+export function upsertCachedVaultIndexImage(entry: VaultImageEntry): Promise<void> {
+  return updateCachedVaultIndex((index) => {
+    const existing = index.images ?? [];
+    return {
+      ...index,
+      images: [...existing.filter((img) => img.id !== entry.id), entry],
+    };
+  });
+}
+
 /** Removes a deleted image entry from the persisted vault index when one is cached. */
 export function removeCachedVaultIndexImage(id: string): Promise<void> {
-  return safe(async (db) => {
-    await db.transaction("rw", db.meta, async () => {
-      const row = (await db.meta.get("vaultIndex")) as CachedVaultIndex | undefined;
-      if (row === undefined || row.index.images === undefined) {
-        return;
-      }
-      await db.meta.put({
-        key: "vaultIndex",
-        index: {
-          ...row.index,
-          images: row.index.images.filter((img) => img.id !== id),
+  return updateCachedVaultIndex((index) =>
+    index.images === undefined
+      ? index
+      : {
+          ...index,
+          images: index.images.filter((img) => img.id !== id),
         },
-        updatedAt: Date.now(),
-      });
-    });
-  }, undefined);
+  );
 }
 
 /** When each cached note was stored locally, by file id (no note text is loaded). */
