@@ -13,7 +13,7 @@ import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as Schema from "effect/Schema";
 
-import { Forbidden403, VaultErrors } from "../errors.ts";
+import { Conflict412, Forbidden403, NameExists409, VaultErrors } from "../errors.ts";
 import { IdParams } from "./node.ts";
 
 /** `domain/attachments.ts` `AttachmentItem`, in wire key order; `size`, `createdTime`, `tags` may be absent. */
@@ -57,5 +57,15 @@ export class AttachmentsGroup extends HttpApiGroup.make("attachments")
       params: IdParams,
       success: AttachmentItemSchema,
       error: [...VaultErrors, Forbidden403],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("exportAttachmentTags", "/api/attachments/export-tags", {
+      success: Schema.Struct({
+        folderId: Schema.NullOr(Schema.String),
+        exported: Schema.Number,
+        changed: Schema.Boolean,
+      }),
+      error: [...VaultErrors, Conflict412, NameExists409],
     }),
   ) {}

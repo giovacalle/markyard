@@ -44,6 +44,7 @@ import { useOnlineStatus } from "../useOnlineStatus";
 import { listVaultFolderPaths } from "../vaultFolders";
 import { SyncQueueContext } from "../syncQueue";
 import { setViewPref, useViewPrefs, type ViewPrefKey } from "../viewPrefs";
+import { ExportAttachmentTags } from "./ExportAttachmentTags";
 import { FolderPicker } from "./FolderPicker";
 import { ChevronIcon, CloseIcon } from "./icons";
 import { LinkMaintenance } from "./LinkMaintenance";
@@ -563,6 +564,9 @@ function SettingsBody({
           syncQueue={syncQueue}
           attachmentsFolder={settings.attachmentsFolder}
         />
+      )}
+      {usesDriveWording(backend) && (
+        <ExportAttachmentTags attachmentsFolder={settings.attachmentsFolder} />
       )}
     </>
   );

@@ -464,6 +464,20 @@ export async function updateAttachmentTags(
   return (await response.json()) as AttachmentItem;
 }
 
+export interface ExportAttachmentTagsResult {
+  folderId: string | null;
+  exported: number;
+  changed: boolean;
+}
+
+/** Exports Drive attachment tags and creation times into `.markyard-attachments.json`. */
+export async function exportAttachmentTags(folder?: string): Promise<ExportAttachmentTagsResult> {
+  const custom = customAttachmentsFolder(folder);
+  const query = custom === null ? "" : `?folder=${encodeURIComponent(custom)}`;
+  const response = await request(`/api/attachments/export-tags${query}`, { method: "POST" });
+  return (await response.json()) as ExportAttachmentTagsResult;
+}
+
 /** Metadata of an external page, proxied by the BFF; image URLs are same-origin. */
 export interface LinkPreviewData {
   url: string;

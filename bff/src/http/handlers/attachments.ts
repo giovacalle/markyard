@@ -6,12 +6,15 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import {
   attachmentsFolderPath,
+  exportAttachmentTags,
   getAttachment,
   listAttachments,
   renameAttachment,
   updateAttachmentTags,
   uploadedRange,
 } from "../../application/attachments.ts";
+import { AppConfig } from "../../application/ports.ts";
+import { notImplemented } from "../../domain/errors.ts";
 import { Api } from "../api.ts";
 import { bodyBytes, pathId, queryParam, vaultAccess, withVault } from "../request.ts";
 
@@ -52,6 +55,15 @@ export const AttachmentsListLive = HttpApiBuilder.group(Api, "attachments", (han
           yield* pathId(PREFIX, "/tags"),
           yield* bodyBytes,
         ).pipe(withVault(session));
+      }),
+    )
+    .handle("exportAttachmentTags", () =>
+      Effect.gen(function* () {
+        const { session, rootFolderId } = yield* vaultAccess;
+        const { vaultBackend } = yield* AppConfig;
+        if (vaultBackend !== "drive") return yield* Effect.fail(notImplemented());
+        const folderPath = yield* attachmentsFolderPath(yield* queryParam("folder"));
+        return yield* exportAttachmentTags({ rootFolderId, folderPath }).pipe(withVault(session));
       }),
     ),
 );

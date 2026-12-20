@@ -15,6 +15,7 @@ import {
 } from "../application/ports.ts";
 import {
   ATTACHMENT_SIDECAR_NAME,
+  MAX_SIDECAR_BYTES,
   blobUrl,
   decodeAttachmentSidecar,
   EMPTY_SIDECAR,
@@ -61,7 +62,6 @@ import * as S3 from "./s3-client.ts";
 const NON_NATIVE_FILE_MIME = "application/octet-stream";
 const MARKDOWN_MIME = "text/markdown; charset=utf-8";
 const JSON_MIME = "application/json; charset=utf-8";
-const MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
 const MAX_SIDECAR_ATTEMPTS = 3;
 const PROBE_NAME = "conditional-write-probe";
 const PROBE_WRONG_ETAG_A = '"00000000000000000000000000000000"';

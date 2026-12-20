@@ -1483,3 +1483,126 @@ describe("Settings backend-aware wording", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("export attachment tags (#119)", () => {
+  it("shows the export action when backend is drive or omitted and hides it on s3", () => {
+    for (const backend of [undefined, "drive"] as const) {
+      const { unmount } = render(
+        <SettingsDialog
+          open
+          onClose={vi.fn()}
+          vaultName="Notes"
+          onChangeVault={vi.fn()}
+          theme="system"
+          onThemeChange={vi.fn()}
+          cloudSync={false}
+          vaultPinned={false}
+          onPinVaultChange={vi.fn()}
+          pendingSyncCount={0}
+          onClearCache={vi.fn(async () => {})}
+          backend={backend}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", { name: "Settings" });
+      showSection(dialog, "Vault");
+      expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeInTheDocument();
+      unmount();
+    }
+
+    const s3Dialog = renderSettings({ backend: "s3" });
+    showSection(s3Dialog, "Vault");
+    expect(within(s3Dialog).queryByRole("button", { name: "Export tags" })).toBeNull();
+  });
+
+  it("POSTs to /api/attachments/export-tags with the configured folder and reports the result", async () => {
+    const requests: string[] = [];
+    let callCount = 0;
+    server.use(
+      http.post("/api/attachments/export-tags", ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(`${url.pathname}${url.search}`);
+        callCount += 1;
+        if (callCount === 1) {
+          return HttpResponse.json({ folderId: "att-id", exported: 3, changed: true });
+        }
+        return HttpResponse.json({ folderId: "att-id", exported: 3, changed: false });
+      }),
+    );
+
+    updateSettings({ attachmentsFolder: "Assets/Images" });
+    const dialog = renderSettings({ backend: "drive" });
+    showSection(dialog, "Vault");
+
+    const button = within(dialog).getByRole("button", { name: "Export tags" });
+    fireEvent.click(button);
+
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("export-attachment-tags-status")).toHaveTextContent(
+        "Exported tags for 3 images to Assets/Images/.markyard-attachments.json.",
+      );
+    });
+    expect(within(dialog).getByTestId("export-attachment-tags-status")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(requests).toEqual(["/api/attachments/export-tags?folder=Assets%2FImages"]);
+
+    // Second click reports already up to date.
+    fireEvent.click(button);
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("export-attachment-tags-status")).toHaveTextContent(
+        "Assets/Images/.markyard-attachments.json is already up to date (3 images).",
+      );
+    });
+  });
+
+  it("reports missing folder and server errors in the status line", async () => {
+    let callCount = 0;
+    server.use(
+      http.post("/api/attachments/export-tags", () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return HttpResponse.json({ folderId: null, exported: 0, changed: false });
+        }
+        return HttpResponse.json(
+          {
+            code: "invalid_request",
+            message: ".markyard-attachments.json is not valid JSON and was not modified.",
+          },
+          { status: 400 },
+        );
+      }),
+    );
+
+    const dialog = renderSettings({ backend: "drive" });
+    showSection(dialog, "Vault");
+    const button = within(dialog).getByRole("button", { name: "Export tags" });
+
+    fireEvent.click(button);
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("export-attachment-tags-status")).toHaveTextContent(
+        "No “_attachments” folder found.",
+      );
+    });
+
+    fireEvent.click(button);
+    await vi.waitFor(() => {
+      expect(within(dialog).getByTestId("export-attachment-tags-status")).toHaveTextContent(
+        ".markyard-attachments.json is not valid JSON and was not modified.",
+      );
+    });
+  });
+
+  it("disables the export action while offline", () => {
+    const onLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    try {
+      const dialog = renderSettings({ backend: "drive" });
+      showSection(dialog, "Vault");
+      expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeDisabled();
+    } finally {
+      if (onLine) Object.defineProperty(navigator, "onLine", onLine);
+      else Reflect.deleteProperty(navigator, "onLine");
+    }
+  });
+});
