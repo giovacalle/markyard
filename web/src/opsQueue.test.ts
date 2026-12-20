@@ -2664,6 +2664,51 @@ describe("S3 ghost-claim release (#145)", () => {
     }
   });
 
+  it("sends no release from a second tab for a claim the first tab's plan took a cursor for", async () => {
+    const locks = installFakeWebLocks();
+    const h1 = await setup();
+    const h2 = makeHarness();
+    try {
+      h2.opsQueue.setBackend("s3");
+      const opId = await seedRename("Renamed");
+      const planReached = deferred<void>();
+      const releasePlan = deferred<void>();
+      const events: Event[] = [];
+      recordFolderRequests(events, async (cursor) => {
+        if (cursor === null) {
+          planReached.resolve();
+          await releasePlan.promise;
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+      });
+
+      // h1 runs the plan under the op lock; the discard records a release h1 keeps waiting.
+      const flush1 = h1.opsQueue.flushAll({ force: true });
+      await planReached.promise;
+      await h1.opsQueue.discardOp(opId);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(await readClaimReleases()).toHaveLength(1);
+
+      // h2 reads the release list, then blocks on h1's op lock.
+      const flush2 = h2.opsQueue.flushAll({ force: true });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(locks.isHeld(`markyard-op:${opId}`)).toBe(true);
+
+      // h1's plan obtains a cursor, so h1 drops the release before h2 gets the lock.
+      releasePlan.resolve();
+      await flush1;
+      await flush2;
+
+      expect(events.filter((e) => e.kind === "release")).toEqual([]);
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h1);
+      dispose(h2);
+      locks.restore();
+    }
+  });
+
   it("sends exactly one release after an in-flight plan discarded mid-request fails transiently", async () => {
     const h = await setup();
     try {

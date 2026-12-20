@@ -29,6 +29,7 @@ import {
   deletePendingOp,
   discardPendingOpInDb,
   enqueueOrCoalesceOp,
+  hasClaimRelease,
   markPendingOpPlanSent,
   moveCachedChild,
   opHeadsFor,
@@ -2384,6 +2385,11 @@ export class OpsQueue {
         continue;
       }
       const stop = await withOpLock(release.opId, async () => {
+        // Another tab may have dropped it while this tab waited for the lock (its plan took a
+        // cursor, so the claim is in use): never release it then.
+        if (!(await hasClaimRelease(release))) {
+          return false;
+        }
         const op = await readPendingOp(release.opId);
         if (op !== undefined && opHeadsFor(op, release)) {
           await removeClaimRelease(release);
