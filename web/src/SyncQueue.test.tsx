@@ -95,7 +95,10 @@ const OFFLINE_EDIT_PENDING = {
   baseText: "# Initial",
 };
 
-/** Seeds the exact Dexie state Phase A asserts, so cold-reload sync can run without repeating the UI save. */
+/**
+ * Seeds the pending write Phase A asserts (the cached file keeps the base text), so cold-reload
+ * sync can run without repeating the UI save.
+ */
 async function seedOfflineEdit() {
   await writeCachedSession("owner@example.com");
   await writeCachedRoot(node("root-id", "Notes", "folder"));

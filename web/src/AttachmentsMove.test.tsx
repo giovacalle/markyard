@@ -469,7 +469,28 @@ describe("moving attachments when the Attachments path changes", () => {
     expect(
       await screen.findByText("2 attachments will move to Media when you are back online"),
     ).toBeInTheDocument();
-    expect(await readAllPendingOps()).toHaveLength(3);
+    // Pins the ops seedQueuedAttachmentsMove() writes: without onlyIfEmpty a failed replay would
+    // trash _attachments with images still inside.
+    expect(await readAllPendingOps()).toEqual([
+      expect.objectContaining({
+        kind: "move_file",
+        targetId: "img-1",
+        parentId: "media",
+        previousParentId: "att",
+      }),
+      expect.objectContaining({
+        kind: "move_file",
+        targetId: "img-2",
+        parentId: "media",
+        previousParentId: "att",
+      }),
+      expect.objectContaining({
+        kind: "delete_folder",
+        targetId: "att",
+        previousParentId: "root-id",
+        onlyIfEmpty: true,
+      }),
+    ]);
 
     first.unmount();
     server.use(
