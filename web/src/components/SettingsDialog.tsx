@@ -41,9 +41,11 @@ import { knownFolders } from "../treeCache";
 import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useOnlineStatus } from "../useOnlineStatus";
 import { listVaultFolderPaths } from "../vaultFolders";
+import { SyncQueueContext } from "../syncQueue";
 import { setViewPref, useViewPrefs, type ViewPrefKey } from "../viewPrefs";
 import { FolderPicker } from "./FolderPicker";
 import { ChevronIcon, CloseIcon } from "./icons";
+import { LinkMaintenance } from "./LinkMaintenance";
 import {
   type MoveAttachmentsChoice,
   MoveAttachmentsDialog,
@@ -432,6 +434,8 @@ function SettingsBody({
   const settings = useSettings();
   const customCssStatus = useCustomCssStatus();
   const viewPrefs = useViewPrefs();
+  const syncQueue = useContext(SyncQueueContext);
+  const queryClient = useContext(QueryClientContext);
   const { paths: vaultFolderPaths, loading: loadingFolders } = useVaultFolderPaths(true);
   const attachmentsMove = useAttachmentsMoveOffer(settings.attachmentsFolder);
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -533,6 +537,13 @@ function SettingsBody({
         folderPaths={vaultFolderPaths}
         loadingFolders={loadingFolders}
       />
+      {syncQueue !== null && queryClient !== undefined && (
+        <LinkMaintenance
+          queryClient={queryClient}
+          syncQueue={syncQueue}
+          attachmentsFolder={settings.attachmentsFolder}
+        />
+      )}
     </>
   );
 

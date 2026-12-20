@@ -1100,4 +1100,106 @@ describe("folder picker", () => {
     expect(getSettings().dailyNotesFolder).toBe("");
     expect(daily).toHaveValue("");
   });
+
+  it("exposes Convert legacy links and Repair links in Settings > Vault with confirm and aria-live summary", async () => {
+    const noteContents = new Map<string, { text: string; etag: string }>([
+      [
+        "a-id",
+        {
+          text: "# Notes\n\n![legacy](/api/files/img-1/blob)\n![fallback](pixel.png)\n",
+          etag: '"e1"',
+        },
+      ],
+    ]);
+    const puts: string[] = [];
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [node("att-id", "_attachments", "folder"), node("notes-id", "Docs", "folder")],
+        }),
+      ),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "att-id", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "notes-id", name: "Docs", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [{ id: "a-id", name: "Guide.md", parentId: "notes-id", modifiedTime: MODIFIED }],
+          images: [{ id: "img-1", name: "pixel.png", parentId: "att-id", modifiedTime: MODIFIED }],
+          truncated: false,
+        }),
+      ),
+      http.get("/api/files/a-id/content", () => {
+        const entry = noteContents.get("a-id")!;
+        return new HttpResponse(entry.text, {
+          headers: { "Content-Type": "application/octet-stream", ETag: entry.etag },
+        });
+      }),
+      http.put("/api/files/a-id/content", async ({ request }) => {
+        const text = await request.text();
+        puts.push(text);
+        const nextEtag = `"e${puts.length + 1}"`;
+        noteContents.set("a-id", { text, etag: nextEtag });
+        return new HttpResponse(null, { status: 204, headers: { ETag: nextEtag } });
+      }),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /Docs/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    // Inline confirm for Convert legacy links.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    const confirmConvert = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    fireEvent.click(within(confirmConvert).getByRole("button", { name: "Convert links" }));
+
+    const status = await within(dialog).findByTestId("link-maintenance-status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/Converted 1 link in 1 note/i);
+    });
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toContain("![legacy](../_attachments/pixel.png)");
+
+    // Second run changes nothing.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    const confirmAgain = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    fireEvent.click(within(confirmAgain).getByRole("button", { name: "Convert links" }));
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/No legacy links needed conversion/i);
+    });
+    expect(puts).toHaveLength(1);
+
+    // Inline confirm for Repair links.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Repair links" }));
+    const confirmRepair = within(dialog).getByRole("group", {
+      name: "Confirm repairing attachment links",
+    });
+    fireEvent.click(within(confirmRepair).getByRole("button", { name: "Repair now" }));
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/Repaired 1 link in 1 note/i);
+    });
+    expect(puts).toHaveLength(2);
+    expect(puts[1]).toContain("![fallback](../_attachments/pixel.png)");
+
+    // Going offline disables both actions.
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(within(dialog).getByRole("button", { name: "Convert legacy links" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Repair links" })).toBeDisabled();
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+  });
 });

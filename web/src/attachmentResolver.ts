@@ -41,6 +41,30 @@ export interface RewriteAttachmentResult {
   readonly count: number;
 }
 
+export interface ConvertLegacyAttachmentOptions {
+  readonly noteDir: readonly string[];
+  readonly index: VaultIndex;
+  readonly attachmentsFolder: string;
+}
+
+export interface ConvertLegacyAttachmentResult {
+  readonly text: string;
+  readonly converted: number;
+  readonly unresolved: readonly string[];
+}
+
+export interface RepairAttachmentOptions {
+  readonly noteDir: readonly string[];
+  readonly index: VaultIndex;
+  readonly attachmentsFolder: string;
+}
+
+export interface RepairAttachmentResult {
+  readonly text: string;
+  readonly repaired: number;
+  readonly skipped: readonly string[];
+}
+
 type MatchStep = "legacy" | "note_relative" | "vault_root" | "attachments_folder" | "unique_name";
 
 type InternalResolution =
@@ -274,7 +298,7 @@ export function normalizeSegments(
   return stack;
 }
 
-function createdTimeMs(entry: VaultImageEntry): number {
+function createdTimeMs(entry: Pick<VaultImageEntry, "createdTime">): number {
   if (entry.createdTime === undefined) {
     return Number.POSITIVE_INFINITY;
   }
@@ -282,18 +306,26 @@ function createdTimeMs(entry: VaultImageEntry): number {
   return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
 }
 
-function pickOldest(candidates: readonly IndexedImage[]): IndexedImage {
+/** Picks the oldest entry by `createdTime` (missing sorted last), breaking ties by `id`. */
+export function pickOldest<T extends Pick<VaultImageEntry, "id" | "createdTime">>(
+  candidates: readonly T[],
+): T {
   let best = candidates[0];
-  let bestMs = createdTimeMs(best.entry);
+  let bestMs = createdTimeMs(best);
   for (let i = 1; i < candidates.length; i += 1) {
     const candidate = candidates[i];
-    const ms = createdTimeMs(candidate.entry);
-    if (ms < bestMs || (ms === bestMs && candidate.entry.id < best.entry.id)) {
+    const ms = createdTimeMs(candidate);
+    if (ms < bestMs || (ms === bestMs && candidate.id < best.id)) {
       best = candidate;
       bestMs = ms;
     }
   }
   return best;
+}
+
+function pickOldestImage(candidates: readonly IndexedImage[]): IndexedImage {
+  const winner = pickOldest(candidates.map((candidate) => candidate.entry));
+  return candidates.find((candidate) => candidate.entry.id === winner.id) ?? candidates[0];
 }
 
 function matchPath(
@@ -303,11 +335,11 @@ function matchPath(
   const exact = segments.join("/");
   const exactHits = prepared.byExactPath.get(exact);
   if (exactHits !== undefined && exactHits.length > 0) {
-    return pickOldest(exactHits);
+    return pickOldestImage(exactHits);
   }
   const lowerHits = prepared.byLowerPath.get(exact.toLowerCase());
   if (lowerHits !== undefined && lowerHits.length > 0) {
-    return pickOldest(lowerHits);
+    return pickOldestImage(lowerHits);
   }
   return undefined;
 }
@@ -778,6 +810,194 @@ export function sameSegments(a: readonly string[], b: readonly string[]): boolea
   return a.length === b.length && a.every((seg, i) => seg === b[i]);
 }
 
+function encodePathForRef(path: string): string {
+  return path.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
+}
+
+function applyReplacements(
+  text: string,
+  replacements: ReadonlyArray<{
+    readonly from: number;
+    readonly to: number;
+    readonly insert: string;
+  }>,
+): string {
+  if (replacements.length === 0) {
+    return text;
+  }
+  let out = "";
+  let cursor = 0;
+  for (const edit of replacements) {
+    out += text.slice(cursor, edit.from) + edit.insert;
+    cursor = edit.to;
+  }
+  out += text.slice(cursor);
+  return out;
+}
+
+/** Collects every legacy `/api/files/<id>/(blob|thumb)` image target id outside code. */
+export function collectLegacyAttachmentIds(text: string): string[] {
+  if (!text.includes("![") || !text.includes("/api/files/")) {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const line of sourceLines(text)) {
+    if (line.inFence || !line.text.includes("![")) {
+      continue;
+    }
+    const masked = maskInlineCode(line.text);
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
+      const legacy = matchLegacy(unwrapAngleBrackets(dest.rawDest));
+      if (legacy !== null) {
+        ids.push(legacy.id);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * Converts legacy `/api/files/<id>/(blob|thumb)` Markdown image references into note-relative
+ * paths using `index`. Leaves unknown targets or ambiguous paths that do not re-resolve to the
+ * same id unchanged and reports them in `unresolved`.
+ */
+export function convertLegacyAttachmentRefs(
+  text: string,
+  { noteDir, index, attachmentsFolder }: ConvertLegacyAttachmentOptions,
+): ConvertLegacyAttachmentResult {
+  if (!text.includes("![") || !text.includes("/api/files/")) {
+    return { text, converted: 0, unresolved: [] };
+  }
+  const prepared = prepareIndex(index);
+  const replacements: Array<{ from: number; to: number; insert: string }> = [];
+  const unresolved: string[] = [];
+
+  for (const line of sourceLines(text)) {
+    if (line.inFence || !line.text.includes("![")) {
+      continue;
+    }
+    const masked = maskInlineCode(line.text);
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
+      const unwrapped = unwrapAngleBrackets(dest.rawDest);
+      const legacy = matchLegacy(unwrapped);
+      if (legacy === null) {
+        continue;
+      }
+      const target = prepared.byId.get(legacy.id);
+      if (target === undefined) {
+        unresolved.push(unwrapped);
+        continue;
+      }
+      const nextDest = formatDestination(
+        encodePathForRef(relativeReference(noteDir, target.segments)),
+      );
+      const check = resolveInternal({
+        ref: nextDest,
+        noteDir,
+        index,
+        attachmentsFolder,
+      });
+      if (check.status !== "resolved" || check.id !== legacy.id) {
+        unresolved.push(unwrapped);
+        continue;
+      }
+      replacements.push({
+        from: line.from + dest.destStart,
+        to: line.from + dest.destEnd,
+        insert: nextDest,
+      });
+    }
+  }
+
+  return {
+    text: applyReplacements(text, replacements),
+    converted: replacements.length,
+    unresolved,
+  };
+}
+
+/**
+ * Rewrites non-`/`, non-legacy, non-external Markdown image references that only resolve through a
+ * fallback (`vault_root`, `attachments_folder`, or `unique_name`) into a note-relative path that
+ * re-resolves to the same id with step `note_relative`.
+ */
+export function repairAttachmentRefs(
+  text: string,
+  { noteDir, index, attachmentsFolder }: RepairAttachmentOptions,
+): RepairAttachmentResult {
+  if (!text.includes("![")) {
+    return { text, repaired: 0, skipped: [] };
+  }
+  const replacements: Array<{ from: number; to: number; insert: string }> = [];
+  const skipped: string[] = [];
+
+  for (const line of sourceLines(text)) {
+    if (line.inFence || !line.text.includes("![")) {
+      continue;
+    }
+    const masked = maskInlineCode(line.text);
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
+      const unwrapped = unwrapAngleBrackets(dest.rawDest);
+      if (
+        unwrapped.length === 0 ||
+        unwrapped.startsWith("/") ||
+        isExternalRef(unwrapped) ||
+        matchLegacy(unwrapped) !== null
+      ) {
+        continue;
+      }
+      const resolved = resolveInternal({
+        ref: dest.rawDest,
+        noteDir,
+        index,
+        attachmentsFolder,
+      });
+      if (resolved.status !== "resolved" || resolved.targetSegments === undefined) {
+        continue;
+      }
+      if (
+        resolved.step !== "vault_root" &&
+        resolved.step !== "attachments_folder" &&
+        resolved.step !== "unique_name"
+      ) {
+        continue;
+      }
+      const cut = unwrapped.search(/[?#]/);
+      const suffix = cut === -1 ? "" : unwrapped.slice(cut);
+      const nextPath =
+        encodePathForRef(relativeReference(noteDir, resolved.targetSegments)) + suffix;
+      const nextDest = formatDestination(nextPath);
+      const check = resolveInternal({
+        ref: nextDest,
+        noteDir,
+        index,
+        attachmentsFolder,
+      });
+      if (
+        check.status !== "resolved" ||
+        check.step !== "note_relative" ||
+        check.id !== resolved.id
+      ) {
+        skipped.push(unwrapped);
+        continue;
+      }
+      if (nextDest !== dest.rawDest) {
+        replacements.push({
+          from: line.from + dest.destStart,
+          to: line.from + dest.destEnd,
+          insert: nextDest,
+        });
+      }
+    }
+  }
+
+  return {
+    text: applyReplacements(text, replacements),
+    repaired: replacements.length,
+    skipped,
+  };
+}
+
 /**
  * Rewrites non-`/`, non-legacy image references inside a note after it moves from `fromDir` to
  * `toDir` so every resolved reference continues to resolve to the same attachment (and note-relative
@@ -843,18 +1063,7 @@ export function rewriteAttachmentRefs(
     }
   }
 
-  if (replacements.length === 0) {
-    return { text, count: 0 };
-  }
-
-  let out = "";
-  let cursor = 0;
-  for (const edit of replacements) {
-    out += text.slice(cursor, edit.from) + edit.insert;
-    cursor = edit.to;
-  }
-  out += text.slice(cursor);
-  return { text: out, count: replacements.length };
+  return { text: applyReplacements(text, replacements), count: replacements.length };
 }
 
 /** Human-readable reason label for an unresolved attachment reference. */

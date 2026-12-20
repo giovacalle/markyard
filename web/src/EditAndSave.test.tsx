@@ -1222,4 +1222,67 @@ describe("edit and save", () => {
       styleElements.some((el) => el.textContent?.includes("cm-") || el.textContent?.includes("ͼ")),
     ).toBe(false);
   });
+
+  it("never rewrites legacy or fallback attachment refs when opening or saving a note", async () => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+    const initial = "# Draft\n\n![legacy](/api/files/img-1/blob)\n![fallback](pixel.png)\n";
+    const puts: string[] = [];
+
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            {
+              id: "att-id",
+              name: "_attachments",
+              parentId: "root-id",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          files: [
+            {
+              id: "doc-id",
+              name: "Welcome.md",
+              parentId: "root-id",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          images: [
+            {
+              id: "img-1",
+              name: "pixel.png",
+              parentId: "att-id",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          truncated: false,
+        }),
+      ),
+      http.get("/api/files/:id/content", () => contentResponse(initial, '"etag-1"')),
+      http.put("/api/files/:id/content", async ({ request }) => {
+        puts.push(await request.text());
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
+
+    render(<App />);
+    const editor = await enterEditor();
+    const view = await getEditorView(editor);
+
+    // Opening alone triggers zero PUTs.
+    expect(puts).toEqual([]);
+
+    // Editing unrelated text and saving preserves both the legacy and fallback refs verbatim.
+    act(() => {
+      view.dispatch({
+        changes: { from: 0, to: "# Draft".length, insert: "# Updated" },
+      });
+    });
+    pressSave();
+
+    await vi.waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toBe("# Updated\n\n![legacy](/api/files/img-1/blob)\n![fallback](pixel.png)\n");
+  });
 });
