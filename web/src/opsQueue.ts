@@ -2018,21 +2018,9 @@ export class OpsQueue {
 
         case "rename_folder": {
           const runRename = async (): Promise<"ok"> => {
-            let activeOp = op;
-            if (this.backend === "s3") {
-              const fresh = await readPendingOp(op.opId);
-              if (
-                !this.isEpochCurrent(epoch) ||
-                this.discardedOpIds.has(op.opId) ||
-                fresh === undefined ||
-                fresh.kind !== "rename_folder"
-              ) {
-                if (fresh === undefined) {
-                  await this.clearDisappearedOp(op.opId, epoch);
-                }
-                return "ok";
-              }
-              activeOp = fresh;
+            const activeOp = await this.rereadS3Op(op, epoch);
+            if (activeOp === undefined) {
+              return "ok";
             }
             const idempotencyKey =
               activeOp.idempotencyKey ?? (this.backend === "s3" ? activeOp.opId : undefined);
@@ -2142,21 +2130,9 @@ export class OpsQueue {
 
         case "move_folder": {
           const runMove = async (): Promise<"ok"> => {
-            let activeOp = op;
-            if (this.backend === "s3") {
-              const fresh = await readPendingOp(op.opId);
-              if (
-                !this.isEpochCurrent(epoch) ||
-                this.discardedOpIds.has(op.opId) ||
-                fresh === undefined ||
-                fresh.kind !== "move_folder"
-              ) {
-                if (fresh === undefined) {
-                  await this.clearDisappearedOp(op.opId, epoch);
-                }
-                return "ok";
-              }
-              activeOp = fresh;
+            const activeOp = await this.rereadS3Op(op, epoch);
+            if (activeOp === undefined) {
+              return "ok";
             }
             const idempotencyKey =
               activeOp.idempotencyKey ?? (this.backend === "s3" ? activeOp.opId : undefined);
@@ -2238,21 +2214,9 @@ export class OpsQueue {
 
         case "delete_folder": {
           const runDelete = async (): Promise<"ok"> => {
-            let activeOp = op;
-            if (this.backend === "s3") {
-              const fresh = await readPendingOp(op.opId);
-              if (
-                !this.isEpochCurrent(epoch) ||
-                this.discardedOpIds.has(op.opId) ||
-                fresh === undefined ||
-                fresh.kind !== "delete_folder"
-              ) {
-                if (fresh === undefined) {
-                  await this.clearDisappearedOp(op.opId, epoch);
-                }
-                return "ok";
-              }
-              activeOp = fresh;
+            const activeOp = await this.rereadS3Op(op, epoch);
+            if (activeOp === undefined) {
+              return "ok";
             }
             try {
               if (activeOp.onlyIfEmpty === true && activeOp.cursor === undefined) {
@@ -2445,6 +2409,33 @@ export class OpsQueue {
         return;
       }
     }
+  }
+
+  /**
+   * On S3, re-reads `op` under its op lock: another tab may have advanced, retargeted or
+   * dropped it. Answers the fresh op, or undefined when it must not run here (stale epoch,
+   * discarded, gone, or changed kind). Off S3, answers `op` unchanged.
+   */
+  private async rereadS3Op<K extends PendingOp["kind"]>(
+    op: Extract<PendingOp, { kind: K }>,
+    epoch: number,
+  ): Promise<Extract<PendingOp, { kind: K }> | undefined> {
+    if (this.backend !== "s3") {
+      return op;
+    }
+    const fresh = await readPendingOp(op.opId);
+    if (
+      !this.isEpochCurrent(epoch) ||
+      this.discardedOpIds.has(op.opId) ||
+      fresh === undefined ||
+      fresh.kind !== op.kind
+    ) {
+      if (fresh === undefined) {
+        await this.clearDisappearedOp(op.opId, epoch);
+      }
+      return undefined;
+    }
+    return fresh as Extract<PendingOp, { kind: K }>;
   }
 
   private async clearDisappearedOp(opId: string, epoch: number): Promise<void> {
