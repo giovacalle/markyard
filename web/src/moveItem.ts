@@ -19,12 +19,14 @@ import {
   rewriteAttachmentRefs,
   sameSegments,
 } from "./attachmentResolver";
+import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
 import {
   moveCachedChild,
   readCachedFile,
   readPendingWrite,
   updateCachedVaultIndex,
 } from "./localCache";
+import { hasRelativeNoteLink, rewriteOutgoingNoteLinks } from "./noteLinks";
 import { getOpenDocument } from "./openDocument";
 import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
 import { getSettings } from "./settings";
@@ -69,8 +71,9 @@ function isOnline(): boolean {
 }
 
 /**
- * Rewrites relative attachment references inside `noteId` after it moves from `fromDir` to `toDir`
- * and persists the rewrite through the normal `If-Match` save queue.
+ * Rewrites relative attachment references and relative note links inside `noteId` after it moves
+ * from `fromDir` to `toDir` and persists the rewrite in a single save through the normal `If-Match`
+ * save queue.
  */
 export async function rewriteAttachmentRefsAfterMove(
   queryClient: QueryClient,
@@ -80,6 +83,7 @@ export async function rewriteAttachmentRefsAfterMove(
   fromDir: readonly string[],
   toDir: readonly string[],
   moveRevision?: string,
+  noteName?: string,
 ): Promise<number> {
   if (sameSegments(fromDir, toDir)) {
     return 0;
@@ -125,20 +129,54 @@ export async function rewriteAttachmentRefsAfterMove(
     }
   }
 
-  if (!hasResolvableImageRef(text)) {
+  const needsImageRewrite = hasResolvableImageRef(text);
+  const needsNoteLinkRewrite = hasRelativeNoteLink(text);
+  if (!needsImageRewrite && !needsNoteLinkRewrite) {
     return 0;
   }
 
-  const index =
-    queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY) ??
-    (await queryClient.fetchQuery(vaultIndexQueryOptions(opsQueue)));
+  const index = needsImageRewrite
+    ? (queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY) ??
+      (await queryClient.fetchQuery(vaultIndexQueryOptions(opsQueue))))
+    : queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
 
-  const rewritten = rewriteAttachmentRefs(text, {
-    fromDir,
-    toDir,
-    index,
-    attachmentsFolder: getSettings().attachmentsFolder,
-  });
+  const notes = needsNoteLinkRewrite
+    ? (() => {
+        const known = knownVaultNotes(queryClient, index);
+        if (noteName !== undefined && !known.some((note) => note.id === noteId)) {
+          return [...known, { id: noteId, name: noteName, path: toDir }];
+        }
+        return known;
+      })()
+    : [];
+
+  const applyAllRewrites = (sourceText: string) => {
+    let nextText = sourceText;
+    let count = 0;
+    if (index !== undefined && hasResolvableImageRef(nextText)) {
+      const imgRewrite = rewriteAttachmentRefs(nextText, {
+        fromDir,
+        toDir,
+        index,
+        attachmentsFolder: getSettings().attachmentsFolder,
+      });
+      nextText = imgRewrite.text;
+      count += imgRewrite.count;
+    }
+    if (hasRelativeNoteLink(nextText)) {
+      const linkRewrite = rewriteOutgoingNoteLinks(nextText, {
+        noteId,
+        fromDir,
+        toDir,
+        notes,
+      });
+      nextText = linkRewrite.text;
+      count += linkRewrite.count;
+    }
+    return { text: nextText, count };
+  };
+
+  const rewritten = applyAllRewrites(text);
   if (rewritten.count === 0) {
     return 0;
   }
@@ -146,15 +184,7 @@ export async function rewriteAttachmentRefsAfterMove(
   const liveOpenDoc = getOpenDocument(noteId);
   if (liveOpenDoc !== undefined) {
     const latestText = liveOpenDoc.getText();
-    const finalRewrite =
-      latestText === text
-        ? rewritten
-        : rewriteAttachmentRefs(latestText, {
-            fromDir,
-            toDir,
-            index,
-            attachmentsFolder: getSettings().attachmentsFolder,
-          });
+    const finalRewrite = latestText === text ? rewritten : applyAllRewrites(latestText);
     if (finalRewrite.count === 0) {
       return 0;
     }
@@ -235,9 +265,24 @@ export function useMoveNode(options?: {
               fromDir,
               toDir,
               moveRevision,
+              updated.name,
             );
           } catch {
             onNotice?.(`Moved “${updated.name}”, but image links inside it could not be updated.`);
+          }
+          try {
+            await updateNoteLinksAfterMove(
+              queryClient,
+              syncQueue,
+              updated.id,
+              updated.name,
+              fromDir,
+              toDir,
+            );
+          } catch {
+            onNotice?.(
+              `Moved “${updated.name}”, but links to it in other notes could not be updated.`,
+            );
           }
         }
       }

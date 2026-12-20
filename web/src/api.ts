@@ -419,6 +419,17 @@ export async function fetchAttachment(id: string, signal?: AbortSignal): Promise
   return (await response.json()) as AttachmentItem;
 }
 
+/** Renames an attachment on the backend (disambiguating duplicate siblings); answers the updated metadata. */
+export async function renameAttachment(id: string, name: string): Promise<AttachmentItem> {
+  const response = await request(`/api/attachments/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  markSelfWrite(id);
+  return (await response.json()) as AttachmentItem;
+}
+
 /** Replaces the direct `appProperties` tags on one attachment; answers the updated metadata. */
 export async function updateAttachmentTags(
   id: string,

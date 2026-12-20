@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { fetchVaultIndex, type UploadedAttachment, type VaultIndex } from "./api";
 import {
   findFolderIdInIndex,
+  hasImageEmbed,
   hasResolvableImageRef,
   type ImageResolver,
   indexFolderSegmentsOfNote,
@@ -36,16 +37,17 @@ export function vaultIndexQueryOptions(opsQueue: OpsQueue | null) {
 }
 
 /**
- * Resolves relative attachment references and formats/records new image uploads for an open note.
- * Fetches `GET /api/vault/index` lazily only when the note contains a non-legacy, non-external
- * image reference (so plain notes and legacy-only notes make zero extra requests).
+ * Resolves relative attachment references and Obsidian image embeds, and formats/records new image
+ * uploads for an open note. Fetches `GET /api/vault/index` lazily only when the note contains a
+ * non-legacy, non-external image reference or image embed (so plain notes and legacy-only notes
+ * make zero extra requests).
  */
 export function useAttachmentRefs(fileId: string, text: string): AttachmentHelpers {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
   const settings = useSettings();
   const treeNoteDir = useNodeFolderSegments(fileId);
-  const needsIndex = useMemo(() => hasResolvableImageRef(text), [text]);
+  const needsIndex = useMemo(() => hasResolvableImageRef(text) || hasImageEmbed(text), [text]);
   const {
     data: index,
     isError,

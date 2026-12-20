@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { VaultImageEntry, VaultIndex } from "./api";
 import {
+  collectLegacyAttachmentIds,
+  compareOldestFirst,
+  convertLegacyAttachmentRefs,
   formatImageReference,
+  hasImageEmbed,
   hasResolvableImageRef,
+  parseImageEmbed,
+  pickOldest,
   relativeReference,
+  repairAttachmentRefs,
   resolveAttachmentRef,
   rewriteAttachmentRefs,
   unresolvedReasonLabel,
@@ -466,6 +473,76 @@ describe("hasResolvableImageRef", () => {
     expect(hasResolvableImageRef("![a](../_attachments/x.png)")).toBe(true);
     expect(hasResolvableImageRef("![a](<../_attachments/my shot.png>)")).toBe(true);
     expect(hasResolvableImageRef("![a](/_attachments/x.png)")).toBe(true);
+    expect(hasResolvableImageRef("![[x.png]]")).toBe(false);
+  });
+});
+
+describe("parseImageEmbed and hasImageEmbed", () => {
+  it.each([
+    { target: "pixel.png", alias: undefined, expected: { ref: "pixel.png", alt: "pixel.png" } },
+    { target: "PHOTO.JPG", alias: undefined, expected: { ref: "PHOTO.JPG", alt: "PHOTO.JPG" } },
+    {
+      target: "pic.jpeg",
+      alias: "300",
+      expected: { ref: "pic.jpeg", alt: "pic.jpeg", width: 300 },
+    },
+    {
+      target: "shot.webp",
+      alias: "400x200",
+      expected: { ref: "shot.webp", alt: "shot.webp", width: 400 },
+    },
+    {
+      target: "anim.GIF",
+      alias: "200X100",
+      expected: { ref: "anim.GIF", alt: "anim.GIF", width: 200 },
+    },
+    {
+      target: "_attachments/pixel.png",
+      alias: undefined,
+      expected: { ref: "_attachments/pixel.png", alt: "pixel.png" },
+    },
+    {
+      target: "pixel.png",
+      alias: "Diagram caption",
+      expected: { ref: "pixel.png", alt: "Diagram caption" },
+    },
+    {
+      target: "pixel.png",
+      alias: "0",
+      expected: { ref: "pixel.png", alt: "0" },
+    },
+    {
+      target: "100%.png",
+      alias: undefined,
+      expected: { ref: "100%.png", alt: "100%.png" },
+    },
+    {
+      target: "pixel.png?v=1",
+      alias: "250",
+      expected: { ref: "pixel.png?v=1", alt: "pixel.png", width: 250 },
+    },
+    { target: "Note", alias: undefined, expected: null },
+    { target: "Note.md", alias: undefined, expected: null },
+    { target: "doc.pdf", alias: undefined, expected: null },
+    { target: "", alias: undefined, expected: null },
+  ])("parseImageEmbed($target, $alias)", ({ target, alias, expected }) => {
+    expect(parseImageEmbed(target, alias)).toEqual(expected);
+  });
+
+  it("detects non-external image embeds outside code and frontmatter", () => {
+    expect(hasImageEmbed("Plain text")).toBe(false);
+    expect(hasImageEmbed("![a](../_attachments/x.png)")).toBe(false);
+    expect(hasImageEmbed("[[pixel.png]]")).toBe(false);
+    expect(hasImageEmbed("![[Note]]")).toBe(false);
+    expect(hasImageEmbed("![[Note.md]]")).toBe(false);
+    expect(hasImageEmbed("![[https://example.com/a.png]]")).toBe(false);
+    expect(hasImageEmbed("`![[pixel.png]]`")).toBe(false);
+    expect(hasImageEmbed("```\n![[pixel.png]]\n```")).toBe(false);
+    expect(hasImageEmbed("---\ncover: ![[pixel.png]]\n---\nBody")).toBe(false);
+    expect(hasImageEmbed("![[pixel.png]]")).toBe(true);
+    expect(hasImageEmbed("![[pixel.png|300]]")).toBe(true);
+    expect(hasImageEmbed("![[PHOTO.JPG]]")).toBe(true);
+    expect(hasImageEmbed("![[pixel.png?v=1]]")).toBe(true);
   });
 });
 
@@ -614,4 +691,302 @@ describe("rewriteAttachmentRefs", () => {
     }
     expect(checked).toBeGreaterThan(300);
   });
+});
+
+describe("pickOldest and collectLegacyAttachmentIds", () => {
+  it("picks oldest createdTime (missing last), breaking ties lexicographically by id", () => {
+    expect(
+      pickOldest([
+        { id: "b", createdTime: "2026-01-02T00:00:00.000Z" },
+        { id: "a", createdTime: "2026-01-01T00:00:00.000Z" },
+        { id: "c" },
+      ]).id,
+    ).toBe("a");
+    expect(
+      pickOldest([
+        { id: "b", createdTime: "2026-01-01T00:00:00.000Z" },
+        { id: "a", createdTime: "2026-01-01T00:00:00.000Z" },
+      ]).id,
+    ).toBe("a");
+    expect(pickOldest([{ id: "z" }, { id: "m" }]).id).toBe("m");
+    expect(
+      [
+        { id: "z" },
+        { id: "b", createdTime: "2026-01-02T00:00:00.000Z" },
+        { id: "m" },
+        { id: "a", createdTime: "2026-01-01T00:00:00.000Z" },
+      ]
+        .sort(compareOldestFirst)
+        .map((e) => e.id),
+    ).toEqual(["a", "b", "m", "z"]);
+  });
+
+  it("collects legacy blob and thumb image ids outside code blocks and inline code", () => {
+    const md = [
+      "![a](/api/files/id-1/blob)",
+      "![b](/api/files/id-2/thumb?size=400)",
+      "`![inline](/api/files/id-inline/blob)`",
+      "```md",
+      "![fence](/api/files/id-fence/blob)",
+      "```",
+      "[non-image](/api/files/id-link/blob)",
+      "![rel](../_attachments/x.png)",
+    ].join("\n");
+    expect(collectLegacyAttachmentIds(md)).toEqual(["id-1", "id-2"]);
+  });
+});
+
+describe("convertLegacyAttachmentRefs", () => {
+  const CONVERT_VAULT = makeIndex({
+    folders: [
+      { id: "f-att", name: "_attachments", parentId: "root" },
+      { id: "f-notes", name: "Notes", parentId: "root" },
+    ],
+    images: [
+      { id: "img-x", name: "x.png", parentId: "f-att", createdTime: "2026-01-01T00:00:00.000Z" },
+      {
+        id: "img-spaced",
+        name: "my shot.png",
+        parentId: "f-att",
+        createdTime: "2026-01-02T00:00:00.000Z",
+      },
+      {
+        id: "img-special",
+        name: "50% #1?.png",
+        parentId: "f-att",
+        createdTime: "2026-01-03T00:00:00.000Z",
+      },
+      {
+        id: "img-dup-old",
+        name: "dup.png",
+        parentId: "f-att",
+        createdTime: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "img-dup-new",
+        name: "dup.png",
+        parentId: "f-att",
+        createdTime: "2026-02-01T00:00:00.000Z",
+      },
+    ],
+  });
+
+  const cases: Array<{
+    name: string;
+    noteDir: readonly string[];
+    input: string;
+    expectedText: string;
+    expectedConverted: number;
+    expectedUnresolved: readonly string[];
+  }> = [
+    {
+      name: "converts blob url to relative path from subfolder",
+      noteDir: ["Notes"],
+      input: "![x](/api/files/img-x/blob)",
+      expectedText: "![x](../_attachments/x.png)",
+      expectedConverted: 1,
+      expectedUnresolved: [],
+    },
+    {
+      name: "converts thumb url and drops query string",
+      noteDir: [],
+      input: "![x](/api/files/img-x/thumb?size=400)",
+      expectedText: "![x](_attachments/x.png)",
+      expectedConverted: 1,
+      expectedUnresolved: [],
+    },
+    {
+      name: "wraps spaced names in angle brackets",
+      noteDir: ["Notes"],
+      input: "![shot](/api/files/img-spaced/blob)",
+      expectedText: "![shot](<../_attachments/my shot.png>)",
+      expectedConverted: 1,
+      expectedUnresolved: [],
+    },
+    {
+      name: "percent-encodes %, # and ? in filenames so converted paths re-resolve",
+      noteDir: ["Notes"],
+      input: "![special](/api/files/img-special/blob)",
+      expectedText: "![special](<../_attachments/50%25 %231%3F.png>)",
+      expectedConverted: 1,
+      expectedUnresolved: [],
+    },
+    {
+      name: "leaves unknown id unchanged and reports it",
+      noteDir: ["Notes"],
+      input: "![gone](/api/files/img-missing/blob)",
+      expectedText: "![gone](/api/files/img-missing/blob)",
+      expectedConverted: 0,
+      expectedUnresolved: ["/api/files/img-missing/blob"],
+    },
+    {
+      name: "leaves unrenamed newer duplicate unconverted because relative path resolves to oldest",
+      noteDir: ["Notes"],
+      input: "![new](/api/files/img-dup-new/blob)",
+      expectedText: "![new](/api/files/img-dup-new/blob)",
+      expectedConverted: 0,
+      expectedUnresolved: ["/api/files/img-dup-new/blob"],
+    },
+    {
+      name: "skips inline code, fenced code blocks, and non-image links",
+      noteDir: ["Notes"],
+      input: [
+        "`![a](/api/files/img-x/blob)`",
+        "```md",
+        "![b](/api/files/img-x/blob)",
+        "```",
+        "[link](/api/files/img-x/blob)",
+        "![real](/api/files/img-x/blob)",
+      ].join("\n"),
+      expectedText: [
+        "`![a](/api/files/img-x/blob)`",
+        "```md",
+        "![b](/api/files/img-x/blob)",
+        "```",
+        "[link](/api/files/img-x/blob)",
+        "![real](../_attachments/x.png)",
+      ].join("\n"),
+      expectedConverted: 1,
+      expectedUnresolved: [],
+    },
+  ];
+
+  for (const row of cases) {
+    it(row.name, () => {
+      const first = convertLegacyAttachmentRefs(row.input, {
+        noteDir: row.noteDir,
+        index: CONVERT_VAULT,
+        attachmentsFolder: "_attachments",
+      });
+      expect(first.text).toBe(row.expectedText);
+      expect(first.converted).toBe(row.expectedConverted);
+      expect(first.unresolved).toEqual(row.expectedUnresolved);
+
+      // Idempotence: running conversion a second time changes nothing.
+      const second = convertLegacyAttachmentRefs(first.text, {
+        noteDir: row.noteDir,
+        index: CONVERT_VAULT,
+        attachmentsFolder: "_attachments",
+      });
+      expect(second.text).toBe(first.text);
+      expect(second.converted).toBe(0);
+    });
+  }
+});
+
+describe("repairAttachmentRefs", () => {
+  const REPAIR_VAULT = makeIndex({
+    folders: [
+      { id: "f-att", name: "_attachments", parentId: "root" },
+      { id: "f-notes", name: "Notes", parentId: "root" },
+      { id: "f-other", name: "Other", parentId: "root" },
+    ],
+    images: [
+      { id: "img-x", name: "x.png", parentId: "f-att" },
+      { id: "img-spaced", name: "my shot.png", parentId: "f-att" },
+      { id: "img-unique", name: "solo.png", parentId: "f-other" },
+      { id: "img-special", name: "50% #1?.png", parentId: "f-other" },
+    ],
+  });
+
+  const cases: Array<{
+    name: string;
+    noteDir: readonly string[];
+    input: string;
+    expectedText: string;
+    expectedRepaired: number;
+  }> = [
+    {
+      name: "repairs vault_root fallback from subfolder to note-relative",
+      noteDir: ["Notes"],
+      input: "![x](_attachments/x.png)",
+      expectedText: "![x](../_attachments/x.png)",
+      expectedRepaired: 1,
+    },
+    {
+      name: "repairs attachments_folder fallback to note-relative",
+      noteDir: ["Notes"],
+      input: "![shot](<my shot.png>)",
+      expectedText: "![shot](<../_attachments/my shot.png>)",
+      expectedRepaired: 1,
+    },
+    {
+      name: "repairs unique_name fallback to note-relative",
+      noteDir: ["Notes"],
+      input: "![solo](solo.png)",
+      expectedText: "![solo](../Other/solo.png)",
+      expectedRepaired: 1,
+    },
+    {
+      name: "repairs special-char filename resolved via unique_name fallback",
+      noteDir: ["Notes"],
+      input: "![s](<50%25 %231%3F.png>)",
+      expectedText: "![s](<../Other/50%25 %231%3F.png>)",
+      expectedRepaired: 1,
+    },
+    {
+      name: "repairs /-rooted reference that only resolves via attachments_folder fallback",
+      noteDir: ["Notes"],
+      input: "![old](/old/x.png)\n![bare](/x.png)",
+      expectedText: "![old](../_attachments/x.png)\n![bare](../_attachments/x.png)",
+      expectedRepaired: 2,
+    },
+    {
+      name: "repairs /-rooted reference that only resolves via unique_name fallback",
+      noteDir: ["Notes"],
+      input: "![old](/old/solo.png)\n![bare](/solo.png)",
+      expectedText: "![old](../Other/solo.png)\n![bare](../Other/solo.png)",
+      expectedRepaired: 2,
+    },
+    {
+      name: "leaves note_relative, valid vault_root /-rooted, legacy, external, broken, and code untouched",
+      noteDir: ["Notes"],
+      input: [
+        "![ok](../_attachments/x.png)",
+        "![root](/_attachments/x.png)",
+        "![legacy](/api/files/img-x/blob)",
+        "![ext](https://example.com/a.png)",
+        "![missing](nope.png)",
+        "`![code](solo.png)`",
+        "```md",
+        "![fence](solo.png)",
+        "```",
+        "[note](other.md)",
+      ].join("\n"),
+      expectedText: [
+        "![ok](../_attachments/x.png)",
+        "![root](/_attachments/x.png)",
+        "![legacy](/api/files/img-x/blob)",
+        "![ext](https://example.com/a.png)",
+        "![missing](nope.png)",
+        "`![code](solo.png)`",
+        "```md",
+        "![fence](solo.png)",
+        "```",
+        "[note](other.md)",
+      ].join("\n"),
+      expectedRepaired: 0,
+    },
+  ];
+
+  for (const row of cases) {
+    it(row.name, () => {
+      const first = repairAttachmentRefs(row.input, {
+        noteDir: row.noteDir,
+        index: REPAIR_VAULT,
+        attachmentsFolder: "_attachments",
+      });
+      expect(first.text).toBe(row.expectedText);
+      expect(first.repaired).toBe(row.expectedRepaired);
+
+      // Idempotence: running repair a second time changes nothing.
+      const second = repairAttachmentRefs(first.text, {
+        noteDir: row.noteDir,
+        index: REPAIR_VAULT,
+        attachmentsFolder: "_attachments",
+      });
+      expect(second.text).toBe(first.text);
+      expect(second.repaired).toBe(0);
+    });
+  }
 });

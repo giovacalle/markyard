@@ -345,4 +345,116 @@ describe("editor image previews", () => {
     );
     expect(previews(root)).toEqual([["/api/files/img-spaced/thumb?size=800", "Spaced"]]);
   });
+
+  it("renders Obsidian image embeds with width and updates width on edit", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [{ id: "img-pixel", name: "pixel.png", parentId: "f-att", modifiedTime: T }],
+      truncated: false,
+    };
+    const attachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index,
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/pixel.png",
+      recordUpload: vi.fn(),
+    };
+    const doc = ["![[pixel.png]]", "![[pixel.png|300]]", "![[pixel.png|Hero shot]]"].join("\n");
+
+    const result = render(
+      <Editor initialText={doc} onChange={vi.fn()} attachments={attachments} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    const imgs = Array.from(root.querySelectorAll<HTMLImageElement>(".cm-image-preview img"));
+    expect(
+      imgs.map((img) => ({
+        src: img.getAttribute("src"),
+        alt: img.alt,
+        width: img.getAttribute("width"),
+        style: img.getAttribute("style"),
+      })),
+    ).toEqual([
+      { src: "/api/files/img-pixel/thumb?size=800", alt: "pixel.png", width: null, style: null },
+      { src: "/api/files/img-pixel/thumb?size=800", alt: "pixel.png", width: "300", style: null },
+      { src: "/api/files/img-pixel/thumb?size=800", alt: "Hero shot", width: null, style: null },
+    ]);
+
+    // Editing the width (including WxH) updates the widget's width attribute without inline style.
+    const pos300 = doc.indexOf("|300");
+    act(() => view.dispatch({ changes: { from: pos300 + 1, to: pos300 + 4, insert: "240x120" } }));
+    const updatedImgs = Array.from(
+      root.querySelectorAll<HTMLImageElement>(".cm-image-preview img"),
+    );
+    expect(updatedImgs[1].getAttribute("width")).toBe("240");
+    expect(updatedImgs[1].getAttribute("style")).toBeNull();
+  });
+
+  it("shows broken embed reasons and ignores code, frontmatter, and non-image embeds", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+        { id: "f-alpha", name: "Alpha", parentId: "root", modifiedTime: T },
+        { id: "f-beta", name: "Beta", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [
+        { id: "img-pixel", name: "pixel.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-ambig-a", name: "shared.png", parentId: "f-alpha", modifiedTime: T },
+        { id: "img-ambig-b", name: "shared.png", parentId: "f-beta", modifiedTime: T },
+      ],
+      truncated: false,
+    };
+    const attachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index,
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/pixel.png",
+      recordUpload: vi.fn(),
+    };
+    const doc = [
+      "---",
+      "cover: ![[pixel.png]]",
+      "---",
+      "![[missing.png]]",
+      "![[shared.png]]",
+      "![[Note]]",
+      "`![[pixel.png]]`",
+      "```",
+      "![[pixel.png]]",
+      "```",
+    ].join("\n");
+
+    const result = render(
+      <Editor initialText={doc} onChange={vi.fn()} attachments={attachments} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    expect(previews(root)).toEqual([]);
+    const broken = Array.from(root.querySelectorAll(".cm-image-preview-missing")).map(
+      (el) => el.textContent,
+    );
+    expect(broken).toEqual(["Image not found: missing.png", "Image not found: shared.png"]);
+  });
 });

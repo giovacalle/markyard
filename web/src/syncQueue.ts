@@ -392,18 +392,12 @@ export class SyncQueue {
     }
   }
 
-  /**
-   * Saves a note locally in IndexedDB immediately and pushes it to Google Drive in the background.
-   */
-  enqueueSave(
+  private queueOutboxWrite(
     fileId: string,
     text: string,
     fallbackRevision: string,
     fallbackBaseText?: string,
-  ): void {
-    if (this.disposed || this.deletedFiles.has(fileId)) {
-      return;
-    }
+  ): { epoch: EpochToken; writePromise: Promise<PendingWrite | undefined> } {
     const synced = this.syncedRevisions.get(fileId);
     const syncedText = this.syncedTexts.get(fileId);
     // Only inherit `syncedRevisions` when the caller has no tag, already names that tag, is
@@ -433,6 +427,27 @@ export class SyncQueue {
       }
       return upsertPendingWrite(fileId, text, revision, baseText);
     });
+    return { epoch, writePromise };
+  }
+
+  /**
+   * Saves a note locally in IndexedDB immediately and pushes it to Google Drive in the background.
+   */
+  enqueueSave(
+    fileId: string,
+    text: string,
+    fallbackRevision: string,
+    fallbackBaseText?: string,
+  ): void {
+    if (this.disposed || this.deletedFiles.has(fileId)) {
+      return;
+    }
+    const { epoch, writePromise } = this.queueOutboxWrite(
+      fileId,
+      text,
+      fallbackRevision,
+      fallbackBaseText,
+    );
     void writePromise.then((written) => {
       if (written === undefined || !this.isCurrent(fileId, epoch)) {
         return;
@@ -450,6 +465,56 @@ export class SyncQueue {
         this.setFileState(fileId, { status: "pending" });
       }
     });
+  }
+
+  /**
+   * Enqueues a save through the normal outbox and awaits its flush cycle, returning the settled
+   * `FileSyncState`: `synced` on upload (including 412 rebase), `error` on conflict or first
+   * failed attempt (keeping any transient failure queued in the outbox), `pending` when offline
+   * or for `local:` files, or `idle` if cancelled/discarded concurrently.
+   */
+  async saveAndSettle(
+    fileId: string,
+    text: string,
+    fallbackRevision: string,
+    fallbackBaseText?: string,
+  ): Promise<FileSyncState> {
+    if (this.disposed || this.deletedFiles.has(fileId)) {
+      return this.getFileState(fileId);
+    }
+    const { epoch, writePromise } = this.queueOutboxWrite(
+      fileId,
+      text,
+      fallbackRevision,
+      fallbackBaseText,
+    );
+    const written = await writePromise;
+    if (written === undefined || !this.isCurrent(fileId, epoch)) {
+      return this.getFileState(fileId);
+    }
+    if (isLocalId(fileId)) {
+      this.setFileState(fileId, { status: "pending" });
+      if (isOnline()) {
+        this.onLocalFileFlush?.(fileId);
+      }
+      return this.getFileState(fileId);
+    }
+    if (!isOnline()) {
+      this.setFileState(fileId, { status: "pending" });
+      return this.getFileState(fileId);
+    }
+    while (this.isCurrent(fileId, epoch) && isOnline()) {
+      await this.flushFile(fileId, { force: true });
+      const state = this.getFileState(fileId);
+      if (state.status === "error" || state.status === "pending") {
+        return state;
+      }
+      const remaining = await readPendingWrite(fileId);
+      if (remaining === undefined) {
+        return this.getFileState(fileId);
+      }
+    }
+    return this.getFileState(fileId);
   }
 
   /**

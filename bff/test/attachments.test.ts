@@ -2066,3 +2066,190 @@ describe("nested attachments folder paths", () => {
     expect(await oldestRes.json()).toEqual({ folderId: "assets-first", attachments: [] });
   });
 });
+
+// ---------------------------------------------------------------------------
+// PATCH /api/attachments/:id (rename attachment with duplicate disambiguation)
+// ---------------------------------------------------------------------------
+
+describe("PATCH /api/attachments/:id", () => {
+  const V2 = "https://fake.test/drive/v2/files";
+
+  const patchAttachment = async (id: string, body: Uint8Array | string) =>
+    request("PATCH", `/api/attachments/${id}`, {
+      cookie: await signedInCookie(),
+      headers: { "content-type": "application/json" },
+      body: typeof body === "string" ? bytes(body) : body,
+    });
+
+  const v2Rename = (
+    id: string,
+    title: string,
+    mimeType = "image/png",
+    modifiedDate = "2026-11-21T12:00:00.000Z",
+  ): R => [
+    "PATCH",
+    `${V2}/${id}?`,
+    json(200, { id, title, mimeType, modifiedDate, etag: '"v2-renamed"' }),
+  ];
+
+  it("renames_duplicates_to_unique_numbered_names", async () => {
+    const firstDup = fake([
+      attachmentMetaRoute("img-2", {
+        name: "pic.png",
+        appProperties: { tag_work: "work" },
+      }),
+      folderMeta(ATT_FOLDER),
+      childrenOf("att-folder", [sibling("img-1", "pic.png"), sibling("img-2", "pic.png")]),
+      v2Rename("img-2", "pic 1.png"),
+    ]);
+
+    const res1 = await send(await patchAttachment("img-2", JSON.stringify({ name: "pic.png" })), {
+      google: firstDup,
+    });
+    expect(res1.status).toBe(200);
+    expect(await res1.json()).toEqual({
+      id: "img-2",
+      name: "pic 1.png",
+      mimeType: "image/png",
+      size: 420,
+      modifiedTime: "2026-11-21T12:00:00.000Z",
+      createdTime: "2026-11-19T10:00:00.000Z",
+      url: "/api/files/img-2/blob",
+      tags: ["work"],
+    });
+    const patch1 = firstDup.calls.find((c) => c.method === "PATCH");
+    expect(patch1?.url).toContain(`${V2}/img-2?`);
+    expect(JSON.parse(patch1!.text)).toEqual({ title: "pic 1.png" });
+    expect(firstDup.unexpected).toEqual([]);
+
+    const secondDup = fake([
+      attachmentMetaRoute("img-3", { name: "pic.png" }),
+      folderMeta(ATT_FOLDER),
+      childrenOf("att-folder", [
+        sibling("img-1", "pic.png"),
+        sibling("img-2", "pic 1.png"),
+        sibling("img-3", "pic.png"),
+      ]),
+      v2Rename("img-3", "pic 2.png"),
+    ]);
+
+    const res2 = await send(
+      await patchAttachment("img-3", JSON.stringify({ name: "  pic.png  " })),
+      { google: secondDup },
+    );
+    expect(res2.status).toBe(200);
+    expect((await res2.json())["name"]).toBe("pic 2.png");
+    const patch2 = secondDup.calls.find((c) => c.method === "PATCH");
+    expect(JSON.parse(patch2!.text)).toEqual({ title: "pic 2.png" });
+    expect(secondDup.unexpected).toEqual([]);
+  });
+
+  it("answers_200_without_drive_patch_when_name_is_unique_and_unchanged", async () => {
+    const google = fake([
+      attachmentMetaRoute("img-1", { name: "pic.png" }),
+      folderMeta(ATT_FOLDER),
+      childrenOf("att-folder", [sibling("img-1", "pic.png"), sibling("img-2", "other.png")]),
+    ]);
+
+    const res = await send(await patchAttachment("img-1", JSON.stringify({ name: "pic.png" })), {
+      google,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      id: "img-1",
+      name: "pic.png",
+      mimeType: "image/png",
+      size: 420,
+      modifiedTime: "2026-11-20T10:00:00.000Z",
+      createdTime: "2026-11-19T10:00:00.000Z",
+      url: "/api/files/img-1/blob",
+    });
+    expect(google.calls.some((c) => c.method === "PATCH")).toBe(false);
+    expect(google.unexpected).toEqual([]);
+  });
+
+  it("rejects_bad_bodies_names_and_extensions_with_400", async () => {
+    for (const rawBody of [
+      "not json",
+      "[]",
+      JSON.stringify(["pic.png"]),
+      JSON.stringify({}),
+      JSON.stringify({ name: 123 }),
+      JSON.stringify({ name: "" }),
+      JSON.stringify({ name: "   " }),
+      JSON.stringify({ name: "sub/pic.png" }),
+      JSON.stringify({ name: `${"a".repeat(252)}.png` }),
+    ]) {
+      const google = fake();
+      const res = await send(await patchAttachment("img-1", rawBody), { google });
+      expect(res.status, rawBody).toBe(400);
+      expect((await jsonBody(res))["code"], rawBody).toBe("invalid_request");
+      expect(google.calls, rawBody).toHaveLength(0);
+    }
+
+    for (const badName of [".png", "  .png", "pic", "pic.jpg", "pic.svg", "pic.webp"]) {
+      const google = fake([
+        attachmentMetaRoute("img-1", { name: "pic.png", mimeType: "image/png" }),
+        folderMeta(ATT_FOLDER),
+      ]);
+      const res = await send(await patchAttachment("img-1", JSON.stringify({ name: badName })), {
+        google,
+      });
+      expect(res.status, badName).toBe(400);
+      expect((await jsonBody(res))["code"], badName).toBe("invalid_request");
+      expect(
+        google.calls.some((c) => c.method === "PATCH"),
+        badName,
+      ).toBe(false);
+    }
+
+    // JPEG accepts both .jpg and .jpeg (case-insensitive).
+    const jpegGoogle = fake([
+      attachmentMetaRoute("img-jpg", { name: "photo.jpg", mimeType: "image/jpeg" }),
+      folderMeta(ATT_FOLDER),
+      childrenOf("att-folder", [sibling("img-jpg", "photo.jpg", "image/jpeg")]),
+      v2Rename("img-jpg", "photo.JPEG", "image/jpeg"),
+    ]);
+    const jpegRes = await send(
+      await patchAttachment("img-jpg", JSON.stringify({ name: "photo.JPEG" })),
+      { google: jpegGoogle },
+    );
+    expect(jpegRes.status).toBe(200);
+    expect((await jpegRes.json())["name"]).toBe("photo.JPEG");
+  });
+
+  it("rejects_non_image_trashed_or_out_of_root_attachments", async () => {
+    const outside = fake([
+      attachmentMetaRoute("img-out", { name: "pic.png", parents: ["elsewhere"] }),
+      ["GET", `${V3}/elsewhere?fields=id,name`, json(200, folder("elsewhere", "x", []))],
+    ]);
+    expect(
+      (
+        await send(await patchAttachment("img-out", JSON.stringify({ name: "pic.png" })), {
+          google: outside,
+        })
+      ).status,
+    ).toBe(404);
+
+    const trashed = fake([attachmentMetaRoute("img-del", { name: "pic.png", trashed: true })]);
+    expect(
+      (
+        await send(await patchAttachment("img-del", JSON.stringify({ name: "pic.png" })), {
+          google: trashed,
+        })
+      ).status,
+    ).toBe(404);
+
+    const svg = fake([
+      attachmentMetaRoute("img-svg", { name: "pic.svg", mimeType: "image/svg+xml" }),
+      folderMeta(ATT_FOLDER),
+    ]);
+    expect(
+      (
+        await send(await patchAttachment("img-svg", JSON.stringify({ name: "pic.png" })), {
+          google: svg,
+        })
+      ).status,
+    ).toBe(400);
+  });
+});

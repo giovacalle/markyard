@@ -4,7 +4,8 @@
 import type { VaultImageEntry, VaultIndex } from "./api";
 import { attachmentUrl } from "./attachmentRefs";
 import { folderPathSegments } from "./folderPath";
-import { maskInlineCode, sourceLines } from "./wikilinks";
+import { parseFrontmatter } from "./frontmatter";
+import { maskInlineCode, parseWikilinks, sourceLines } from "./wikilinks";
 
 export type AttachmentUnresolvedReason =
   | "not_found"
@@ -38,6 +39,24 @@ export interface RewriteAttachmentOptions {
 export interface RewriteAttachmentResult {
   readonly text: string;
   readonly count: number;
+}
+
+export interface NoteAttachmentOptions {
+  readonly noteDir: readonly string[];
+  readonly index: VaultIndex;
+  readonly attachmentsFolder: string;
+}
+
+export interface ConvertLegacyAttachmentResult {
+  readonly text: string;
+  readonly converted: number;
+  readonly unresolved: readonly string[];
+}
+
+export interface RepairAttachmentResult {
+  readonly text: string;
+  readonly repaired: number;
+  readonly skipped: readonly string[];
 }
 
 type MatchStep = "legacy" | "note_relative" | "vault_root" | "attachments_folder" | "unique_name";
@@ -208,7 +227,7 @@ export function findFolderIdInIndex(
 }
 
 /** Decodes valid UTF-8 `%XX` sequences while leaving malformed escapes and literal `%` intact. */
-function safePercentDecode(raw: string): string {
+export function safePercentDecode(raw: string): string {
   if (!raw.includes("%")) {
     return raw;
   }
@@ -221,7 +240,7 @@ function safePercentDecode(raw: string): string {
   });
 }
 
-function unwrapAngleBrackets(raw: string): string {
+export function unwrapAngleBrackets(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.length >= 2 && trimmed.startsWith("<") && trimmed.endsWith(">")) {
     return trimmed.slice(1, -1);
@@ -248,11 +267,11 @@ function matchLegacy(unwrapped: string): { id: string; src: string } | null {
   return { id, src: unwrapped };
 }
 
-function isExternalRef(unwrapped: string): boolean {
+export function isExternalRef(unwrapped: string): boolean {
   return unwrapped.startsWith("//") || unwrapped.startsWith("/\\") || URL_SCHEME.test(unwrapped);
 }
 
-function normalizeSegments(
+export function normalizeSegments(
   base: readonly string[],
   relative: readonly string[],
 ): string[] | "outside_vault" {
@@ -273,7 +292,7 @@ function normalizeSegments(
   return stack;
 }
 
-function createdTimeMs(entry: VaultImageEntry): number {
+function createdTimeMs(entry: Pick<VaultImageEntry, "createdTime">): number {
   if (entry.createdTime === undefined) {
     return Number.POSITIVE_INFINITY;
   }
@@ -281,18 +300,35 @@ function createdTimeMs(entry: VaultImageEntry): number {
   return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
 }
 
-function pickOldest(candidates: readonly IndexedImage[]): IndexedImage {
+/** Comparator ordering entries oldest-first by `createdTime` (missing last), breaking ties by `id`. */
+export function compareOldestFirst<T extends Pick<VaultImageEntry, "id" | "createdTime">>(
+  a: T,
+  b: T,
+): number {
+  const aMs = createdTimeMs(a);
+  const bMs = createdTimeMs(b);
+  if (aMs !== bMs) {
+    return aMs < bMs ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Picks the oldest entry by `createdTime` (missing sorted last), breaking ties by `id`. */
+export function pickOldest<T extends Pick<VaultImageEntry, "id" | "createdTime">>(
+  candidates: readonly T[],
+): T {
   let best = candidates[0];
-  let bestMs = createdTimeMs(best.entry);
   for (let i = 1; i < candidates.length; i += 1) {
-    const candidate = candidates[i];
-    const ms = createdTimeMs(candidate.entry);
-    if (ms < bestMs || (ms === bestMs && candidate.entry.id < best.entry.id)) {
-      best = candidate;
-      bestMs = ms;
+    if (compareOldestFirst(candidates[i], best) < 0) {
+      best = candidates[i];
     }
   }
   return best;
+}
+
+function pickOldestImage(candidates: readonly IndexedImage[]): IndexedImage {
+  const winner = pickOldest(candidates.map((candidate) => candidate.entry));
+  return candidates.find((candidate) => candidate.entry.id === winner.id) ?? candidates[0];
 }
 
 function matchPath(
@@ -302,11 +338,11 @@ function matchPath(
   const exact = segments.join("/");
   const exactHits = prepared.byExactPath.get(exact);
   if (exactHits !== undefined && exactHits.length > 0) {
-    return pickOldest(exactHits);
+    return pickOldestImage(exactHits);
   }
   const lowerHits = prepared.byLowerPath.get(exact.toLowerCase());
   if (lowerHits !== undefined && lowerHits.length > 0) {
-    return pickOldest(lowerHits);
+    return pickOldestImage(lowerHits);
   }
   return undefined;
 }
@@ -514,7 +550,7 @@ export function relativeReference(
   return parts.join("/");
 }
 
-interface ParsedImageDestination {
+export interface ParsedMarkdownDestination {
   /** Index of the destination start inside the line. */
   readonly destStart: number;
   /** Index just past the destination end inside the line. */
@@ -523,29 +559,71 @@ interface ParsedImageDestination {
   readonly rawDest: string;
 }
 
-/** Finds every standard Markdown image destination on one masked prose line. */
-function findImageDestinations(maskedLine: string, rawLine: string): ParsedImageDestination[] {
-  const results: ParsedImageDestination[] = [];
+function isEscaped(line: string, index: number): boolean {
+  let backslashes = 0;
+  for (let k = index - 1; k >= 0 && line[k] === "\\"; k -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Finds every standard Markdown image (`![alt](dest)`) or non-image link (`[text](dest)`)
+ * destination on one masked prose line.
+ */
+export function findMarkdownDestinations(
+  maskedLine: string,
+  rawLine: string,
+  kind: "image" | "link",
+): ParsedMarkdownDestination[] {
+  const results: ParsedMarkdownDestination[] = [];
   let i = 0;
   while (i < maskedLine.length) {
-    const bang = maskedLine.indexOf("![", i);
-    if (bang === -1) {
-      break;
+    let bracket: number;
+    if (kind === "image") {
+      const bang = maskedLine.indexOf("![", i);
+      if (bang === -1) {
+        break;
+      }
+      if (isEscaped(maskedLine, bang)) {
+        i = bang + 2;
+        continue;
+      }
+      bracket = bang + 1;
+    } else {
+      bracket = maskedLine.indexOf("[", i);
+      if (bracket === -1) {
+        break;
+      }
+      if (
+        isEscaped(maskedLine, bracket) ||
+        (bracket > 0 && maskedLine[bracket - 1] === "!" && !isEscaped(maskedLine, bracket - 1))
+      ) {
+        i = bracket + 1;
+        continue;
+      }
     }
-    // Scan alt text `[...]` honoring backslash escapes.
-    let j = bang + 2;
+
+    // Scan label `[...]` honoring backslash escapes and balanced nested brackets.
+    let j = bracket + 1;
+    let bracketDepth = 1;
     while (j < maskedLine.length) {
       if (maskedLine[j] === "\\") {
         j += 2;
         continue;
       }
-      if (maskedLine[j] === "]") {
-        break;
+      if (maskedLine[j] === "[") {
+        bracketDepth += 1;
+      } else if (maskedLine[j] === "]") {
+        bracketDepth -= 1;
+        if (bracketDepth === 0) {
+          break;
+        }
       }
       j += 1;
     }
-    if (j >= maskedLine.length || maskedLine[j + 1] !== "(") {
-      i = bang + 2;
+    if (j >= maskedLine.length || bracketDepth !== 0 || maskedLine[j + 1] !== "(") {
+      i = bracket + 1;
       continue;
     }
     let pos = j + 2;
@@ -656,7 +734,7 @@ export function hasResolvableImageRef(text: string): boolean {
       continue;
     }
     const masked = maskInlineCode(line.text);
-    for (const dest of findImageDestinations(masked, line.text)) {
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
       const unwrapped = unwrapAngleBrackets(dest.rawDest);
       if (unwrapped.length === 0 || isExternalRef(unwrapped) || matchLegacy(unwrapped) !== null) {
         continue;
@@ -667,8 +745,258 @@ export function hasResolvableImageRef(text: string): boolean {
   return false;
 }
 
+const IMAGE_EMBED_EXT = /\.(?:png|jpe?g|webp|gif)$/i;
+const EMBED_WIDTH = /^([1-9]\d*)(?:x[1-9]\d*)?$/i;
+
+export interface ParsedImageEmbed {
+  readonly ref: string;
+  readonly alt: string;
+  readonly width?: number;
+}
+
+/** Whether `target` (ignoring any `?query` or `#fragment`) ends with an allowlisted image extension. */
+export function isImageEmbedTarget(target: string): boolean {
+  const trimmed = target.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const cut = trimmed.search(/[?#]/);
+  const pathPart = cut === -1 ? trimmed : trimmed.slice(0, cut);
+  return IMAGE_EMBED_EXT.test(pathPart);
+}
+
+/**
+ * Interprets the target and optional alias of an Obsidian image embed (`![[target|alias]]`).
+ * Returns `null` when `target` does not name an allowlisted image extension.
+ */
+export function parseImageEmbed(target: string, alias?: string): ParsedImageEmbed | null {
+  const ref = target.trim();
+  if (!isImageEmbedTarget(ref)) {
+    return null;
+  }
+  const cut = ref.search(/[?#]/);
+  const pathPart = cut === -1 ? ref : ref.slice(0, cut);
+  const fileName = pathPart.split("/").at(-1)?.trim() || ref;
+  const trimmedAlias = alias?.trim() ?? "";
+  if (trimmedAlias.length === 0) {
+    return { ref, alt: fileName };
+  }
+  const widthMatch = EMBED_WIDTH.exec(trimmedAlias);
+  if (widthMatch !== null) {
+    return { ref, alt: fileName, width: Number(widthMatch[1]) };
+  }
+  return { ref, alt: trimmedAlias };
+}
+
+/** Whether `text` contains at least one non-external Obsidian image embed outside code and frontmatter. */
+export function hasImageEmbed(text: string): boolean {
+  if (!text.includes("![[")) {
+    return false;
+  }
+  const fmEnd = parseFrontmatter(text)?.end ?? 0;
+  for (const link of parseWikilinks(text)) {
+    if (link.from === 0 || link.from - 1 < fmEnd || text[link.from - 1] !== "!") {
+      continue;
+    }
+    const target = link.target.trim();
+    if (isExternalRef(target) || matchLegacy(target) !== null) {
+      continue;
+    }
+    if (isImageEmbedTarget(target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function sameSegments(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((seg, i) => seg === b[i]);
+}
+
+function encodePathForRef(path: string): string {
+  return path.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
+}
+
+export interface TextReplacement {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+}
+
+/** Applies sorted, non-overlapping character-range replacements to `text`. */
+export function applyReplacements(text: string, replacements: readonly TextReplacement[]): string {
+  if (replacements.length === 0) {
+    return text;
+  }
+  let out = "";
+  let cursor = 0;
+  for (const edit of replacements) {
+    out += text.slice(cursor, edit.from) + edit.insert;
+    cursor = edit.to;
+  }
+  out += text.slice(cursor);
+  return out;
+}
+
+/** Collects every legacy `/api/files/<id>/(blob|thumb)` image target id outside code. */
+export function collectLegacyAttachmentIds(text: string): string[] {
+  if (!text.includes("![") || !text.includes("/api/files/")) {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const line of sourceLines(text)) {
+    if (line.inFence || !line.text.includes("![")) {
+      continue;
+    }
+    const masked = maskInlineCode(line.text);
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
+      const legacy = matchLegacy(unwrapAngleBrackets(dest.rawDest));
+      if (legacy !== null) {
+        ids.push(legacy.id);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * Converts legacy `/api/files/<id>/(blob|thumb)` Markdown image references into note-relative
+ * paths using `index`. Leaves unknown targets or ambiguous paths that do not re-resolve to the
+ * same id unchanged and reports them in `unresolved`.
+ */
+export function convertLegacyAttachmentRefs(
+  text: string,
+  { noteDir, index, attachmentsFolder }: NoteAttachmentOptions,
+): ConvertLegacyAttachmentResult {
+  if (!text.includes("![") || !text.includes("/api/files/")) {
+    return { text, converted: 0, unresolved: [] };
+  }
+  const prepared = prepareIndex(index);
+  const replacements: Array<{ from: number; to: number; insert: string }> = [];
+  const unresolved: string[] = [];
+
+  for (const line of sourceLines(text)) {
+    if (line.inFence || !line.text.includes("![")) {
+      continue;
+    }
+    const masked = maskInlineCode(line.text);
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
+      const unwrapped = unwrapAngleBrackets(dest.rawDest);
+      const legacy = matchLegacy(unwrapped);
+      if (legacy === null) {
+        continue;
+      }
+      const target = prepared.byId.get(legacy.id);
+      if (target === undefined) {
+        unresolved.push(unwrapped);
+        continue;
+      }
+      const nextDest = formatDestination(
+        encodePathForRef(relativeReference(noteDir, target.segments)),
+      );
+      const check = resolveInternal({
+        ref: nextDest,
+        noteDir,
+        index,
+        attachmentsFolder,
+      });
+      if (check.status !== "resolved" || check.id !== legacy.id) {
+        unresolved.push(unwrapped);
+        continue;
+      }
+      replacements.push({
+        from: line.from + dest.destStart,
+        to: line.from + dest.destEnd,
+        insert: nextDest,
+      });
+    }
+  }
+
+  return {
+    text: applyReplacements(text, replacements),
+    converted: replacements.length,
+    unresolved,
+  };
+}
+
+/**
+ * Rewrites non-legacy, non-external Markdown image references that only resolve through a
+ * fallback (`vault_root` for non-`/` paths, `attachments_folder`, or `unique_name`) into a
+ * note-relative path that re-resolves to the same id with step `note_relative`. Valid `/`-rooted
+ * references that resolve directly at `vault_root` are left untouched.
+ */
+export function repairAttachmentRefs(
+  text: string,
+  { noteDir, index, attachmentsFolder }: NoteAttachmentOptions,
+): RepairAttachmentResult {
+  if (!text.includes("![")) {
+    return { text, repaired: 0, skipped: [] };
+  }
+  const replacements: TextReplacement[] = [];
+  const skipped: string[] = [];
+
+  for (const line of sourceLines(text)) {
+    if (line.inFence || !line.text.includes("![")) {
+      continue;
+    }
+    const masked = maskInlineCode(line.text);
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
+      const unwrapped = unwrapAngleBrackets(dest.rawDest);
+      if (unwrapped.length === 0 || isExternalRef(unwrapped) || matchLegacy(unwrapped) !== null) {
+        continue;
+      }
+      const resolved = resolveInternal({
+        ref: dest.rawDest,
+        noteDir,
+        index,
+        attachmentsFolder,
+      });
+      if (resolved.status !== "resolved" || resolved.targetSegments === undefined) {
+        continue;
+      }
+      const isRootedVaultRoot = unwrapped.startsWith("/") && resolved.step === "vault_root";
+      if (
+        isRootedVaultRoot ||
+        (resolved.step !== "vault_root" &&
+          resolved.step !== "attachments_folder" &&
+          resolved.step !== "unique_name")
+      ) {
+        continue;
+      }
+      const cut = unwrapped.search(/[?#]/);
+      const suffix = cut === -1 ? "" : unwrapped.slice(cut);
+      const nextPath =
+        encodePathForRef(relativeReference(noteDir, resolved.targetSegments)) + suffix;
+      const nextDest = formatDestination(nextPath);
+      const check = resolveInternal({
+        ref: nextDest,
+        noteDir,
+        index,
+        attachmentsFolder,
+      });
+      if (
+        check.status !== "resolved" ||
+        check.step !== "note_relative" ||
+        check.id !== resolved.id
+      ) {
+        skipped.push(unwrapped);
+        continue;
+      }
+      if (nextDest !== dest.rawDest) {
+        replacements.push({
+          from: line.from + dest.destStart,
+          to: line.from + dest.destEnd,
+          insert: nextDest,
+        });
+      }
+    }
+  }
+
+  return {
+    text: applyReplacements(text, replacements),
+    repaired: replacements.length,
+    skipped,
+  };
 }
 
 /**
@@ -690,7 +1018,7 @@ export function rewriteAttachmentRefs(
       continue;
     }
     const masked = maskInlineCode(line.text);
-    for (const dest of findImageDestinations(masked, line.text)) {
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
       const unwrapped = unwrapAngleBrackets(dest.rawDest);
       if (
         unwrapped.length === 0 ||
@@ -736,18 +1064,7 @@ export function rewriteAttachmentRefs(
     }
   }
 
-  if (replacements.length === 0) {
-    return { text, count: 0 };
-  }
-
-  let out = "";
-  let cursor = 0;
-  for (const edit of replacements) {
-    out += text.slice(cursor, edit.from) + edit.insert;
-    cursor = edit.to;
-  }
-  out += text.slice(cursor);
-  return { text: out, count: replacements.length };
+  return { text: applyReplacements(text, replacements), count: replacements.length };
 }
 
 /** Human-readable reason label for an unresolved attachment reference. */

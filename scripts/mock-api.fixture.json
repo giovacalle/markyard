@@ -12,7 +12,8 @@
     "_attachments/my shot.png": {
       "base64": "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAN0lEQVR4nO3OQQ0AMAgEMAzgGwETPBccjyYV0Oo3p1R8ICQkJJQeCAkJCaUHQkJCQumBkJDQsg9CavZbaBiv/gAAAABJRU5ErkJggg=="
     },
-    "Notes/Images.md": "# Relative Attachment References\n\nRelative path:\n\n![Pixel](../_attachments/pixel.png)\n\nAngle-bracket spaced path:\n\n![My Shot](<../_attachments/my shot.png>)\n\nVault-root path:\n\n![Rooted Pixel](/_attachments/pixel.png)\n\nLegacy Drive ID URL:\n\n![Legacy Pixel](/api/files/fixture-4/blob)\n\nBroken reference:\n\n![Missing Image](../_attachments/missing.png)\n",
-    "_styles/look.md": "# Fixture Theme\n\nApplies a warm amber accent so custom CSS loading is easy to verify under strict CSP.\n\n```css\n:root {\n  --markyard-accent: #b45309;\n}\n\n:root.dark {\n  --markyard-accent: #f59e0b;\n}\n```\n"
+    "Notes/Images.md": "# Relative Attachment References\n\nRelative path:\n\n![Pixel](../_attachments/pixel.png)\n\nAngle-bracket spaced path:\n\n![My Shot](<../_attachments/my shot.png>)\n\nVault-root path:\n\n![Rooted Pixel](/_attachments/pixel.png)\n\nLegacy Drive ID URL:\n\n![Legacy Pixel](/api/files/fixture-4/blob)\n\nObsidian image embed:\n\n![[pixel.png]]\n\nObsidian image embed with width:\n\n![[pixel.png|300]]\n\nBroken Obsidian image embed:\n\n![[missing.png]]\n\nBroken reference:\n\n![Missing Image](../_attachments/missing.png)\n\nRelative note link:\n\n[Welcome](../Welcome.md)\n\nBroken relative note link:\n\n[Missing Note](../Missing.md)\n",
+    "_styles/look.md": "# Fixture Theme\n\nApplies a warm amber accent so custom CSS loading is easy to verify under strict CSP.\n\n```css\n:root {\n  --markyard-accent: #b45309;\n}\n\n:root.dark {\n  --markyard-accent: #f59e0b;\n}\n```\n",
+    "Notes/Embeds.md": "# Obsidian Image Embeds\n\nPlain embed:\n\n![[pixel.png]]\n\nEmbed with width:\n\n![[pixel.png|300]]\n\nMissing embed:\n\n![[missing.png]]\n"
   }
 }
