@@ -1475,7 +1475,7 @@ function SessionContent({
                     </button>
                     <kbd
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 font-sans text-[10px] font-medium text-neutral-500 pointer-coarse:hidden dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-500"
+                      className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 font-sans text-[10px] font-medium text-neutral-500 pointer-coarse:hidden dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400"
                     >
                       {modShortcut("K")}
                     </kbd>
@@ -1509,7 +1509,7 @@ function SessionContent({
                 <nav aria-label="Files" className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
                   {rootQuery.data !== undefined && (
                     <div className="mb-1 flex items-center justify-between px-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-500">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
                         Files
                       </span>
                       <div className="flex items-center gap-0.5">
