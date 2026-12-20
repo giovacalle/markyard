@@ -237,6 +237,11 @@ export interface VaultStoreService {
     change: ItemChange,
     options?: FolderUpdateOptions,
   ) => Effect.Effect<FolderStep<Node>, StoreFailure | InvalidRequest | NameExists | Conflict>;
+  readonly releaseFolderClaim: (
+    id: string,
+    change: ItemChange,
+    idempotencyKey: string,
+  ) => Effect.Effect<void, StoreFailure | InvalidRequest>;
   readonly trash: (
     id: string,
     options?: TrashOptions,

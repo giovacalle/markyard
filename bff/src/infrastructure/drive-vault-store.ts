@@ -153,6 +153,7 @@ export const driveVaultStore = (
                   Effect.map((value) => ({ done: true as const, value })),
                 ),
               ),
+        releaseFolderClaim: () => Effect.void,
         trash: (id, options) =>
           options?.cursor !== undefined
             ? Effect.fail(invalidRequest("Invalid continuation cursor."))

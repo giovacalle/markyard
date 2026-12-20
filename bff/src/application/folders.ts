@@ -188,6 +188,41 @@ const rename = (
     return yield* store.updateFolder(id, { name }, { idempotencyKey });
   });
 
+/**
+ * `POST /api/folders/{id}/release-claim`: release an empty destination marker left behind by a
+ * cancelled or retargeted folder rename or move. Runs pure validation only so Drive makes zero
+ * upstream calls.
+ */
+export const releaseClaim = (
+  rootFolderId: string,
+  id: string,
+  body: Uint8Array,
+  idempotencyKey?: string,
+): FolderEffect<void, StoreFailure | InvalidRequest> =>
+  Effect.gen(function* () {
+    if (!isValidId(id)) return yield* Effect.fail(notFound());
+    if (idempotencyKey === undefined || !isValidIdempotencyKey(idempotencyKey)) {
+      return yield* Effect.fail(invalidRequest(BAD_IDEMPOTENCY_KEY));
+    }
+    const patch = decodePatchBody(body);
+    if (patch.kind === "rename") {
+      if (id === rootFolderId) {
+        return yield* Effect.fail(invalidRequest("The root folder cannot be renamed."));
+      }
+      const name = yield* folderName(body);
+      return yield* (yield* VaultStore).releaseFolderClaim(id, { name }, idempotencyKey);
+    }
+    if (id === rootFolderId) return yield* Effect.fail(invalidMove(ROOT_MOVE));
+    if (patch.kind === "invalid") return yield* badMoveBody();
+    yield* checkDestinationId(patch.parentId);
+    const name = patch.name === undefined ? undefined : yield* validFolderName(patch.name);
+    return yield* (yield* VaultStore).releaseFolderClaim(
+      id,
+      { name, move: { to: patch.parentId, from: [] } },
+      idempotencyKey,
+    );
+  });
+
 /** `DELETE /api/folders/{id}`: move a folder (and its contents) to the trash. */
 export const remove = (
   rootFolderId: string,

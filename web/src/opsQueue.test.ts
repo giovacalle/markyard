@@ -17,6 +17,7 @@ import {
   readAllPendingOps,
   readCachedFile,
   readCachedVaultIndex,
+  readClaimReleases,
   readPendingWrite,
   upsertPendingWrite,
   writeCachedFile,
@@ -2088,5 +2089,513 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     expect(await readAllPendingOps()).toEqual([]);
     d2.opsQueue.dispose();
     d2.syncQueue.dispose();
+  });
+});
+
+function installFakeWebLocks(): { restore: () => void; isHeld: (name: string) => boolean } {
+  const queues = new Map<string, Promise<void>>();
+  const held = new Set<string>();
+  const fakeLocks = {
+    request<T>(name: string, callback: (lock: { name: string; mode: string }) => Promise<T> | T) {
+      const prev = queues.get(name) ?? Promise.resolve();
+      let release!: () => void;
+      const mine = new Promise<void>((r) => {
+        release = r;
+      });
+      queues.set(name, mine);
+      return prev.then(async () => {
+        held.add(name);
+        try {
+          return await callback({ name, mode: "exclusive" });
+        } finally {
+          held.delete(name);
+          if (queues.get(name) === mine) {
+            queues.delete(name);
+          }
+          release();
+        }
+      });
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: fakeLocks,
+  });
+  return {
+    isHeld: (name) => held.has(name),
+    restore: () => {
+      if (original !== undefined) {
+        Object.defineProperty(navigator, "locks", original);
+      } else {
+        Reflect.deleteProperty(navigator, "locks");
+      }
+    },
+  };
+}
+
+describe("S3 one tab per op (#145)", () => {
+  it("blocks a second tab while h1 hangs and during remap before checkpoint clear, then skips the completed op", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const locks = installFakeWebLocks();
+    const h1 = makeHarness();
+    const h2 = makeHarness();
+    try {
+      h1.opsQueue.setBackend("s3");
+      h2.opsQueue.setBackend("s3");
+
+      const proj = makeNode("s3:proj", "Projects", "folder");
+      h1.queryClient.setQueryData(childrenKey("root"), [proj]);
+      h2.queryClient.setQueryData(childrenKey("root"), [proj]);
+      await writeCachedFolder("root", [proj]);
+
+      const patchCursors: Array<string | null> = [];
+      const batchReached = deferred<void>();
+      const releaseBatch = deferred<void>();
+      const vaultIndexReached = deferred<void>();
+      const releaseVaultIndex = deferred<void>();
+
+      server.use(
+        http.patch("/api/folders/s3%3Aproj", async ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          patchCursors.push(cursor);
+          if (cursor === null) {
+            return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+          }
+          if (patchCursors.length === 2) {
+            batchReached.resolve();
+            await releaseBatch.promise;
+          }
+          return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+        }),
+        http.get("/api/vault/index", async () => {
+          vaultIndexReached.resolve();
+          await releaseVaultIndex.promise;
+          return HttpResponse.json({
+            rootId: "root",
+            folders: [
+              { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+            ],
+            files: [],
+          });
+        }),
+      );
+
+      const h1Rename = h1.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+      await batchReached.promise;
+
+      // h1 has persisted the c0 checkpoint and is hanging on its batch PATCH.
+      const stored = await readAllPendingOps();
+      expect(stored).toHaveLength(1);
+      const lockName = `markyard-op:${stored[0]!.opId}`;
+      expect(locks.isHeld(lockName)).toBe(true);
+      expect(patchCursors).toEqual([null, "c0"]);
+
+      // Start h2 draining the same IndexedDB while h1 hangs.
+      const h2Flush = h2.opsQueue.flushAll({ force: true });
+      await new Promise((r) => setTimeout(r, 25));
+
+      // h2 must have sent 0 PATCH while h1 hangs.
+      expect(patchCursors).toEqual([null, "c0"]);
+
+      // Resolve h1's final 200 response: right after the response (before h1 finishes remap /
+      // clears its checkpoint), h2 must still send 0 PATCH and the lock stays held by h1.
+      releaseBatch.resolve();
+      expect(patchCursors).toEqual([null, "c0"]);
+      await vaultIndexReached.promise;
+      await new Promise((r) => setTimeout(r, 25));
+      expect(locks.isHeld(lockName)).toBe(true);
+      expect(patchCursors).toEqual([null, "c0"]);
+
+      // Let h1 finish remap, then wait for both tabs.
+      releaseVaultIndex.resolve();
+      const res = await h1Rename;
+      await h2Flush;
+
+      expect(res.status).toBe("synced");
+      expect(patchCursors).toEqual([null, "c0"]);
+      expect(locks.isHeld(lockName)).toBe(false);
+      expect(await readAllPendingOps()).toEqual([]);
+      expect(h2.opsQueue.getSnapshot().ops).toEqual([]);
+    } finally {
+      h1.opsQueue.dispose();
+      h1.syncQueue.dispose();
+      h2.opsQueue.dispose();
+      h2.syncQueue.dispose();
+      locks.restore();
+    }
+  });
+
+  it("releases the online lock before queueing on transient failure so flushAll does not self-deadlock", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const locks = installFakeWebLocks();
+    const h1 = makeHarness();
+    try {
+      h1.opsQueue.setBackend("s3");
+      const proj = makeNode("s3:proj", "Projects", "folder");
+      h1.queryClient.setQueryData(childrenKey("root"), [proj]);
+      await writeCachedFolder("root", [proj]);
+
+      let failBatches = 4;
+      server.use(
+        http.patch("/api/folders/s3%3Aproj", ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          if (cursor === null) {
+            return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+          }
+          if (failBatches > 0) {
+            failBatches -= 1;
+            return HttpResponse.json({ code: "upstream_error", message: "boom" }, { status: 502 });
+          }
+          return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+        }),
+        http.get("/api/vault/index", () =>
+          HttpResponse.json({
+            rootId: "root",
+            folders: [
+              { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+            ],
+            files: [],
+          }),
+        ),
+      );
+
+      const res = await h1.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+      expect(res.status).toBe("queued");
+      const stored = await readAllPendingOps();
+      expect(stored).toHaveLength(1);
+      expect(locks.isHeld(`markyard-op:${stored[0]!.opId}`)).toBe(false);
+
+      await h1.opsQueue.flushAll({ force: true });
+      expect(await readAllPendingOps()).toEqual([]);
+    } finally {
+      h1.opsQueue.dispose();
+      h1.syncQueue.dispose();
+      locks.restore();
+    }
+  });
+});
+
+describe("S3 ghost-claim release (#145)", () => {
+  type Event =
+    | { kind: "patch"; cursor: string | null; key: string | null; body: unknown }
+    | { kind: "release"; id: string; key: string | null; body: unknown }
+    | { kind: "delete"; id: string };
+
+  const PROJ = makeNode("s3:proj", "Projects", "folder");
+  const VAULT_INDEX = {
+    rootId: "root",
+    folders: [
+      { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+      { id: "s3:other", name: "Other", parentId: "root", modifiedTime: MODIFIED },
+      { id: "s3:archive", name: "Archive", parentId: "root", modifiedTime: MODIFIED },
+    ],
+    files: [],
+  };
+
+  async function setup() {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const h = makeHarness();
+    h.opsQueue.setBackend("s3");
+    const archive = makeNode("s3:archive", "Archive", "folder");
+    h.queryClient.setQueryData(childrenKey("root"), [PROJ, archive]);
+    await writeCachedFolder("root", [PROJ, archive]);
+    return h;
+  }
+
+  function dispose(h: ReturnType<typeof makeHarness>) {
+    h.opsQueue.dispose();
+    h.syncQueue.dispose();
+  }
+
+  /** Records every folder request; `planReply` decides each PATCH answer. */
+  function recordFolderRequests(
+    events: Event[],
+    planReply: (cursor: string | null, body: unknown) => Promise<Response> | Response,
+    releaseStatus: () => number = () => 204,
+  ) {
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        const body = await request.json();
+        events.push({ kind: "patch", cursor, key: request.headers.get("Idempotency-Key"), body });
+        return planReply(cursor, body);
+      }),
+      http.post("/api/folders/:id/release-claim", async ({ request, params }) => {
+        events.push({
+          kind: "release",
+          id: String(params.id),
+          key: request.headers.get("Idempotency-Key"),
+          body: await request.json(),
+        });
+        const status = releaseStatus();
+        return status === 204
+          ? new HttpResponse(null, { status })
+          : HttpResponse.json({ code: "upstream_error", message: "boom" }, { status });
+      }),
+      http.delete("/api/folders/:id", ({ params }) => {
+        events.push({ kind: "delete", id: String(params.id) });
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get("/api/vault/index", () => HttpResponse.json(VAULT_INDEX)),
+    );
+  }
+
+  const lostPlan = () =>
+    HttpResponse.json({ code: "upstream_error", message: "lost 202" }, { status: 502 });
+
+  async function seedRename(name: string, sentPlan?: { name: string }): Promise<string> {
+    const opId = makeOpId();
+    const now = Date.now();
+    await enqueueOrCoalesceOp({
+      opId,
+      kind: "rename_folder",
+      targetId: "s3:proj",
+      targetName: name,
+      name,
+      previousName: "Projects",
+      idempotencyKey: opId,
+      ...(sentPlan !== undefined ? { sentPlan: { targetId: "s3:proj", body: sentPlan } } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return opId;
+  }
+
+  it("sends one release with the sent body and key before the DELETE when a delete cancels a sent rename", async () => {
+    const h = await setup();
+    try {
+      const events: Event[] = [];
+      recordFolderRequests(events, lostPlan);
+
+      const queued = await h.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+      expect(queued.status).toBe("queued");
+      const [op] = await readAllPendingOps();
+      expect(op).toMatchObject({
+        kind: "rename_folder",
+        sentPlan: { targetId: "s3:proj", body: { name: "Renamed" } },
+      });
+
+      await h.opsQueue.deleteFolder("s3:proj", "root", PROJ);
+      await h.opsQueue.flushAll({ force: true });
+
+      const tail = events.filter((e) => e.kind !== "patch");
+      expect(tail).toEqual([
+        { kind: "release", id: "s3:proj", key: op!.opId, body: { name: "Renamed" } },
+        { kind: "delete", id: "s3:proj" },
+      ]);
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
+  });
+
+  it("sends one release with the move body when a sent folder move is discarded", async () => {
+    const h = await setup();
+    try {
+      const events: Event[] = [];
+      recordFolderRequests(events, lostPlan);
+
+      const queued = await h.opsQueue.moveNode({
+        id: "s3:proj",
+        kind: "folder",
+        toParentId: "s3:archive",
+        fromParentId: "root",
+      });
+      expect(queued.status).toBe("queued");
+      const [op] = await readAllPendingOps();
+
+      await h.opsQueue.discardOp(op!.opId);
+      await h.opsQueue.flushAll({ force: true });
+
+      expect(events.filter((e) => e.kind === "release")).toEqual([
+        { kind: "release", id: "s3:proj", key: op!.opId, body: { parentId: "s3:archive" } },
+      ]);
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
+  });
+
+  it("sends no release for an op whose plan was never sent", async () => {
+    const h = await setup();
+    try {
+      const events: Event[] = [];
+      recordFolderRequests(events, lostPlan);
+      const opId = await seedRename("Renamed");
+
+      await h.opsQueue.discardOp(opId);
+      await h.opsQueue.flushAll({ force: true });
+
+      expect(events).toEqual([]);
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
+  });
+
+  it("keeps an offline release persisted and sends it once from a reloaded queue", async () => {
+    const h1 = await setup();
+    const events: Event[] = [];
+    recordFolderRequests(events, lostPlan);
+    let opId: string;
+    try {
+      await h1.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+      opId = (await readAllPendingOps())[0]!.opId;
+      const before = events.length;
+
+      setOnline(false);
+      await h1.opsQueue.discardOp(opId);
+      await new Promise((r) => setTimeout(r, 25));
+
+      expect(events.length).toBe(before);
+      expect(await readClaimReleases()).toMatchObject([
+        { opId, idempotencyKey: opId, targetId: "s3:proj", body: { name: "Renamed" } },
+      ]);
+    } finally {
+      dispose(h1);
+    }
+
+    const h2 = makeHarness();
+    try {
+      h2.opsQueue.setBackend("s3");
+      setOnline(true);
+      await h2.opsQueue.flushAll({ force: true });
+
+      expect(events.filter((e) => e.kind === "release")).toEqual([
+        { kind: "release", id: "s3:proj", key: opId, body: { name: "Renamed" } },
+      ]);
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h2);
+    }
+  });
+
+  it("records a release when a sent rename is retargeted and still sends it after the new plan gets a cursor", async () => {
+    const h = await setup();
+    try {
+      const opId = await seedRename("Renamed", { name: "Renamed" });
+      const now = Date.now();
+      const retarget = await enqueueOrCoalesceOp({
+        opId: makeOpId(),
+        kind: "rename_folder",
+        targetId: "s3:proj",
+        targetName: "Other",
+        name: "Other",
+        previousName: "Renamed",
+        createdAt: now,
+        updatedAt: now,
+      });
+      expect(retarget.claimReleases).toMatchObject([
+        { opId, idempotencyKey: opId, targetId: "s3:proj", body: { name: "Renamed" } },
+      ]);
+      expect(retarget.activeOp).toMatchObject({ opId, name: "Other" });
+      expect(retarget.activeOp).not.toHaveProperty("sentPlan");
+
+      const events: Event[] = [];
+      let releaseAttempts = 0;
+      recordFolderRequests(
+        events,
+        (cursor) =>
+          cursor === null
+            ? HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 })
+            : HttpResponse.json(makeNode("s3:other", "Other", "folder"), { status: 200 }),
+        () => {
+          releaseAttempts += 1;
+          return releaseAttempts === 1 ? 502 : 204;
+        },
+      );
+
+      await h.opsQueue.flushAll({ force: true });
+
+      const kinds = events.map((e) => (e.kind === "patch" ? `patch:${e.cursor}` : e.kind));
+      expect(kinds).toEqual(["release", "patch:null", "patch:c0", "release"]);
+      expect(events.filter((e) => e.kind === "release")).toEqual([
+        { kind: "release", id: "s3:proj", key: opId, body: { name: "Renamed" } },
+        { kind: "release", id: "s3:proj", key: opId, body: { name: "Renamed" } },
+      ]);
+      expect(await readClaimReleases()).toEqual([]);
+      expect(await readAllPendingOps()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
+  });
+
+  it("never releases a claim the in-flight plan obtained a cursor for after a discard", async () => {
+    const h = await setup();
+    try {
+      const opId = await seedRename("Renamed");
+      const planReached = deferred<void>();
+      const releasePlan = deferred<void>();
+      const events: Event[] = [];
+      recordFolderRequests(events, async (cursor) => {
+        if (cursor === null) {
+          planReached.resolve();
+          await releasePlan.promise;
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+      });
+
+      const flush = h.opsQueue.flushAll({ force: true });
+      await planReached.promise;
+      await h.opsQueue.discardOp(opId);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(events.filter((e) => e.kind === "release")).toEqual([]);
+      expect(await readClaimReleases()).toHaveLength(1);
+
+      releasePlan.resolve();
+      await flush;
+      await h.opsQueue.flushAll({ force: true });
+
+      expect(events.filter((e) => e.kind === "release")).toEqual([]);
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
+  });
+
+  it("sends exactly one release after an in-flight plan discarded mid-request fails transiently", async () => {
+    const h = await setup();
+    try {
+      const opId = await seedRename("Renamed");
+      const planReached = deferred<void>();
+      const releasePlan = deferred<void>();
+      const events: Event[] = [];
+      let planAttempts = 0;
+      recordFolderRequests(events, async () => {
+        planAttempts += 1;
+        if (planAttempts === 1) {
+          planReached.resolve();
+          await releasePlan.promise;
+        }
+        return lostPlan();
+      });
+
+      const flush = h.opsQueue.flushAll({ force: true });
+      await planReached.promise;
+      await h.opsQueue.discardOp(opId);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(events.filter((e) => e.kind === "release")).toEqual([]);
+
+      releasePlan.resolve();
+      await flush;
+      await h.opsQueue.flushAll({ force: true });
+
+      const kinds = events.map((e) => e.kind);
+      expect(kinds).toEqual(["patch", "patch", "patch", "patch", "release"]);
+      expect(events.at(-1)).toEqual({
+        kind: "release",
+        id: "s3:proj",
+        key: opId,
+        body: { name: "Renamed" },
+      });
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
   });
 });

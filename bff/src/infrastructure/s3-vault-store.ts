@@ -71,6 +71,7 @@ import {
 import {
   isLiveFolderItem,
   type AttachmentRecord,
+  type ItemChange,
   type VaultCapabilities,
   type VaultItem,
 } from "../domain/vault.ts";
@@ -187,6 +188,32 @@ export const s3VaultStore = (
         const resolved = yield* resolveAny(id);
         if (resolved.relPath === "") return yield* Effect.fail(notFound());
         return resolved;
+      });
+
+    const resolveFolderDestination = (
+      id: string,
+      change: ItemChange,
+    ): Effect.Effect<
+      {
+        readonly acctPrefix: string;
+        readonly sourceRel: string;
+        readonly newName: string;
+        readonly destRel: string;
+      },
+      StoreFailure
+    > =>
+      Effect.gen(function* () {
+        const { prefix: acctPrefix, relPath: sourceRel } = yield* resolveNonRoot(id);
+        const newName = change.name ?? baseNameOfRelPath(sourceRel);
+        const destParentRel =
+          change.move === undefined
+            ? parentRelPath(sourceRel)
+            : (yield* resolveAny(change.move.to)).relPath;
+        const destRel = joinRelPath(destParentRel, newName);
+        if (destRel === undefined || isHiddenPath(destRel)) {
+          return yield* Effect.fail(notFound());
+        }
+        return { acctPrefix, sourceRel, newName, destRel };
       });
 
     const listChildrenImpl = (
@@ -833,16 +860,10 @@ export const s3VaultStore = (
       updateFolder: (id, change, options) =>
         run(
           Effect.gen(function* () {
-            const { prefix: acctPrefix, relPath: sourceRel } = yield* resolveNonRoot(id);
-            const newName = change.name ?? baseNameOfRelPath(sourceRel);
-            const destParentRel =
-              change.move === undefined
-                ? parentRelPath(sourceRel)
-                : (yield* resolveAny(change.move.to)).relPath;
-            const destRel = joinRelPath(destParentRel, newName);
-            if (destRel === undefined || isHiddenPath(destRel)) {
-              return yield* Effect.fail(notFound());
-            }
+            const { acctPrefix, sourceRel, newName, destRel } = yield* resolveFolderDestination(
+              id,
+              change,
+            );
             if (options?.sourceMissing) {
               if (
                 destRel === sourceRel ||
@@ -955,6 +976,31 @@ export const s3VaultStore = (
                 modifiedTime: step.modifiedTime,
               },
             };
+          }),
+        ),
+
+      releaseFolderClaim: (id, change, idempotencyKey) =>
+        run(
+          Effect.gen(function* () {
+            const { acctPrefix, sourceRel, destRel } = yield* resolveFolderDestination(id, change);
+            if (destRel === sourceRel || destRel.startsWith(`${sourceRel}/`)) {
+              return yield* Effect.fail(invalidMove(CYCLE));
+            }
+            const expectedClaim = yield* folderClaim(idempotencyKey, sourceRel);
+            const destPrefix = `${acctPrefix}${destRel}/`;
+            const destMarker = yield* headOrUndefined(destPrefix);
+            if (destMarker === undefined || destMarker.metadata[CLAIM_META_KEY] !== expectedClaim) {
+              return;
+            }
+            const page = yield* S3.listObjectsV2(config, destPrefix, { maxKeys: 2 });
+            if (
+              !page.isTruncated &&
+              page.commonPrefixes.length === 0 &&
+              page.contents.length === 1 &&
+              page.contents[0]!.key === destPrefix
+            ) {
+              yield* S3.deleteObject(config, destPrefix);
+            }
           }),
         ),
 

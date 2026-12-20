@@ -621,9 +621,11 @@ describe("Settings dialog", () => {
       resolveClear();
     });
     expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
-    expect(document.activeElement).toBe(
-      within(dialog).getByRole("button", { name: "Clear local cache" }),
-    );
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole("button", { name: "Clear local cache" }),
+      );
+    });
   });
 
   it("does not steal focus when focus moves outside Local cache while clearing", async () => {

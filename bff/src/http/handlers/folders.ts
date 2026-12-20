@@ -64,6 +64,17 @@ export const FoldersLive = HttpApiBuilder.group(Api, "folders", (handlers) =>
         return step.done ? step.value : batchAccepted(step.cursor, step.processed);
       }),
     )
+    .handleRaw("releaseFolderClaim", () =>
+      Effect.gen(function* () {
+        const { session, rootFolderId } = yield* vaultAccess;
+        const id = yield* pathId(PREFIX, "/release-claim");
+        const idempotencyKey = yield* requestHeader("idempotency-key");
+        yield* Folders.releaseClaim(rootFolderId, id, yield* bodyBytes, idempotencyKey).pipe(
+          withVault(session),
+        );
+        return undefined;
+      }),
+    )
     .handle("deleteFolder", () =>
       Effect.gen(function* () {
         const { session, rootFolderId } = yield* vaultAccess;

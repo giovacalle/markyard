@@ -2145,3 +2145,419 @@ describe("S3 batched folder operations (#118)", () => {
     ).toBe("from-slot-a");
   });
 });
+
+describe("S3 folder claim release (#145)", () => {
+  const noS3Writes = (s3: FakeS3, since: number) =>
+    s3.calls.slice(since).filter((c) => c.method === "PUT" || c.method === "DELETE");
+
+  it("releases_an_empty_ghost_destination_left_by_a_lost_plan_202", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/from-a.md`, "from-a");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const aId = pathId("Vault/A");
+    const key = "op-key-ghost-1111";
+    const body = JSON.stringify({ name: "B" });
+
+    // Plan claims B/ with key, but its 202 response is lost.
+    const lostPlan = await send(
+      request("PATCH", `/api/folders/${aId}`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": key },
+        body,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(lostPlan.status).toBe(202);
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(true);
+
+    const callsBefore = s3.calls.length;
+    const release = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": key },
+        body,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(release.status).toBe(204);
+    expect(s3.calls.length - callsBefore).toBeLessThanOrEqual(3);
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(false);
+    expect(new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/A/from-a.md`)!.bytes)).toBe(
+      "from-a",
+    );
+  });
+
+  it("releases_an_empty_ghost_destination_for_a_move_body", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/doc.md`, "doc");
+    await s3.seed(`${PREFIX}/Vault/Dest/`, "");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const aId = pathId("Vault/A");
+    const destParentId = pathId("Vault/Dest");
+    const key = "op-key-move-1111";
+    const body = JSON.stringify({ parentId: destParentId });
+
+    const lostPlan = await send(
+      request("PATCH", `/api/folders/${aId}`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": key },
+        body,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(lostPlan.status).toBe(202);
+    expect(s3.objects.has(`${PREFIX}/Vault/Dest/A/`)).toBe(true);
+
+    const callsBefore = s3.calls.length;
+    const release = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": key },
+        body,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(release.status).toBe(204);
+    expect(s3.calls.length - callsBefore).toBeLessThanOrEqual(3);
+    expect(s3.objects.has(`${PREFIX}/Vault/Dest/A/`)).toBe(false);
+    expect(s3.objects.has(`${PREFIX}/Vault/Dest/`)).toBe(true);
+    expect(new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/A/doc.md`)!.bytes)).toBe("doc");
+  });
+
+  it("keeps_unclaimed_empty_user_folder_untouched", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/B/`, "");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const callsBefore = s3.calls.length;
+    const release = await send(
+      request("POST", `/api/folders/${pathId("Vault/A")}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-unclaimed-1" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(release.status).toBe(204);
+    expect(noS3Writes(s3, callsBefore)).toEqual([]);
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(true);
+  });
+
+  it("keeps_destination_untouched_when_key_does_not_match", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/B/`, "", {
+      metadata: { "markyard-claim": await claimFor("op-key-owner-1111", "Vault/A") },
+    });
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const callsBefore = s3.calls.length;
+    const release = await send(
+      request("POST", `/api/folders/${pathId("Vault/A")}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-other-2222" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(release.status).toBe(204);
+    expect(noS3Writes(s3, callsBefore)).toEqual([]);
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(true);
+  });
+
+  it("keeps_destination_untouched_when_same_key_belongs_to_another_source", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/Other/`, "");
+    await s3.seed(`${PREFIX}/Vault/B/`, "", {
+      metadata: { "markyard-claim": await claimFor("op-key-shared-1111", "Vault/Other") },
+    });
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const callsBefore = s3.calls.length;
+    const release = await send(
+      request("POST", `/api/folders/${pathId("Vault/A")}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-shared-1111" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(release.status).toBe(204);
+    expect(noS3Writes(s3, callsBefore)).toEqual([]);
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(true);
+  });
+
+  it("keeps_non_empty_destination_untouched", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/B/`, "", {
+      metadata: { "markyard-claim": await claimFor("op-key-nonempty-1", "Vault/A") },
+    });
+    await s3.seed(`${PREFIX}/Vault/B/user.md`, "important");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const callsBefore = s3.calls.length;
+    const release = await send(
+      request("POST", `/api/folders/${pathId("Vault/A")}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-nonempty-1" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(release.status).toBe(204);
+    expect(noS3Writes(s3, callsBefore)).toEqual([]);
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(true);
+    expect(new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/B/user.md`)!.bytes)).toBe(
+      "important",
+    );
+  });
+
+  it("never_touches_matching_claim_under_another_account_prefix", async () => {
+    const s3 = new FakeS3();
+    const otherPrefix = "vaults/other@example.com";
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${otherPrefix}/Vault/B/`, "", {
+      metadata: { "markyard-claim": await claimFor("op-key-cross-1111", "Vault/A") },
+    });
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const callsBefore = s3.calls.length;
+    const release = await send(
+      request("POST", `/api/folders/${pathId("Vault/A")}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-cross-1111" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(release.status).toBe(204);
+    expect(noS3Writes(s3, callsBefore)).toEqual([]);
+    expect(s3.objects.has(`${otherPrefix}/Vault/B/`)).toBe(true);
+  });
+
+  it("rejects_root_folder_rename_and_move_without_s3_writes", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/Sub/`, "");
+    const rootId = pathId("Vault");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: rootId,
+      iat: NOW,
+      ep: 0,
+    });
+
+    const renameRoot = await send(
+      request("POST", `/api/folders/${rootId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-root-1111" },
+        body: JSON.stringify({ name: "Renamed" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(renameRoot.status).toBe(400);
+    expect((await renameRoot.json()) as { code: string }).toMatchObject({
+      code: "invalid_request",
+    });
+
+    const moveRoot = await send(
+      request("POST", `/api/folders/${rootId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-root-1111" },
+        body: JSON.stringify({ parentId: pathId("Vault/Sub") }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(moveRoot.status).toBe(400);
+    expect((await moveRoot.json()) as { code: string }).toMatchObject({ code: "invalid_move" });
+    expect(noS3Writes(s3, 0)).toEqual([]);
+  });
+
+  it("rejects_hidden_destinations_with_404_and_no_s3_writes", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const aId = pathId("Vault/A");
+
+    for (const body of [
+      JSON.stringify({ name: ".trash" }),
+      JSON.stringify({ name: ".markyard" }),
+      JSON.stringify({ parentId: pathId("Vault/.trash") }),
+      JSON.stringify({ parentId: pathId("Vault/.markyard/sub") }),
+    ]) {
+      const res = await send(
+        request("POST", `/api/folders/${aId}/release-claim`, {
+          cookie,
+          headers: { "content-type": "application/json", "idempotency-key": "op-key-hidden-1" },
+          body,
+        }),
+        { env: s3Env(), upstream: s3 },
+      );
+      expect(res.status, body).toBe(404);
+      expect((await res.json()) as { code: string }).toMatchObject({ code: "not_found" });
+    }
+    expect(noS3Writes(s3, 0)).toEqual([]);
+  });
+
+  it("rejects_same_path_and_cycle_destinations_with_400_invalid_move_and_no_s3_writes", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/Sub/`, "");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const aId = pathId("Vault/A");
+
+    const samePath = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-same-1111" },
+        body: JSON.stringify({ name: "A" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(samePath.status).toBe(400);
+    expect((await samePath.json()) as { code: string }).toMatchObject({ code: "invalid_move" });
+
+    const underSelf = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-cycle-111" },
+        body: JSON.stringify({ parentId: pathId("Vault/A/Sub") }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(underSelf.status).toBe(400);
+    expect((await underSelf.json()) as { code: string }).toMatchObject({ code: "invalid_move" });
+    expect(noS3Writes(s3, 0)).toEqual([]);
+  });
+
+  it("rejects_invalid_id_missing_or_invalid_key_and_bad_body_without_s3_writes", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+    const aId = pathId("Vault/A");
+
+    const badId = await send(
+      request("POST", "/api/folders/bad!id/release-claim", {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-valid-111" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(badId.status).toBe(404);
+
+    const missingKey = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(missingKey.status).toBe(400);
+    expect((await missingKey.json()) as { code: string }).toMatchObject({
+      code: "invalid_request",
+    });
+
+    const invalidKey = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "bad key!" },
+        body: JSON.stringify({ name: "B" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(invalidKey.status).toBe(400);
+    expect((await invalidKey.json()) as { code: string }).toMatchObject({
+      code: "invalid_request",
+    });
+
+    const badBody = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-valid-111" },
+        body: "{not-json",
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(badBody.status).toBe(400);
+    expect((await badBody.json()) as { code: string }).toMatchObject({
+      code: "invalid_request",
+    });
+
+    const badMoveBody = await send(
+      request("POST", `/api/folders/${aId}/release-claim`, {
+        cookie,
+        headers: { "content-type": "application/json", "idempotency-key": "op-key-valid-111" },
+        body: JSON.stringify({ parentId: 123 }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(badMoveBody.status).toBe(400);
+    expect((await badMoveBody.json()) as { code: string }).toMatchObject({
+      code: "invalid_request",
+    });
+
+    expect(noS3Writes(s3, 0)).toEqual([]);
+  });
+});
