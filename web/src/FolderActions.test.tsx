@@ -375,6 +375,63 @@ describe("folder actions popover and dialogs", () => {
     expect(folderDialog).toHaveTextContent(/Google Drive Trash/i);
   });
 
+  it("names .trash instead of Google Drive Trash for note and folder deletes on S3", async () => {
+    signedInWithRoot(
+      [node("dir-1", "Projects", "folder"), node("file-1", "readme.md", "markdown")],
+      {
+        backend: "s3",
+        capabilities: {
+          revisions: false,
+          thumbnails: false,
+          fullTextSearch: false,
+          tags: true,
+          trash: true,
+          changes: "snapshot",
+        },
+      },
+    );
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+            { id: "dir-1", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [
+            {
+              id: "file-1",
+              name: "readme.md",
+              kind: "markdown",
+              parentId: "root-id",
+              modifiedTime: MODIFIED,
+            },
+          ],
+        }),
+      ),
+    );
+
+    render(<App />);
+    const fileLabel = await screen.findByText("readme.md");
+    fireEvent.contextMenu(fileLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const fileDialog = await screen.findByRole("dialog", { name: "Delete note" });
+    expect(fileDialog).toHaveTextContent(/Move readme\.md to \.trash\?/i);
+    expect(fileDialog).not.toHaveTextContent(/Drive/i);
+    fireEvent.click(within(fileDialog).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const folderLabel = screen.getByText("Projects");
+    fireEvent.contextMenu(folderLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const folderDialog = await screen.findByRole("dialog", { name: "Delete folder" });
+    expect(folderDialog).toHaveTextContent(/Move Projects to \.trash\?/i);
+    expect(folderDialog).toHaveTextContent(/moved to \.trash/i);
+    expect(folderDialog).not.toHaveTextContent(/Drive/i);
+  });
+
   it("shows progress and completes a multi-batch S3 folder rename", async () => {
     signedInWithRoot([node("s3-proj", "Projects", "folder")], {
       backend: "s3",

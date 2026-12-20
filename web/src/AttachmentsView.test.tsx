@@ -567,6 +567,26 @@ describe("AttachmentsPanel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Deleted “shared.png”.");
   });
 
+  it("names .trash instead of Drive Trash when deleting an attachment on S3", async () => {
+    const { deleted } = renderPanel({
+      backend: "s3",
+      capabilities: { ...DEFAULT_CAPABILITIES, trash: true },
+    });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete shared.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(dialog).toHaveTextContent(
+      "Move shared.png to .trash? You can recover it from storage later.",
+    );
+    expect(dialog).not.toHaveTextContent(/Drive/i);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move to .trash" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleted).toEqual(["img-c"]);
+    expect(screen.getByRole("status")).toHaveTextContent("Moved “shared.png” to .trash.");
+  });
+
   it("uses neutral storage wording for tag 404 and 429 errors on S3, keeping Drive wording on Drive", async () => {
     const submitTag = async () => {
       const info = await screen.findByRole("complementary", { name: "Attachment info" });

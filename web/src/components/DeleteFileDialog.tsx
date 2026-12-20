@@ -16,15 +16,17 @@ import {
   isUnauthenticated,
   type DriveNode,
 } from "../api";
-import { useCapabilities } from "../capabilities";
+import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { useOptionalOpsQueue } from "../opsQueue";
 
-function deleteErrorMessage(error: unknown): string {
+function deleteErrorMessage(error: unknown, driveWording: boolean): string {
   if (isUnauthenticated(error)) {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return driveWording
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "This note was already deleted.";
@@ -61,6 +63,7 @@ function OpenDeleteFileDialog({
   onDeleted: (fileId: string) => void;
 }) {
   const capabilities = useCapabilities();
+  const driveWording = usesDriveWording(useBackend());
   const opsQueue = useOptionalOpsQueue();
   const [pending, setPending] = useState(false);
 
@@ -104,7 +107,9 @@ function OpenDeleteFileDialog({
                   <span className="font-medium text-neutral-800 dark:text-neutral-200">
                     {file.name}
                   </span>{" "}
-                  to Google Drive Trash? You can restore it from Drive later.
+                  {driveWording
+                    ? "to Google Drive Trash? You can restore it from Drive later."
+                    : "to .trash? You can recover it from storage later."}
                 </>
               ) : (
                 <>
@@ -120,7 +125,7 @@ function OpenDeleteFileDialog({
 
           {mutation.error !== null && (
             <p className="text-sm text-red-600 dark:text-red-400" role="alert">
-              {deleteErrorMessage(mutation.error)}
+              {deleteErrorMessage(mutation.error, driveWording)}
             </p>
           )}
 
