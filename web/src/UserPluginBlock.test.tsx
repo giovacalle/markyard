@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { resolveFencePlugin } from "./components/fencePlugins";
 import { Preview } from "./components/Preview";
@@ -6,6 +7,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { PLUGIN_READY_TIMEOUT_MS, toUserFencePlugin } from "./components/UserPluginBlock";
 import type { InvalidPluginEntry, ValidPluginEntry } from "./pluginCatalog";
 import {
+  MAX_PLUGIN_TEXT_LENGTH,
   PLUGIN_PROTOCOL_VERSION,
   parseHostMessage,
   type HostToSandboxMessage,
@@ -353,7 +355,7 @@ describe("UserPluginBlock in Preview", () => {
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("ignores messages from other sources, malformed payloads, and propose in source-only mode", () => {
+  it("ignores messages from other sources, malformed payloads, and propose from a source-only plugin", () => {
     const entry = makePluginEntry({
       manifest: {
         name: "Hello",
@@ -361,7 +363,7 @@ describe("UserPluginBlock in Preview", () => {
         language: "hello",
         aliases: [],
         surfaces: ["preview"],
-        capabilities: ["source", "rewrite-own-fence"],
+        capabilities: ["source"],
       },
     });
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
@@ -407,7 +409,7 @@ describe("UserPluginBlock in Preview", () => {
     expect(iframe.style.height).toBe("");
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // Valid ready, followed by propose (ignored in #102 source-only mode).
+    // Valid ready, followed by propose from a source-only plugin (dropped).
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "mutated\n" });
     expect(iframe).not.toHaveAttribute("hidden");
@@ -727,5 +729,393 @@ describe("UserPluginBlock in Preview", () => {
     expect(fencePlugin.surfaces).toEqual(["preview"]);
     expect(resolveFencePlugin("multi", "preview", [fencePlugin])).toBe(fencePlugin);
     expect(resolveFencePlugin("multi", "live-preview", [fencePlugin])).toBeUndefined();
+  });
+});
+
+function EditablePreview({
+  initial,
+  onRewriteNote,
+}: {
+  initial: string;
+  onRewriteNote?: (next: string) => void;
+}) {
+  const [text, setText] = useState(initial);
+  return (
+    <Preview
+      text={text}
+      onRewriteNote={(next) => {
+        onRewriteNote?.(next);
+        setText(next);
+      }}
+    />
+  );
+}
+
+function makeRewritePluginEntry(overrides: Partial<ValidPluginEntry> = {}): ValidPluginEntry {
+  return makePluginEntry({
+    id: "plugin-counter",
+    fileName: "counter.md",
+    name: "Counter",
+    hash: HASH_B,
+    manifest: {
+      name: "Counter",
+      kind: "fence",
+      language: "counter",
+      aliases: [],
+      surfaces: ["preview"],
+      capabilities: ["source", "rewrite-own-fence"],
+    },
+    ...overrides,
+  });
+}
+
+describe("UserPluginBlock rewrite-own-fence proposals", () => {
+  it("a valid proposal from a rewrite-own-fence plugin saves the spliced note through onRewriteNote", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+    const note = "# Title\n\n```counter\n1\n```\n\nFooter  \n";
+
+    const { container } = render(<Preview text={note} onRewriteNote={onRewriteNote} />);
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    expect(sandbox.posted[0]).toMatchObject({ type: "init", rev: 0, source: "1\n" });
+
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith("# Title\n\n```counter\n2\n```\n\nFooter  \n");
+  });
+
+  it("preserves leading BOM, CRLF line endings, and only edits its own fence when two fences exist", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+    const note =
+      "\uFEFF---\r\ntitle: Dual\r\n---\r\n\r\n```counter\r\n1\r\n```\r\n\r\nBetween\r\n\r\n```counter\r\n1\r\n```\r\nAfter  \r\n";
+
+    const { container } = render(<Preview text={note} onRewriteNote={onRewriteNote} />);
+    const iframes = container.querySelectorAll("iframe");
+    expect(iframes).toHaveLength(2);
+    const first = attachFakeSandbox(iframes[0]);
+    const second = attachFakeSandbox(iframes[1]);
+    fireEvent.load(iframes[0]);
+    fireEvent.load(iframes[1]);
+    first.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    second.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    second.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\r\n" });
+
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith(
+      "\uFEFF---\r\ntitle: Dual\r\n---\r\n\r\n```counter\r\n1\r\n```\r\n\r\nBetween\r\n\r\n```counter\r\n2\r\n```\r\nAfter  \r\n",
+    );
+  });
+
+  it("after a saved proposal, sends update with the new source and rev+1 to the same iframe", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+
+    const { container } = render(
+      <EditablePreview initial={"Intro\n\n```counter\n0\n```\n"} onRewriteNote={onRewriteNote} />,
+    );
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "1\n" });
+
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenLastCalledWith("Intro\n\n```counter\n1\n```\n");
+    expect(container.querySelector("iframe")).toBe(iframe);
+    expect(sandbox.posted[1]).toEqual({
+      v: PLUGIN_PROTOCOL_VERSION,
+      type: "update",
+      rev: 1,
+      source: "1\n",
+    });
+
+    // A follow-up proposal with the updated rev saves and triggers rev 2.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 1 });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 1, body: "2\n" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(2);
+    expect(onRewriteNote).toHaveBeenLastCalledWith("Intro\n\n```counter\n2\n```\n");
+    expect(sandbox.posted[2]).toEqual({
+      v: PLUGIN_PROTOCOL_VERSION,
+      type: "update",
+      rev: 2,
+      source: "2\n",
+    });
+  });
+
+  it("normalizes non-empty proposals without a trailing newline, supports empty body, and skips no-op proposals", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+
+    const { container, unmount } = render(
+      <EditablePreview initial={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
+    );
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    // No-op (identical after normalization) does not call onRewriteNote.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "1" });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "1\n" });
+    expect(onRewriteNote).not.toHaveBeenCalled();
+
+    // Missing trailing newline on LF note gets "\n".
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenLastCalledWith("```counter\n2\n```\n");
+
+    // Empty body clears the fence without adding a blank line.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 1, body: "" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(2);
+    expect(onRewriteNote).toHaveBeenLastCalledWith("```counter\n```\n");
+    expect(sandbox.posted[2]).toEqual({
+      v: PLUGIN_PROTOCOL_VERSION,
+      type: "update",
+      rev: 2,
+      source: "",
+    });
+    unmount();
+
+    // Missing trailing newline on CRLF note preserves "\r\n".
+    const onRewriteCrlf = vi.fn();
+    const crlfView = render(
+      <Preview text={"```counter\r\n1\r\n```\r\n"} onRewriteNote={onRewriteCrlf} />,
+    );
+    const crlfFrame = crlfView.container.querySelector("iframe")!;
+    const crlfSandbox = attachFakeSandbox(crlfFrame);
+    fireEvent.load(crlfFrame);
+    crlfSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    crlfSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2" });
+    expect(onRewriteCrlf).toHaveBeenCalledWith("```counter\r\n2\r\n```\r\n");
+  });
+
+  it("drops proposals with a stale or mismatched rev after the fence is edited", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+
+    const { container, rerender } = render(
+      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
+    );
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    // External edit changes the fence content -> host posts update with rev 1.
+    rerender(<Preview text={"```counter\n99\n```\n"} onRewriteNote={onRewriteNote} />);
+    expect(sandbox.posted[1]).toEqual({
+      v: PLUGIN_PROTOCOL_VERSION,
+      type: "update",
+      rev: 1,
+      source: "99\n",
+    });
+
+    // Late proposal rendered from rev 0 is dropped, as is a future rev 2.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 2, body: "2\n" });
+    expect(onRewriteNote).not.toHaveBeenCalled();
+
+    // Proposal matching the current rev 1 is accepted.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 1, body: "100\n" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith("```counter\n100\n```\n");
+  });
+
+  it("drops a second proposal against a stale fence snapshot when spliceFence rejects it", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+    const initial = "```counter\n1\n```\n";
+
+    // Parent does not update `text` yet (e.g. save still in flight).
+    const { container, rerender } = render(
+      <Preview text={initial} onRewriteNote={onRewriteNote} />,
+    );
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenLastCalledWith("```counter\n2\n```\n");
+
+    // Second proposal before the note updates is rejected by spliceFence against latest.text.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "3\n" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+
+    // Even after an unrelated re-render with the same text, the accepted rewrite is not forgotten.
+    rerender(<Preview text={initial} onRewriteNote={onRewriteNote} />);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "4\n" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies a proposal after an edit outside the fence shifted its offsets without changing rev", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+
+    const { container, rerender } = render(
+      <Preview text={"Intro\n\n```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
+    );
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    // Edit above the fence shifts byte offsets while leaving the fence body unchanged.
+    rerender(
+      <Preview
+        text={"Intro edited remotely\n\n```counter\n1\n```\n"}
+        onRewriteNote={onRewriteNote}
+      />,
+    );
+    expect(sandbox.posted).toHaveLength(1);
+
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith("Intro edited remotely\n\n```counter\n2\n```\n");
+  });
+
+  it("drops malformed proposals, proposals from other iframes, source-only plugins, and read-only notes", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+
+    const { container, unmount } = render(
+      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
+    );
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    // Malformed protocol payloads.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", body: "2\n" });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: -1, body: "2\n" });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0.5, body: "2\n" });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: 2 });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n", extra: true });
+    sandbox.send({ v: 2, type: "propose", rev: 0, body: "2\n" });
+    sandbox.send({
+      v: PLUGIN_PROTOCOL_VERSION,
+      type: "propose",
+      rev: 0,
+      body: "x".repeat(MAX_PLUGIN_TEXT_LENGTH + 1),
+    });
+
+    // Proposal from a different iframe's window.
+    const alienIframe = document.createElement("iframe");
+    document.body.appendChild(alienIframe);
+    try {
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: { v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" },
+            source: alienIframe.contentWindow,
+          }),
+        );
+      });
+    } finally {
+      alienIframe.remove();
+    }
+    expect(onRewriteNote).not.toHaveBeenCalled();
+    unmount();
+
+    // Read-only note (no onRewriteNote).
+    const readOnlyView = render(<Preview text={"```counter\n1\n```\n"} />);
+    const roFrame = readOnlyView.container.querySelector("iframe")!;
+    const roSandbox = attachFakeSandbox(roFrame);
+    fireEvent.load(roFrame);
+    expect(roSandbox.posted[0]).toMatchObject({ type: "init", rev: 0, source: "1" });
+    roSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    roSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+    expect(roFrame).not.toHaveAttribute("hidden");
+    readOnlyView.unmount();
+
+    // Plugin without rewrite-own-fence capability.
+    const sourceOnly = makeRewritePluginEntry({
+      hash: HASH_C,
+      manifest: {
+        name: "Counter",
+        kind: "fence",
+        language: "counter",
+        aliases: [],
+        surfaces: ["preview"],
+        capabilities: ["source"],
+      },
+    });
+    setUserPluginCatalogForTests({ entries: [sourceOnly], loaded: true });
+    const onRewriteSourceOnly = vi.fn();
+    const soView = render(
+      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteSourceOnly} />,
+    );
+    const soFrame = soView.container.querySelector("iframe")!;
+    const soSandbox = attachFakeSandbox(soFrame);
+    fireEvent.load(soFrame);
+    soSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    soSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+    expect(onRewriteSourceOnly).not.toHaveBeenCalled();
+  });
+
+  it("drops proposals for fences that cannot be spliced (indented, blockquote, list, unclosed)", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+
+    const unspliceableNotes = [
+      "  ```counter\n  1\n  ```\n",
+      "> ```counter\n> 1\n> ```\n",
+      "- ```counter\n  1\n  ```\n",
+      "```counter\n1\n",
+    ];
+
+    for (const note of unspliceableNotes) {
+      const onRewriteNote = vi.fn();
+      const { container, unmount } = render(<Preview text={note} onRewriteNote={onRewriteNote} />);
+      const iframe = container.querySelector("iframe")!;
+      const sandbox = attachFakeSandbox(iframe);
+      fireEvent.load(iframe);
+      sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+      sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+      expect(onRewriteNote).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
+
+  it("drops proposals sent before init or after a sandbox error", () => {
+    const entry = makeRewritePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+    const onRewriteNote = vi.fn();
+
+    const { container } = render(
+      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
+    );
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+
+    // Before iframe load (init not sent yet).
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+    expect(onRewriteNote).not.toHaveBeenCalled();
+
+    // After load and crash.
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "error", message: "boom" });
+    expect(screen.getByRole("alert")).toHaveTextContent("boom");
+
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
+    expect(onRewriteNote).not.toHaveBeenCalled();
   });
 });

@@ -37,18 +37,32 @@ function postToSandbox(iframe: HTMLIFrameElement | null, message: HostToSandboxM
   target.postMessage(message, "*");
 }
 
+function normalizeProposedBody(body: string, currentSource: string): string {
+  if (body === "" || body.endsWith("\n")) {
+    return body;
+  }
+  if (body.endsWith("\r")) {
+    return `${body}\n`;
+  }
+  const eol = currentSource.includes("\r\n") ? "\r\n" : "\n";
+  return `${body}${eol}`;
+}
+
 export function UserPluginBlock({
   entry,
   source,
   fallback,
+  rewrite,
 }: {
   entry: ValidPluginEntry;
   source: string;
   fallback?: ReactNode;
+  rewrite?: (nextSource: string) => boolean;
 }) {
   const theme = usePluginTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const canRewrite = entry.manifest.capabilities.includes("rewrite-own-fence");
 
   const [mounted, setMounted] = useState(() => typeof IntersectionObserver !== "function");
   const [status, setStatus] = useState<SandboxStatus>("loading");
@@ -58,12 +72,14 @@ export function UserPluginBlock({
   const revRef = useRef(0);
   const latestSourceRef = useRef(source);
   const latestThemeRef = useRef(theme);
+  const latestRewriteRef = useRef(rewrite);
   const lastSentSourceRef = useRef<string | null>(null);
   const lastSentThemeRef = useRef<PluginTheme | null>(null);
   const lastReportedHeightRef = useRef<number | null>(null);
 
   latestSourceRef.current = source;
   latestThemeRef.current = theme;
+  latestRewriteRef.current = rewrite;
 
   // Mount the sandbox iframe lazily once the block nears the viewport.
   useEffect(() => {
@@ -135,6 +151,26 @@ export function UserPluginBlock({
         applyHeight(message.height);
         return;
       }
+      if (message.type === "propose") {
+        if (
+          !canRewrite ||
+          !initializedRef.current ||
+          message.rev !== revRef.current ||
+          lastSentSourceRef.current !== latestSourceRef.current
+        ) {
+          return;
+        }
+        const currentRewrite = latestRewriteRef.current;
+        if (currentRewrite === undefined) {
+          return;
+        }
+        const nextBody = normalizeProposedBody(message.body, latestSourceRef.current);
+        if (nextBody === latestSourceRef.current) {
+          return;
+        }
+        currentRewrite(nextBody);
+        return;
+      }
       if (message.type === "error") {
         setErrorMessage(`Plugin “${entry.name}” failed: ${message.message}`);
         setStatus("error");
@@ -161,7 +197,7 @@ export function UserPluginBlock({
       window.removeEventListener("message", onMessage);
       window.removeEventListener("resize", onWindowResize);
     };
-  }, [mounted, status, entry.name, entry.manifest.language]);
+  }, [mounted, status, canRewrite, entry.name, entry.manifest.language]);
 
   // Forward fence source updates to an already-initialized sandbox.
   useEffect(() => {
@@ -300,12 +336,13 @@ export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
     cached !== undefined &&
     cached.entry.code === entry.code &&
     cached.entry.name === entry.name &&
-    cached.entry.manifest.aliases.join("\0") === entry.manifest.aliases.join("\0")
+    cached.entry.manifest.aliases.join("\0") === entry.manifest.aliases.join("\0") &&
+    cached.entry.manifest.capabilities.join("\0") === entry.manifest.capabilities.join("\0")
   ) {
     return cached.plugin;
   }
-  const BoundUserPluginBlock: ComponentType<FencePluginProps> = ({ source, fallback }) => (
-    <UserPluginBlock entry={entry} source={source} fallback={fallback} />
+  const BoundUserPluginBlock: ComponentType<FencePluginProps> = ({ source, fallback, rewrite }) => (
+    <UserPluginBlock entry={entry} source={source} fallback={fallback} rewrite={rewrite} />
   );
   BoundUserPluginBlock.displayName = `UserPlugin(${entry.name})`;
 
@@ -314,8 +351,7 @@ export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
     language: entry.manifest.language,
     aliases: entry.manifest.aliases,
     surfaces: ["preview"],
-    // #102 renders user plugins read-only (`source` only); #103 enables `rewrite-own-fence`.
-    capabilities: ["source"],
+    capabilities: entry.manifest.capabilities,
     renderer: loadedModule(BoundUserPluginBlock),
   };
 
