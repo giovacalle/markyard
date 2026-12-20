@@ -19,7 +19,7 @@ import {
 } from "../api";
 import { attachmentPreviewUrl } from "../attachmentRefs";
 import { addAttachmentTags, isValidAttachmentTag, removeAttachmentTag } from "../attachmentTags";
-import { useCapabilities } from "../capabilities";
+import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
 import { ATTACHMENTS_QUERY_KEY, AttachmentThumb } from "./AttachmentDialogs";
 import { CloseIcon, CopyIcon, ImageIcon } from "./icons";
@@ -43,15 +43,19 @@ export function attachmentDetailQueryKey(id: string) {
   return ["attachment", id] as const;
 }
 
-function tagUpdateErrorMessage(error: unknown): string {
+function tagUpdateErrorMessage(error: unknown, driveWording: boolean): string {
   if (isUnauthenticated(error)) {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return driveWording
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
-    return "This image could not be found on Google Drive.";
+    return driveWording
+      ? "This image could not be found on Google Drive."
+      : "This image could not be found in storage.";
   }
   if (error instanceof TypeError) {
     return "You are offline. Try again when you are back online.";
@@ -191,6 +195,7 @@ export function AttachmentTagsEditor({
   onTagClick?: (tag: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const driveWording = usesDriveWording(useBackend());
   const [draft, setDraft] = useState("");
   const [focused, setFocused] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -284,7 +289,8 @@ export function AttachmentTagsEditor({
   };
 
   const errorMessage =
-    validationError ?? (mutation.error !== null ? tagUpdateErrorMessage(mutation.error) : null);
+    validationError ??
+    (mutation.error !== null ? tagUpdateErrorMessage(mutation.error, driveWording) : null);
 
   return (
     <div

@@ -20,6 +20,9 @@ import {
   sameSegments,
 } from "./attachmentResolver";
 import { remapRecentFile } from "./commandSearch";
+import { useBackend } from "./capabilities";
+import { remapFolderSubtreeIds } from "./folderRemap";
+import { makeOpId } from "./localIds";
 import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
 import {
   moveCachedChild,
@@ -30,7 +33,7 @@ import {
 } from "./localCache";
 import { hasRelativeNoteLink, rewriteOutgoingNoteLinks } from "./noteLinks";
 import { getOpenDocument, remapOpenFileId } from "./openDocument";
-import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
+import { FolderMutationBlockedError, type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
 import { getSettings } from "./settings";
 import { type SyncQueue, useSyncQueue } from "./syncQueue";
 import {
@@ -45,7 +48,10 @@ import {
 } from "./treeCache";
 import { vaultIndexQueryOptions } from "./useAttachmentRefs";
 
-export function moveErrorMessage(error: unknown): string {
+export function moveErrorMessage(error: unknown, driveWording = true): string {
+  if (error instanceof FolderMutationBlockedError) {
+    return error.message;
+  }
   if (isNameExists(error)) {
     return "An item with this name already exists in that folder.";
   }
@@ -56,7 +62,9 @@ export function moveErrorMessage(error: unknown): string {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return driveWording
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "The item or the destination folder could not be found.";
@@ -216,6 +224,7 @@ export function useMoveNode(options?: {
   const queryClient = useQueryClient();
   const syncQueue = useSyncQueue();
   const opsQueue = useOptionalOpsQueue();
+  const backend = useBackend();
   const onNotice = options?.onNotice;
   return useCallback(
     async (node: DriveNode, targetId: string) => {
@@ -239,7 +248,19 @@ export function useMoveNode(options?: {
         updated = result.node;
         moveRevision = result.revision;
       } else if (node.kind === "folder") {
-        updated = await moveFolder(node.id, targetId);
+        updated = await moveFolder(
+          node.id,
+          targetId,
+          backend === "s3" ? { idempotencyKey: makeOpId() } : undefined,
+        );
+        if (updated.id !== node.id) {
+          await remapFolderSubtreeIds({
+            queryClient,
+            syncQueue,
+            oldFolderId: node.id,
+            updatedFolder: updated,
+          });
+        }
         moveChild(queryClient, updated, targetId);
         void moveCachedChild(updated, targetId);
         moveInVaultIndex(queryClient, updated.id, targetId);
@@ -299,6 +320,6 @@ export function useMoveNode(options?: {
       }
       return updated;
     },
-    [queryClient, syncQueue, opsQueue, onNotice],
+    [backend, queryClient, syncQueue, opsQueue, onNotice],
   );
 }

@@ -122,6 +122,50 @@ describe("SigV4 signing (AC9)", () => {
       expect(call.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
     }
   });
+
+  it("includes_user_metadata_and_conditional_headers_in_sigv4_signed_headers", async () => {
+    const signed = await Effect.runPromise(
+      signS3Request(awsConfig, {
+        method: "PUT",
+        key: "Vault/Dest/",
+        headers: {
+          "content-type": "application/octet-stream",
+          "if-none-match": "*",
+          "x-amz-meta-markyard-claim": "VmF1bHQvQQ",
+        },
+        payloadHash: emptySha256,
+      }).pipe(
+        Effect.provideService(Entropy, {
+          nowSeconds: Effect.succeed(vectorTime),
+          random64: Effect.succeed(new Uint8Array(64)),
+        }),
+      ),
+    );
+    expect(signed.headers["x-amz-meta-markyard-claim"]).toBe("VmF1bHQvQQ");
+    expect(signed.headers["if-none-match"]).toBe("*");
+    expect(signed.headers["authorization"]).toContain(
+      "SignedHeaders=host;if-none-match;x-amz-content-sha256;x-amz-date;x-amz-meta-markyard-claim,",
+    );
+    // Changing metadata value must change the SigV4 signature.
+    const signedOther = await Effect.runPromise(
+      signS3Request(awsConfig, {
+        method: "PUT",
+        key: "Vault/Dest/",
+        headers: {
+          "content-type": "application/octet-stream",
+          "if-none-match": "*",
+          "x-amz-meta-markyard-claim": "VmF1bHQvQg",
+        },
+        payloadHash: emptySha256,
+      }).pipe(
+        Effect.provideService(Entropy, {
+          nowSeconds: Effect.succeed(vectorTime),
+          random64: Effect.succeed(new Uint8Array(64)),
+        }),
+      ),
+    );
+    expect(signedOther.headers["authorization"]).not.toBe(signed.headers["authorization"]);
+  });
 });
 
 describe("S3 account prefix isolation (AC3)", () => {
@@ -425,25 +469,7 @@ describe("S3 streaming and error mapping (AC5)", () => {
 
   it("answers_501_for_unimplemented_s3_operations", async () => {
     const s3 = new FakeS3();
-    await s3.seed(`vaults/${EMAIL}/note.md`, "# hi");
-    await s3.seed(`vaults/${EMAIL}/Sub/`, "");
     const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
-
-    const delFile = await send(request("DELETE", `/api/files/${pathId("note.md")}`, { cookie }), {
-      env: s3Env(),
-      upstream: s3,
-    });
-    expect(delFile.status).toBe(501);
-
-    const renameFolder = await send(
-      request("PATCH", `/api/folders/${pathId("Sub")}`, {
-        cookie,
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: "Renamed" }),
-      }),
-      { env: s3Env(), upstream: s3 },
-    );
-    expect(renameFolder.status).toBe(501);
 
     const startToken = await send(get("/api/changes/start-token", { cookie }), {
       env: s3Env(),

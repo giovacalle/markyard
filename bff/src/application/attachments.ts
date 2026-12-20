@@ -10,23 +10,31 @@ import * as Effect from "effect/Effect";
 
 import {
   ATTACHMENTS_FOLDER,
+  ATTACHMENT_SIDECAR_NAME,
+  EMPTY_SIDECAR,
   MAX_ATTACHMENT_BYTES,
+  MAX_SIDECAR_BYTES,
   attachmentName,
   attachmentRenameExtensionProblem,
   blobUrl,
+  decodeAttachmentSidecar,
   decodeRenameAttachmentBody,
   decodeUpdateTagsBody,
+  encodeAttachmentSidecar,
   imageMimeOf,
   newestAttachmentsFirst,
   toAttachmentItem,
   uniqueAttachmentName,
   utcInstant,
+  withSidecarEntry,
   type Attachment,
   type AttachmentItem,
+  type AttachmentSidecar,
   type ImageMime,
+  type SidecarEntry,
   type UploadedRange,
 } from "../domain/attachments.ts";
-import { isValidId } from "../domain/drive.ts";
+import { isHeaderValue, isValidId } from "../domain/drive.ts";
 import {
   driveUnreachable,
   invalidRequest,
@@ -34,6 +42,7 @@ import {
   notFound,
   notImplemented,
   tooLarge,
+  type Conflict,
   type Forbidden,
   type InvalidRequest,
   type LengthRequired,
@@ -42,7 +51,13 @@ import {
   type TooLarge,
 } from "../domain/errors.ts";
 import { matchFolderByName, parseFolderPath, rustTrim } from "../domain/folders.ts";
-import { isLiveFolderItem, parentOf, type BlobItem, type UploadBody } from "../domain/vault.ts";
+import {
+  isLiveFileItem,
+  isLiveFolderItem,
+  parentOf,
+  type BlobItem,
+  type UploadBody,
+} from "../domain/vault.ts";
 import { readAtMost, type SaveBody } from "./files.ts";
 import { pathToRoot } from "./move.ts";
 import { Entropy, VaultStore, type StoreFailure } from "./ports.ts";
@@ -398,4 +413,128 @@ export const updateAttachmentTags = (
     const mimeType = yield* checkedImage(rootFolderId, editor.record);
     const updated = yield* editor.replace(parsed.tags);
     return toAttachmentItem(updated, mimeType);
+  });
+
+/** The answer of `POST /api/attachments/export-tags`. */
+export interface ExportAttachmentTagsResult {
+  readonly folderId: string | null;
+  readonly exported: number;
+  readonly changed: boolean;
+}
+
+const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+};
+
+const createdTimeMs = (raw: string | undefined): number => {
+  if (raw === undefined) return Number.POSITIVE_INFINITY;
+  const ms = Date.parse(raw);
+  return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
+};
+
+/** Oldest `createdTime` first (missing last), ties broken lexicographically by `id`. */
+const compareOldestFirst = <T extends { readonly id: string; readonly createdTime?: string }>(
+  a: T,
+  b: T,
+): number =>
+  createdTimeMs(a.createdTime) - createdTimeMs(b.createdTime) ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+const decodeSidecarBytes = (bytes: Uint8Array): AttachmentSidecar | undefined => {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+  return decodeAttachmentSidecar(text);
+};
+
+/**
+ * `POST /api/attachments/export-tags`: merges the attachments folder's tags and creation times
+ * into `.markyard-attachments.json` using the shared sidecar codec, without touching backend
+ * attachment metadata. Preserves other files' entries and unknown keys, refuses to overwrite a
+ * malformed existing sidecar, and skips writing when the encoded bytes are already identical.
+ */
+export const exportAttachmentTags = (
+  location: AttachmentsLocation,
+): Effect.Effect<
+  ExportAttachmentTagsResult,
+  StoreFailure | InvalidRequest | Conflict | NameExists,
+  VaultStore
+> =>
+  Effect.gen(function* () {
+    const folderId = yield* findAttachmentsFolder(location);
+    if (folderId === undefined) return { folderId: null, exported: 0, changed: false };
+    const store = yield* VaultStore;
+    const items = yield* store.listAttachments(folderId);
+    if (items.length === 0) return { folderId, exported: 0, changed: false };
+
+    const byName = new Map<string, AttachmentItem>();
+    for (const item of items) {
+      const prev = byName.get(item.name);
+      if (prev === undefined || compareOldestFirst(item, prev) < 0) {
+        byName.set(item.name, item);
+      }
+    }
+    const uniqueItems = [...byName.values()].sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+
+    const children = yield* store.listChildren(folderId);
+    const existing = children
+      .filter((child) => isLiveFileItem(child) && child.name === ATTACHMENT_SIDECAR_NAME)
+      .sort(compareOldestFirst)[0];
+
+    let sidecar: AttachmentSidecar = EMPTY_SIDECAR;
+    let existingBytes: Uint8Array | undefined;
+    let existingEtag: string | undefined;
+
+    if (existing !== undefined) {
+      const rev = yield* store.noteRevision(existing.id);
+      if (!rev.readable || !isHeaderValue(rev.etag)) return yield* Effect.fail(driveUnreachable());
+      existingEtag = rev.etag;
+      const stream = yield* store.openFile(existing.id);
+      const bytes =
+        stream === null ? new Uint8Array(0) : yield* readAtMost(stream, MAX_SIDECAR_BYTES);
+      if (bytes === undefined) {
+        return yield* Effect.fail(
+          invalidRequest(`${ATTACHMENT_SIDECAR_NAME} exceeds 4 MiB and was not modified.`),
+        );
+      }
+      const decoded = decodeSidecarBytes(bytes);
+      if (decoded === undefined) {
+        return yield* Effect.fail(
+          invalidRequest(`${ATTACHMENT_SIDECAR_NAME} is not valid JSON and was not modified.`),
+        );
+      }
+      sidecar = decoded;
+      existingBytes = bytes;
+    }
+
+    for (const item of uniqueItems) {
+      const prevEntry = sidecar.entries[item.name];
+      const createdTime = item.createdTime ?? prevEntry?.createdTime;
+      const entry: SidecarEntry =
+        createdTime === undefined
+          ? { tags: item.tags ?? [] }
+          : { tags: item.tags ?? [], createdTime };
+      sidecar = withSidecarEntry(sidecar, item.name, entry);
+    }
+
+    const nextBytes = encodeAttachmentSidecar(sidecar);
+    if (existing !== undefined && existingBytes !== undefined && existingEtag !== undefined) {
+      if (bytesEqual(nextBytes, existingBytes)) {
+        return { folderId, exported: uniqueItems.length, changed: false };
+      }
+      yield* store.saveNote(existing.id, existingEtag, nextBytes);
+      return { folderId, exported: uniqueItems.length, changed: true };
+    }
+
+    yield* store.createNote(folderId, ATTACHMENT_SIDECAR_NAME, nextBytes);
+    return { folderId, exported: uniqueItems.length, changed: true };
   });

@@ -153,6 +153,26 @@ export type StoreFailure =
   | UpstreamError
   | NotImplemented;
 
+export interface FolderUpdateOptions {
+  readonly cursor?: string;
+  readonly idempotencyKey?: string;
+  /** Caller confirmed source is gone; succeed only if destination still holds `idempotencyKey`. */
+  readonly sourceMissing?: boolean;
+}
+
+export interface TrashOptions {
+  readonly rootFolderId?: string;
+  readonly cursor?: string;
+  readonly idempotencyKey?: string;
+  /** Caller confirmed source is gone; succeed only if a trash slot still holds `idempotencyKey`. */
+  readonly sourceMissing?: boolean;
+}
+
+/** Result of one step of a folder rename, move, or trash operation. */
+export type FolderStep<A> =
+  | { readonly done: true; readonly value: A }
+  | { readonly done: false; readonly cursor: string; readonly processed: number };
+
 /**
  * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
  *
@@ -167,8 +187,18 @@ export interface VaultStoreService {
   readonly accountRootName: string;
   /** Whether attachment uploads must declare `Content-Length` rather than buffering chunked bodies. */
   readonly uploadNeedsContentLength: boolean;
+  /** Whether `updateFolder` enforces destination name uniqueness atomically (allowing plan replays). */
+  readonly atomicFolderDestination: boolean;
   /** Optional backend probe run before selecting a vault root (for example S3 `If-Match` check). */
   readonly selfTest?: Effect.Effect<void, StoreFailure>;
+  /**
+   * Optional backend-native ancestor chain from `folderId` up to `rootFolderId` (inclusive),
+   * avoiding per-ancestor upstream calls on path-based stores.
+   */
+  readonly pathToRoot?: (
+    rootFolderId: string,
+    folderId: string,
+  ) => Effect.Effect<ReadonlyArray<string>, StoreFailure>;
   readonly getItem: (id: string) => Effect.Effect<VaultItem, StoreFailure>;
   readonly listChildren: (
     folderId: string,
@@ -202,8 +232,15 @@ export interface VaultStoreService {
     id: string,
     change: ItemChange,
   ) => Effect.Effect<NodeWithEtag, StoreFailure>;
-  readonly updateFolder: (id: string, change: ItemChange) => Effect.Effect<Node, StoreFailure>;
-  readonly trash: (id: string) => Effect.Effect<void, StoreFailure>;
+  readonly updateFolder: (
+    id: string,
+    change: ItemChange,
+    options?: FolderUpdateOptions,
+  ) => Effect.Effect<FolderStep<Node>, StoreFailure | InvalidRequest | NameExists | Conflict>;
+  readonly trash: (
+    id: string,
+    options?: TrashOptions,
+  ) => Effect.Effect<FolderStep<void>, StoreFailure | InvalidRequest | NameExists | Conflict>;
   readonly blobMeta: (id: string) => Effect.Effect<BlobItem, StoreFailure>;
   /**
    * Stores an attachment in `folderId` under a free name (appending a numeric suffix when `name`

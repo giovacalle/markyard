@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
   DialogBackdrop,
@@ -19,16 +19,25 @@ import {
   renameFolder,
   type DriveNode,
 } from "../api";
-import { useCapabilities } from "../capabilities";
+import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { normalizeFolderName } from "../fileName";
-import { useOptionalOpsQueue } from "../opsQueue";
+import { remapFolderSubtreeIds } from "../folderRemap";
+import { makeOpId } from "../localIds";
+import { FolderMutationBlockedError, useOptionalOpsQueue } from "../opsQueue";
 import type { FolderTarget } from "./CommandPalette";
 
 export type FolderDialogState =
   | { mode: "create"; parent: FolderTarget }
   | { mode: "rename"; folder: DriveNode };
 
-function folderMutationError(error: unknown, mode: "create" | "rename"): string {
+function folderMutationError(
+  error: unknown,
+  mode: "create" | "rename",
+  driveWording: boolean,
+): string {
+  if (error instanceof FolderMutationBlockedError) {
+    return error.message;
+  }
   if (isUnauthenticated(error)) {
     return "Your session has ended. Sign in again.";
   }
@@ -36,7 +45,9 @@ function folderMutationError(error: unknown, mode: "create" | "rename"): string 
     return "An item with this name already exists in this folder.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return driveWording
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return mode === "create"
@@ -51,12 +62,14 @@ function folderMutationError(error: unknown, mode: "create" | "rename"): string 
     : "Unable to rename the folder. Try again.";
 }
 
-function deleteFolderErrorMessage(error: unknown): string {
+function deleteFolderErrorMessage(error: unknown, driveWording: boolean): string {
   if (isUnauthenticated(error)) {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return driveWording
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "This folder was already deleted.";
@@ -105,6 +118,9 @@ function OpenFolderNameDialog({
   onCreated: (parentId: string, folder: DriveNode) => void;
   onRenamed: (folder: DriveNode) => void;
 }) {
+  const queryClient = useQueryClient();
+  const backend = useBackend();
+  const driveWording = usesDriveWording(backend);
   const opsQueue = useOptionalOpsQueue();
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -132,9 +148,22 @@ function OpenFolderNameDialog({
             : await opsQueue.renameFolder(state.folder.id, name, state.folder.name);
         return result.node;
       }
-      return state.mode === "create"
-        ? createFolder(state.parent.id, name)
-        : renameFolder(state.folder.id, name);
+      if (state.mode === "create") {
+        return createFolder(state.parent.id, name);
+      }
+      const updated = await renameFolder(
+        state.folder.id,
+        name,
+        backend === "s3" ? { idempotencyKey: makeOpId() } : undefined,
+      );
+      if (updated.id !== state.folder.id) {
+        await remapFolderSubtreeIds({
+          queryClient,
+          oldFolderId: state.folder.id,
+          updatedFolder: updated,
+        });
+      }
+      return updated;
     },
     onMutate: () => setPending(true),
     onSettled: () => setPending(false),
@@ -168,7 +197,9 @@ function OpenFolderNameDialog({
 
   const errorMessage =
     validationError ??
-    (mutation.error !== null ? folderMutationError(mutation.error, state.mode) : null);
+    (mutation.error !== null
+      ? folderMutationError(mutation.error, state.mode, driveWording)
+      : null);
 
   return (
     <Dialog
@@ -302,6 +333,8 @@ function OpenDeleteFolderDialog({
   onDeleted: (folderId: string) => void;
 }) {
   const capabilities = useCapabilities();
+  const backend = useBackend();
+  const driveWording = usesDriveWording(backend);
   const opsQueue = useOptionalOpsQueue();
   const [pending, setPending] = useState(false);
 
@@ -311,7 +344,7 @@ function OpenDeleteFolderDialog({
         await opsQueue.deleteFolder(folder.id, undefined, folder);
         return;
       }
-      await deleteFolder(folder.id);
+      await deleteFolder(folder.id, backend === "s3" ? { idempotencyKey: makeOpId() } : undefined);
     },
     onMutate: () => setPending(true),
     onSettled: () => setPending(false),
@@ -345,7 +378,7 @@ function OpenDeleteFolderDialog({
                   <span className="font-medium text-neutral-800 dark:text-neutral-200">
                     {folder.name}
                   </span>{" "}
-                  to Google Drive Trash?
+                  {driveWording ? "to Google Drive Trash?" : "to .trash?"}
                 </>
               ) : (
                 <>
@@ -363,7 +396,9 @@ function OpenDeleteFolderDialog({
             {capabilities.trash ? (
               <>
                 All notes and subfolders inside <span className="font-semibold">{folder.name}</span>{" "}
-                will also be moved to Google Drive Trash. You can restore them from Drive later.
+                {driveWording
+                  ? "will also be moved to Google Drive Trash. You can restore them from Drive later."
+                  : "will also be moved to .trash. You can recover them from storage later."}
               </>
             ) : (
               <>
@@ -375,7 +410,7 @@ function OpenDeleteFolderDialog({
 
           {mutation.error !== null && (
             <p className="text-sm text-red-600 dark:text-red-400" role="alert">
-              {deleteFolderErrorMessage(mutation.error)}
+              {deleteFolderErrorMessage(mutation.error, driveWording)}
             </p>
           )}
 

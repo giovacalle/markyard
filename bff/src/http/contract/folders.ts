@@ -5,7 +5,7 @@ import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 
-import { DriveErrors, DriveWriteErrors, VaultErrors } from "../errors.ts";
+import { Conflict412, DriveErrors, DriveWriteErrors, VaultErrors } from "../errors.ts";
 import { IdParams, NodeSchema, Nodes } from "./node.ts";
 
 export class FoldersGroup extends HttpApiGroup.make("folders")
@@ -28,13 +28,13 @@ export class FoldersGroup extends HttpApiGroup.make("folders")
     HttpApiEndpoint.patch("updateFolder", "/api/folders/:id", {
       params: IdParams,
       success: NodeSchema,
-      error: DriveWriteErrors,
+      error: [...DriveWriteErrors, Conflict412],
     }),
   )
   .add(
     HttpApiEndpoint.delete("deleteFolder", "/api/folders/:id", {
       params: IdParams,
       // The root folder cannot be deleted (or none is set): 400.
-      error: VaultErrors,
+      error: [...DriveWriteErrors, Conflict412],
     }),
   ) {}

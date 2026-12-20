@@ -635,6 +635,9 @@ export const newestAttachmentsFirst = (
 /** Sidecar JSON file stored in each attachments folder on path-based backends (ADR 0007). */
 export const ATTACHMENT_SIDECAR_NAME = ".markyard-attachments.json";
 
+/** Maximum sidecar payload read into memory (4 MiB). */
+export const MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
+
 export interface SidecarEntry {
   readonly tags: ReadonlyArray<string>;
   readonly createdTime?: string;

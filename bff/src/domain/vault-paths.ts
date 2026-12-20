@@ -11,6 +11,13 @@ export const ACCOUNT_ROOT_ID = "root";
 /** Internal directory reserved for BFF probes and metadata; hidden from user listings and access. */
 export const HIDDEN_DIR_NAME = ".markyard";
 
+/** Soft-delete directory at the vault root; hidden from user listings, index, and direct access. */
+export const TRASH_DIR_NAME = ".trash";
+
+/** Whether a single path segment is a reserved hidden directory (`.markyard` or `.trash`). */
+export const isHiddenSegment = (segment: string): boolean =>
+  segment === HIDDEN_DIR_NAME || segment === TRASH_DIR_NAME;
+
 /** Whether `s` contains any ASCII/C1 control character (`<= 0x1f` or `0x7f..0x9f`). */
 export const hasControlChar = (s: string): boolean => {
   for (let i = 0; i < s.length; i++) {
@@ -58,9 +65,88 @@ export const isValidRelativePath = (relPath: string): boolean => {
   return relPath.split("/").every(isValidPathSegment);
 };
 
-/** Whether any path segment is an internal hidden directory (`.markyard`). */
-export const isHiddenPath = (relPath: string): boolean =>
-  relPath.split("/").some((segment) => segment === HIDDEN_DIR_NAME);
+/** Whether any path segment is an internal hidden directory (`.markyard` or `.trash`). */
+export const isHiddenPath = (relPath: string): boolean => relPath.split("/").some(isHiddenSegment);
+
+/**
+ * Computes the destination path inside `.trash/` for `itemRelPath`, placed under `rootRelPath`
+ * when the item lives inside it, or under the account root (`""`) otherwise.
+ */
+export const trashRelPath = (itemRelPath: string, rootRelPath: string): string => {
+  if (rootRelPath !== "" && itemRelPath.startsWith(`${rootRelPath}/`)) {
+    return `${rootRelPath}/${TRASH_DIR_NAME}/${itemRelPath.slice(rootRelPath.length + 1)}`;
+  }
+  return `${TRASH_DIR_NAME}/${itemRelPath}`;
+};
+
+/**
+ * Picks a free folder name in `taken` for `.trash/`: `name` if unused, else `<name> 1`,
+ * `<name> 2`, …
+ */
+export const uniqueFolderTrashName = (name: string, taken: ReadonlySet<string>): string => {
+  if (!taken.has(name)) return name;
+  for (let n = 1; ; n++) {
+    const candidate = `${name} ${n}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+};
+
+/** Whether `candidate` is `baseName` or `<baseName> <positive integer>`. */
+export const isValidTrashFolderName = (candidate: string, baseName: string): boolean => {
+  if (candidate === baseName) return true;
+  const prefix = `${baseName} `;
+  return candidate.startsWith(prefix) && /^[1-9][0-9]*$/.test(candidate.slice(prefix.length));
+};
+
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const FOLDER_CLAIM_RE = /^([A-Za-z0-9_-]{8,64})\.([0-9a-f]{32})$/;
+
+/** Validates a per-operation `Idempotency-Key` header. */
+export const isValidIdempotencyKey = (value: string): boolean => IDEMPOTENCY_KEY_RE.test(value);
+
+/** Parses a source-bound folder claim `<key>.<32-hex-source-hash>`, or returns `undefined`. */
+const parseFolderClaim = (
+  value: string,
+): { readonly key: string; readonly sourceHash: string } | undefined => {
+  const match = FOLDER_CLAIM_RE.exec(value);
+  if (match === null) return undefined;
+  return { key: match[1]!, sourceHash: match[2]! };
+};
+
+export interface FolderBatchCursor {
+  readonly destRel: string;
+  readonly processed: number;
+  readonly claim: string;
+  readonly key: string;
+}
+
+/** Encodes an opaque continuation cursor for a batched S3 folder operation. */
+export const encodeFolderCursor = (destRel: string, processed: number, claim: string): string =>
+  base64UrlNoPad(utf8(JSON.stringify({ d: destRel, p: processed, c: claim })));
+
+/** Decodes and structurally validates a batched S3 folder continuation cursor. */
+export const decodeFolderCursor = (raw: string): FolderBatchCursor | undefined => {
+  if (raw === "" || raw.length > 4096) return undefined;
+  const bytes = decodeBase64UrlNoPad(raw);
+  if (bytes === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8Fatal.decode(bytes));
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const d = record["d"];
+  const p = record["p"];
+  const c = record["c"];
+  if (typeof d !== "string" || !isValidRelativePath(d)) return undefined;
+  if (typeof p !== "number" || !Number.isInteger(p) || p < 0) return undefined;
+  if (typeof c !== "string") return undefined;
+  const parsedClaim = parseFolderClaim(c);
+  if (parsedClaim === undefined) return undefined;
+  return { destRel: d, processed: p, claim: c, key: parsedClaim.key };
+};
 
 /** Encodes a validated relative path into its opaque base64url ID. */
 export const encodeVaultPath = (relPath: string): string => base64UrlNoPad(utf8(relPath));

@@ -9,21 +9,35 @@ import {
   invalidName,
   invalidRequest,
   nameExists,
+  NotFound,
   notFound,
+  type Conflict,
   type InvalidRequest,
   type NameExists,
 } from "../domain/errors.ts";
 import { decodeFolderNameBody, folderNameProblem, rustTrim } from "../domain/folders.ts";
 import { decodePatchBody } from "../domain/move.ts";
+import { isValidIdempotencyKey } from "../domain/vault-paths.ts";
 import { isLiveFolderItem, nodeOf, parentOf } from "../domain/vault.ts";
-import { badMoveBody, checkDestinationId, planMove, ROOT_MOVE } from "./move.ts";
-import { VaultStore, type StoreFailure } from "./ports.ts";
+import { badMoveBody, checkDestinationId, CYCLE, pathToRoot, planMove, ROOT_MOVE } from "./move.ts";
+import { VaultStore, type FolderStep, type StoreFailure, type VaultStoreService } from "./ports.ts";
 
 type FolderEffect<A, E = StoreFailure> = Effect.Effect<A, E, VaultStore>;
-type WriteFailure = StoreFailure | InvalidRequest | NameExists;
+type WriteFailure = StoreFailure | InvalidRequest | NameExists | Conflict;
 
 const BAD_BODY = 'The request body must be JSON with a "name".';
+const BAD_IDEMPOTENCY_KEY = "Invalid Idempotency-Key header.";
 const NAME_TAKEN = "An item with this name already exists in this folder.";
+
+const validateIdempotencyKey = (
+  store: VaultStoreService,
+  idempotencyKey: string | undefined,
+): Effect.Effect<void, InvalidRequest> =>
+  store.atomicFolderDestination &&
+  idempotencyKey !== undefined &&
+  !isValidIdempotencyKey(idempotencyKey)
+    ? Effect.fail(invalidRequest(BAD_IDEMPOTENCY_KEY))
+    : Effect.void;
 
 /** The trimmed, valid folder name of a request, or its 400. */
 const validFolderName = (raw: string): Effect.Effect<string, InvalidRequest> => {
@@ -44,6 +58,23 @@ const liveFolder = (id: string) =>
     const file = yield* (yield* VaultStore).getItem(id);
     return isLiveFolderItem(file) ? file : yield* Effect.fail(notFound());
   });
+
+/**
+ * The folder `id`, or `undefined` when it is already gone on an idempotent replay against a store
+ * whose destination marker tracks the operation claim.
+ */
+const liveFolderOrMissing = (
+  store: VaultStoreService,
+  id: string,
+  idempotencyKey: string | undefined,
+) =>
+  liveFolder(id).pipe(
+    Effect.catch((err) =>
+      err instanceof NotFound && store.atomicFolderDestination && idempotencyKey !== undefined
+        ? Effect.succeed(undefined)
+        : Effect.fail(err),
+    ),
+  );
 
 /** `GET /api/root`: the account's vault root folder as a node, whatever it is. */
 export const root = (rootFolderId: string): FolderEffect<Node> =>
@@ -78,26 +109,48 @@ export const create = (
 
 /**
  * `PATCH /api/folders/{id}`: rename and/or move a folder. A body without a `parentId` is a
- * rename, decoded as it always was.
+ * rename, decoded as it always was. When `cursor` is present, resumes an in-progress batched move
+ * or rename without re-running sibling collision or ancestor I/O checks.
  */
 export const update = (
   rootFolderId: string,
   id: string,
   body: Uint8Array,
-): FolderEffect<Node, WriteFailure> =>
+  cursor?: string,
+  idempotencyKey?: string,
+): FolderEffect<FolderStep<Node>, WriteFailure> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     const patch = decodePatchBody(body);
-    if (patch.kind === "rename") return yield* rename(rootFolderId, id, body);
+    if (patch.kind === "rename")
+      return yield* rename(rootFolderId, id, body, cursor, idempotencyKey);
     if (id === rootFolderId) return yield* Effect.fail(invalidMove(ROOT_MOVE));
     if (patch.kind === "invalid") return yield* badMoveBody();
     yield* checkDestinationId(patch.parentId);
     const name = patch.name === undefined ? undefined : yield* validFolderName(patch.name);
-    const folder = yield* liveFolder(id);
+    const store = yield* VaultStore;
+    yield* validateIdempotencyKey(store, idempotencyKey);
+    if (cursor !== undefined) {
+      return yield* store.updateFolder(
+        id,
+        { name, move: { to: patch.parentId, from: [] } },
+        { cursor, idempotencyKey },
+      );
+    }
+    const folder = yield* liveFolderOrMissing(store, id, idempotencyKey);
+    if (folder === undefined) {
+      const path = yield* pathToRoot(rootFolderId, patch.parentId);
+      if (path.includes(id)) return yield* Effect.fail(invalidMove(CYCLE));
+      return yield* store.updateFolder(
+        id,
+        { name, move: { to: patch.parentId, from: [] } },
+        { idempotencyKey, sourceMissing: true },
+      );
+    }
     const change = yield* planMove(rootFolderId, folder, patch.parentId, name);
     return change === undefined
-      ? nodeOf(folder)
-      : yield* (yield* VaultStore).updateFolder(id, change);
+      ? { done: true as const, value: nodeOf(folder) }
+      : yield* store.updateFolder(id, change, { idempotencyKey });
   });
 
 /** A rename-only `PATCH /api/folders/{id}` (`{"name"}`): rename a folder in place. */
@@ -105,35 +158,57 @@ const rename = (
   rootFolderId: string,
   id: string,
   body: Uint8Array,
-): FolderEffect<Node, WriteFailure> =>
+  cursor?: string,
+  idempotencyKey?: string,
+): FolderEffect<FolderStep<Node>, WriteFailure> =>
   Effect.gen(function* () {
     if (id === rootFolderId) {
       return yield* Effect.fail(invalidRequest("The root folder cannot be renamed."));
     }
     const name = yield* folderName(body);
-    const folder = yield* liveFolder(id);
-    if (folder.name === name) return nodeOf(folder);
     const store = yield* VaultStore;
-    const parent = parentOf(folder);
-    if (parent !== undefined && isValidId(parent)) {
-      const siblings = yield* store.listChildren(parent);
-      if (siblings.some((c) => c.id !== id && c.name === name)) {
-        return yield* Effect.fail(nameExists(NAME_TAKEN));
+    yield* validateIdempotencyKey(store, idempotencyKey);
+    if (cursor !== undefined) {
+      return yield* store.updateFolder(id, { name }, { cursor, idempotencyKey });
+    }
+    const folder = yield* liveFolderOrMissing(store, id, idempotencyKey);
+    if (folder === undefined) {
+      return yield* store.updateFolder(id, { name }, { idempotencyKey, sourceMissing: true });
+    }
+    if (folder.name === name) return { done: true as const, value: nodeOf(folder) };
+    if (!store.atomicFolderDestination) {
+      const parent = parentOf(folder);
+      if (parent !== undefined && isValidId(parent)) {
+        const siblings = yield* store.listChildren(parent);
+        if (siblings.some((c) => c.id !== id && c.name === name)) {
+          return yield* Effect.fail(nameExists(NAME_TAKEN));
+        }
       }
     }
-    return yield* store.updateFolder(id, { name });
+    return yield* store.updateFolder(id, { name }, { idempotencyKey });
   });
 
 /** `DELETE /api/folders/{id}`: move a folder (and its contents) to the trash. */
 export const remove = (
   rootFolderId: string,
   id: string,
-): FolderEffect<void, StoreFailure | InvalidRequest> =>
+  cursor?: string,
+  idempotencyKey?: string,
+): FolderEffect<FolderStep<void>, StoreFailure | InvalidRequest | NameExists | Conflict> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     if (id === rootFolderId) {
       return yield* Effect.fail(invalidRequest("The root folder cannot be deleted."));
     }
-    yield* liveFolder(id);
-    yield* (yield* VaultStore).trash(id);
+    const store = yield* VaultStore;
+    yield* validateIdempotencyKey(store, idempotencyKey);
+    if (cursor === undefined) {
+      const folder = yield* liveFolderOrMissing(store, id, idempotencyKey);
+      return yield* store.trash(id, {
+        rootFolderId,
+        idempotencyKey,
+        ...(folder === undefined ? { sourceMissing: true } : {}),
+      });
+    }
+    return yield* store.trash(id, { rootFolderId, cursor, idempotencyKey });
   });

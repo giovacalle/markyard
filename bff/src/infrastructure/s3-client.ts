@@ -378,7 +378,32 @@ export interface HeadResult {
   readonly contentLength: number | undefined;
   readonly lastModified: string;
   readonly contentType: string | undefined;
+  /** User-defined `x-amz-meta-*` headers keyed by lowercased metadata name (without prefix). */
+  readonly metadata: Readonly<Record<string, string>>;
 }
+
+const META_HEADER_PREFIX = "x-amz-meta-";
+
+const extractUserMetadata = (headers: Headers): Record<string, string> => {
+  const metadata: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    const lower = name.toLowerCase();
+    if (lower.startsWith(META_HEADER_PREFIX)) {
+      metadata[lower.slice(META_HEADER_PREFIX.length)] = value;
+    }
+  });
+  return metadata;
+};
+
+const applyUserMetadata = (
+  headers: Record<string, string>,
+  metadata: Readonly<Record<string, string>> | undefined,
+): void => {
+  if (metadata === undefined) return;
+  for (const [name, value] of Object.entries(metadata)) {
+    headers[`${META_HEADER_PREFIX}${name.toLowerCase()}`] = value;
+  }
+};
 
 export const headObject = (
   config: S3Config,
@@ -401,6 +426,7 @@ export const headObject = (
       contentLength,
       lastModified: parseIsoOrEpoch(res.headers.get("last-modified")),
       contentType: res.headers.get("content-type") ?? undefined,
+      metadata: extractUserMetadata(res.headers),
     };
   });
 
@@ -456,6 +482,7 @@ export interface PutOptions {
   readonly contentType?: string;
   readonly ifMatch?: string;
   readonly ifNoneMatch?: string;
+  readonly metadata?: Readonly<Record<string, string>>;
 }
 
 const buildPutRequest = (signed: SignedS3Request, body: UploadBody): Request => {
@@ -472,6 +499,31 @@ const buildPutRequest = (signed: SignedS3Request, body: UploadBody): Request => 
   );
 };
 
+const sendPut = (
+  config: S3Config,
+  key: string,
+  body: UploadBody,
+  options: PutOptions = {},
+): Effect.Effect<Response, UpstreamError, S3R> =>
+  Effect.gen(function* () {
+    const extra: Record<string, string> = {};
+    if (options.contentType !== undefined) extra["content-type"] = options.contentType;
+    if (options.ifMatch !== undefined) extra["if-match"] = options.ifMatch;
+    if (options.ifNoneMatch !== undefined) extra["if-none-match"] = options.ifNoneMatch;
+    applyUserMetadata(extra, options.metadata);
+    const signed = yield* signS3Request(config, { method: "PUT", key, headers: extra });
+    return yield* sendRequest(buildPutRequest(signed, body));
+  });
+
+const finishPut = (res: Response): Effect.Effect<string, StoreFailure, ResponseSink> =>
+  Effect.gen(function* () {
+    if (!res.ok) return yield* mapS3Failure(res);
+    discard(res);
+    const etag = normalizeEtag(res.headers.get("etag"));
+    if (etag === undefined) return yield* Effect.fail(s3Unreachable());
+    return etag;
+  });
+
 /** Sends a PUT and returns the raw HTTP status and ETag (used by `selfTest`). */
 export const putObjectRaw = (
   config: S3Config,
@@ -484,16 +536,21 @@ export const putObjectRaw = (
   S3R
 > =>
   Effect.gen(function* () {
-    const extra: Record<string, string> = {};
-    if (options.contentType !== undefined) extra["content-type"] = options.contentType;
-    if (options.ifMatch !== undefined) extra["if-match"] = options.ifMatch;
-    if (options.ifNoneMatch !== undefined) extra["if-none-match"] = options.ifNoneMatch;
-    const signed = yield* signS3Request(config, { method: "PUT", key, headers: extra });
-    const res = yield* sendRequest(buildPutRequest(signed, body));
+    const res = yield* sendPut(config, key, body, options);
     const etag = normalizeEtag(res.headers.get("etag"));
     discard(res);
     return { status: res.status, etag, headers: res.headers };
   });
+
+/** Unconditional PUT (used to rewrite zero-byte folder markers when clearing claim metadata). */
+export const putObject = (
+  config: S3Config,
+  key: string,
+  body: UploadBody,
+  contentType: string,
+  metadata?: Readonly<Record<string, string>>,
+): Effect.Effect<string, StoreFailure, S3R> =>
+  Effect.flatMap(sendPut(config, key, body, { contentType, metadata }), finishPut);
 
 /** Conditional save guarded by `If-Match`: 412 maps to `Conflict`. */
 export const putObjectIfMatch = (
@@ -504,21 +561,12 @@ export const putObjectIfMatch = (
   contentType: string,
 ): Effect.Effect<string, StoreFailure | Conflict, S3R> =>
   Effect.gen(function* () {
-    const signed = yield* signS3Request(config, {
-      method: "PUT",
-      key,
-      headers: { "content-type": contentType, "if-match": ifMatch },
-    });
-    const res = yield* sendRequest(buildPutRequest(signed, body));
+    const res = yield* sendPut(config, key, body, { contentType, ifMatch });
     if (res.status === 412) {
       discard(res);
       return yield* Effect.fail(conflict());
     }
-    if (!res.ok) return yield* mapS3Failure(res);
-    discard(res);
-    const etag = normalizeEtag(res.headers.get("etag"));
-    if (etag === undefined) return yield* Effect.fail(s3Unreachable());
-    return etag;
+    return yield* finishPut(res);
   });
 
 /** Conditional create guarded by `If-None-Match: *`: 412 or 409 maps to `NameExists`. */
@@ -528,23 +576,15 @@ export const putObjectIfNoneMatch = (
   body: UploadBody,
   contentType: string,
   collisionMessage: string,
+  metadata?: Readonly<Record<string, string>>,
 ): Effect.Effect<string, StoreFailure | NameExists, S3R> =>
   Effect.gen(function* () {
-    const signed = yield* signS3Request(config, {
-      method: "PUT",
-      key,
-      headers: { "content-type": contentType, "if-none-match": "*" },
-    });
-    const res = yield* sendRequest(buildPutRequest(signed, body));
+    const res = yield* sendPut(config, key, body, { contentType, ifNoneMatch: "*", metadata });
     if (res.status === 412 || res.status === 409) {
       discard(res);
       return yield* Effect.fail(nameExists(collisionMessage));
     }
-    if (!res.ok) return yield* mapS3Failure(res);
-    discard(res);
-    const etag = normalizeEtag(res.headers.get("etag"));
-    if (etag === undefined) return yield* Effect.fail(s3Unreachable());
-    return etag;
+    return yield* finishPut(res);
   });
 
 /** Copies one object within the same bucket, guarded by `x-amz-copy-source-if-match`. */

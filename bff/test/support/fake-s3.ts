@@ -10,6 +10,7 @@ export interface FakeS3Object {
   readonly etag: string;
   readonly lastModified: string;
   readonly contentType: string;
+  readonly metadata: Readonly<Record<string, string>>;
 }
 
 export interface RecordedS3Call {
@@ -28,6 +29,8 @@ export interface FakeS3Options {
   readonly forcePathStyle?: boolean;
   /** Cap ListObjectsV2 page size to exercise continuation-token pagination. */
   readonly maxKeysCap?: number;
+  /** Omit `<ETag>` from ListObjectsV2 entries to test the fallback source-HEAD budget. */
+  readonly omitListEtag?: boolean;
   /** How conditional write headers are handled (`enforce` by default). */
   readonly conditional?: "enforce" | "ignore" | "reject501";
   /** Override status for the next matching request (for error mapping tests). */
@@ -75,9 +78,20 @@ export class FakeS3 {
   readonly endpointHost: string;
   readonly forcePathStyle: boolean;
   readonly maxKeysCap: number;
+  readonly omitListEtag: boolean;
   conditional: "enforce" | "ignore" | "reject501";
   failNext:
     | { readonly status: number; readonly body?: string; readonly headers?: Record<string, string> }
+    | undefined;
+  /** One-shot failure triggered on the next call matching `method` and `key`. */
+  failOnceOn:
+    | {
+        readonly method: string;
+        readonly key: string;
+        readonly status: number;
+        readonly body?: string;
+        readonly headers?: Record<string, string>;
+      }
     | undefined;
   private tick = 0;
 
@@ -86,6 +100,7 @@ export class FakeS3 {
     this.endpointHost = new URL(options.endpoint ?? "https://s3.fake.test").host;
     this.forcePathStyle = options.forcePathStyle ?? true;
     this.maxKeysCap = options.maxKeysCap ?? 1000;
+    this.omitListEtag = options.omitListEtag ?? false;
     this.conditional = options.conditional ?? "enforce";
     this.failNext = options.failNext;
   }
@@ -98,14 +113,22 @@ export class FakeS3 {
       readonly etag?: string;
       readonly lastModified?: string;
       readonly contentType?: string;
+      readonly metadata?: Readonly<Record<string, string>>;
     } = {},
   ): Promise<FakeS3Object> {
     const bytes = typeof content === "string" ? utf8(content) : content.slice();
+    const metadata: Record<string, string> = {};
+    if (options.metadata !== undefined) {
+      for (const [k, v] of Object.entries(options.metadata)) {
+        metadata[k.toLowerCase()] = v;
+      }
+    }
     const obj: FakeS3Object = {
       bytes,
       etag: options.etag ?? (await computeEtag(bytes)),
       lastModified: options.lastModified ?? this.nextTimestamp(),
       contentType: options.contentType ?? "application/octet-stream",
+      metadata,
     };
     this.objects.set(key, obj);
     return obj;
@@ -156,6 +179,16 @@ export class FakeS3 {
       return new Response(failBody ?? "", { status, headers });
     }
 
+    if (
+      this.failOnceOn !== undefined &&
+      request.method === this.failOnceOn.method &&
+      target?.key === this.failOnceOn.key
+    ) {
+      const { status, body: failBody, headers } = this.failOnceOn;
+      this.failOnceOn = undefined;
+      return new Response(failBody ?? "", { status, headers });
+    }
+
     const auth = request.headers.get("authorization") ?? "";
     if (
       !auth.startsWith("AWS4-HMAC-SHA256 ") ||
@@ -193,6 +226,14 @@ export class FakeS3 {
     }
   };
 
+  private metadataHeaders(metadata: Readonly<Record<string, string>>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(metadata)) {
+      out[`x-amz-meta-${k}`] = v;
+    }
+    return out;
+  }
+
   private handleHead(key: string): Response {
     const obj = this.objects.get(key);
     if (obj === undefined) return new Response(null, { status: 404 });
@@ -203,6 +244,7 @@ export class FakeS3 {
         "content-length": String(obj.bytes.byteLength),
         "last-modified": new Date(obj.lastModified).toUTCString(),
         "content-type": obj.contentType,
+        ...this.metadataHeaders(obj.metadata),
       },
     });
   }
@@ -223,6 +265,7 @@ export class FakeS3 {
         "content-length": String(obj.bytes.byteLength),
         "last-modified": new Date(obj.lastModified).toUTCString(),
         "content-type": obj.contentType,
+        ...this.metadataHeaders(obj.metadata),
       },
     });
   }
@@ -268,12 +311,20 @@ export class FakeS3 {
       }
     }
 
+    const metadata: Record<string, string> = {};
+    headers.forEach((value, name) => {
+      const lower = name.toLowerCase();
+      if (lower.startsWith("x-amz-meta-")) {
+        metadata[lower.slice("x-amz-meta-".length)] = value;
+      }
+    });
     const etag = await computeEtag(body);
     this.objects.set(key, {
       bytes: body.slice(),
       etag,
       lastModified: this.nextTimestamp(),
       contentType: headers.get("content-type") ?? "application/octet-stream",
+      metadata,
     });
     return new Response(null, { status: 200, headers: { etag } });
   }
@@ -306,6 +357,7 @@ export class FakeS3 {
       etag: source.etag,
       lastModified,
       contentType: source.contentType,
+      metadata: { ...source.metadata },
     };
     this.objects.set(destKey, copied);
     const body =
@@ -365,7 +417,7 @@ export class FakeS3 {
       .filter((e): e is Extract<Entry, { kind: "content" }> => e.kind === "content")
       .map(
         ({ key, obj }) =>
-          `<Contents><Key>${xmlEscape(key)}</Key><LastModified>${xmlEscape(obj.lastModified)}</LastModified><ETag>${xmlEscape(obj.etag)}</ETag><Size>${obj.bytes.byteLength}</Size></Contents>`,
+          `<Contents><Key>${xmlEscape(key)}</Key><LastModified>${xmlEscape(obj.lastModified)}</LastModified>${this.omitListEtag ? "" : `<ETag>${xmlEscape(obj.etag)}</ETag>`}<Size>${obj.bytes.byteLength}</Size></Contents>`,
       )
       .join("");
     const prefixesXml = page

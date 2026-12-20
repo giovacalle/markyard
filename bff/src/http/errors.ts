@@ -7,7 +7,6 @@ import {
   Conflict,
   Forbidden,
   InvalidRequest,
-  LengthRequired,
   NameExists,
   NotFound,
   NotImplemented,
@@ -25,7 +24,6 @@ export const Forbidden403 = HttpApiSchema.status(403)(Forbidden);
 export const NotFound404 = HttpApiSchema.status(404)(NotFound);
 export const NameExists409 = HttpApiSchema.status(409)(NameExists);
 export const Conflict412 = HttpApiSchema.status(412)(Conflict);
-export const LengthRequired411 = HttpApiSchema.status(411)(LengthRequired);
 export const TokenExpired410 = HttpApiSchema.status(410)(TokenExpired);
 export const TooLarge413 = HttpApiSchema.status(413)(TooLarge);
 export const PreconditionRequired428 = HttpApiSchema.status(428)(PreconditionRequired);

@@ -4,7 +4,13 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { AttachmentItem } from "./api";
-import { CapabilitiesContext, DEFAULT_CAPABILITIES, type VaultCapabilities } from "./capabilities";
+import {
+  BackendContext,
+  CapabilitiesContext,
+  DEFAULT_CAPABILITIES,
+  type VaultBackend,
+  type VaultCapabilities,
+} from "./capabilities";
 import { startOfMonth, todayDate } from "@ui-sdk/core/date";
 import { AttachmentsPanel, attachmentMarkdown, formatBytes } from "./components/AttachmentsView";
 import { dayRangeLabel } from "./components/UploadDateFilter";
@@ -70,12 +76,14 @@ function renderPanel({
   docs = DOCS,
   focusAttachment,
   capabilities = DEFAULT_CAPABILITIES,
+  backend,
 }: {
   readOnly?: boolean;
   offline?: boolean;
   docs?: VaultDocument[] | null;
   focusAttachment?: { id: string; key: number } | null;
   capabilities?: VaultCapabilities;
+  backend?: VaultBackend;
 } = {}) {
   const deleted: string[] = [];
   const patchedTags: { id: string; tags: string[] }[] = [];
@@ -126,23 +134,25 @@ function renderPanel({
     }),
   );
   const onOpenNote = vi.fn<(id: string) => void>();
-  render(
+  const { unmount } = render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <CapabilitiesContext.Provider value={capabilities}>
-        <AttachmentsPanel
-          docs={docs}
-          vaultPinned={false}
-          offline={offline}
-          readOnly={readOnly}
-          focusAttachment={focusAttachment}
-          onOpenNote={onOpenNote}
-        />
-      </CapabilitiesContext.Provider>
+      <BackendContext.Provider value={backend}>
+        <CapabilitiesContext.Provider value={capabilities}>
+          <AttachmentsPanel
+            docs={docs}
+            vaultPinned={false}
+            offline={offline}
+            readOnly={readOnly}
+            focusAttachment={focusAttachment}
+            onOpenNote={onOpenNote}
+          />
+        </CapabilitiesContext.Provider>
+      </BackendContext.Provider>
     </QueryClientProvider>,
   );
-  return { deleted, patchedTags, listUrls, onOpenNote };
+  return { deleted, patchedTags, listUrls, onOpenNote, unmount };
 }
 
 const cardNames = () =>
@@ -555,6 +565,73 @@ describe("AttachmentsPanel", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(deleted).toEqual(["img-c"]);
     expect(screen.getByRole("status")).toHaveTextContent("Deleted “shared.png”.");
+  });
+
+  it("names .trash instead of Drive Trash when deleting an attachment on S3", async () => {
+    const { deleted } = renderPanel({
+      backend: "s3",
+      capabilities: { ...DEFAULT_CAPABILITIES, trash: true },
+    });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete shared.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(dialog).toHaveTextContent(
+      "Move shared.png to .trash? You can recover it from storage later.",
+    );
+    expect(dialog).not.toHaveTextContent(/Drive/i);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move to .trash" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleted).toEqual(["img-c"]);
+    expect(screen.getByRole("status")).toHaveTextContent("Moved “shared.png” to .trash.");
+  });
+
+  it("uses neutral storage wording for tag 404 and 429 errors on S3, keeping Drive wording on Drive", async () => {
+    const submitTag = async () => {
+      const info = await screen.findByRole("complementary", { name: "Attachment info" });
+      const tagsSection = within(info).getByRole("region", { name: "Tags" });
+      const input = within(tagsSection).getByRole("textbox", { name: "Add image tag" });
+      fireEvent.change(input, { target: { value: "fresh" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      return within(tagsSection).findByRole("alert");
+    };
+
+    const s3NotFound = renderPanel({ backend: "s3" });
+    server.use(
+      http.patch("/api/attachments/:id/tags", () =>
+        HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 }),
+      ),
+    );
+    expect(await submitTag()).toHaveTextContent("This image could not be found in storage.");
+    s3NotFound.unmount();
+
+    const s3RateLimited = renderPanel({ backend: "s3" });
+    server.use(
+      http.patch("/api/attachments/:id/tags", () =>
+        HttpResponse.json({ code: "rate_limited", message: "Slow down" }, { status: 429 }),
+      ),
+    );
+    expect(await submitTag()).toHaveTextContent("Storage is busy. Try again shortly.");
+    s3RateLimited.unmount();
+
+    const driveNotFound = renderPanel({ backend: "drive" });
+    server.use(
+      http.patch("/api/attachments/:id/tags", () =>
+        HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 }),
+      ),
+    );
+    expect(await submitTag()).toHaveTextContent("This image could not be found on Google Drive.");
+    driveNotFound.unmount();
+
+    const driveRateLimited = renderPanel({ backend: "drive" });
+    server.use(
+      http.patch("/api/attachments/:id/tags", () =>
+        HttpResponse.json({ code: "rate_limited", message: "Slow down" }, { status: 429 }),
+      ),
+    );
+    expect(await submitTag()).toHaveTextContent("Google Drive is busy. Try again shortly.");
+    driveRateLimited.unmount();
   });
 });
 

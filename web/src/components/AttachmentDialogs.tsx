@@ -16,7 +16,7 @@ import {
   isRateLimited,
   isUnauthenticated,
 } from "../api";
-import { useCapabilities } from "../capabilities";
+import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { removeCachedVaultIndexImage } from "../localCache";
 import { removeFromVaultIndex } from "../treeCache";
 import { ImageIcon } from "./icons";
@@ -29,12 +29,14 @@ export function attachmentsQueryKey(folder: string) {
   return ["attachments", folder] as const;
 }
 
-function deleteErrorMessage(error: unknown): string {
+function deleteErrorMessage(error: unknown, driveWording: boolean): string {
   if (isUnauthenticated(error)) {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return driveWording
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "This image was already deleted.";
@@ -176,6 +178,7 @@ export function DeleteAttachmentDialog({
   onDeleted: (id: string) => void;
 }) {
   const capabilities = useCapabilities();
+  const driveWording = usesDriveWording(useBackend());
   const mutation = useDeleteAttachment((id) => {
     onDeleted(id);
     onClose();
@@ -189,7 +192,9 @@ export function DeleteAttachmentDialog({
             <span className="font-medium break-all text-neutral-800 dark:text-neutral-200">
               {attachment.name}
             </span>{" "}
-            to Google Drive Trash? You can restore it from Drive later.
+            {driveWording
+              ? "to Google Drive Trash? You can restore it from Drive later."
+              : "to .trash? You can recover it from storage later."}
           </>
         ) : (
           <>
@@ -216,7 +221,7 @@ export function DeleteAttachmentDialog({
       )}
       {mutation.error !== null && (
         <p className="text-sm text-red-600 dark:text-red-400" role="alert">
-          {deleteErrorMessage(mutation.error)}
+          {deleteErrorMessage(mutation.error, driveWording)}
         </p>
       )}
       <div className="flex items-center justify-end gap-2 pt-1">
@@ -229,7 +234,13 @@ export function DeleteAttachmentDialog({
           onClick={() => mutation.mutate(attachment.id)}
           className={DANGER_CLASS}
         >
-          {mutation.isPending ? "Deleting…" : capabilities.trash ? "Move to Trash" : "Delete"}
+          {mutation.isPending
+            ? "Deleting…"
+            : capabilities.trash
+              ? driveWording
+                ? "Move to Trash"
+                : "Move to .trash"
+              : "Delete"}
         </button>
       </div>
     </ConfirmShell>
@@ -255,6 +266,8 @@ export function RemoveAttachmentDialog({
   onRemoveFromNote: () => void;
   onClose: () => void;
 }) {
+  const capabilities = useCapabilities();
+  const driveWording = usesDriveWording(useBackend());
   const mutation = useDeleteAttachment(() => {
     onRemoveFromNote();
     onClose();
@@ -266,8 +279,12 @@ export function RemoveAttachmentDialog({
         <span className="font-medium break-all text-neutral-800 dark:text-neutral-200">
           {label}
         </span>{" "}
-        from this note{count > 1 ? ` (${count} places)` : ""}? Deleting it from Drive also breaks it
-        in any other note that shows it.
+        from this note{count > 1 ? ` (${count} places)` : ""}?{" "}
+        {driveWording
+          ? "Deleting it from Drive also breaks it in any other note that shows it."
+          : capabilities.trash
+            ? "Moving it to .trash also breaks it in any other note that shows it."
+            : "Deleting it from storage also breaks it in any other note that shows it."}
       </DialogDescription>
       {offline && (
         <p role="status" className="text-sm text-neutral-500 dark:text-neutral-400">
@@ -276,7 +293,7 @@ export function RemoveAttachmentDialog({
       )}
       {mutation.error !== null && (
         <p className="text-sm text-red-600 dark:text-red-400" role="alert">
-          {deleteErrorMessage(mutation.error)}
+          {deleteErrorMessage(mutation.error, driveWording)}
         </p>
       )}
       <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:flex-wrap sm:justify-end">
@@ -300,7 +317,13 @@ export function RemoveAttachmentDialog({
           onClick={() => mutation.mutate(attachmentId)}
           className={DANGER_CLASS}
         >
-          {mutation.isPending ? "Deleting…" : "Remove from note & delete from Drive"}
+          {mutation.isPending
+            ? "Deleting…"
+            : driveWording
+              ? "Remove from note & delete from Drive"
+              : capabilities.trash
+                ? "Remove from note & move to .trash"
+                : "Remove from note & delete from storage"}
         </button>
       </div>
     </ConfirmShell>

@@ -167,9 +167,25 @@ export type PendingOp =
       adoptExistingOnConflict?: boolean; // ensureRootSubfolder (Daily)
     })
   | (PendingOpBase & { kind: "rename_file"; name: string; previousName: string })
-  | (PendingOpBase & { kind: "rename_folder"; name: string; previousName: string })
+  | (PendingOpBase & {
+      kind: "rename_folder";
+      name: string;
+      previousName: string;
+      /** S3 batched continuation cursor when the operation already started on the server. */
+      cursor?: string;
+      /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+      idempotencyKey?: string;
+    })
   | (PendingOpBase & { kind: "move_file"; parentId: string; previousParentId?: string })
-  | (PendingOpBase & { kind: "move_folder"; parentId: string; previousParentId?: string })
+  | (PendingOpBase & {
+      kind: "move_folder";
+      parentId: string;
+      previousParentId?: string;
+      /** S3 batched continuation cursor when the operation already started on the server. */
+      cursor?: string;
+      /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+      idempotencyKey?: string;
+    })
   | (PendingOpBase & {
       kind: "delete_file";
       previousParentId?: string;
@@ -183,6 +199,10 @@ export type PendingOp =
       previousSubtree?: DeletedSubtreeSnapshot;
       /** Trash only when Drive lists nothing in the folder at replay time. */
       onlyIfEmpty?: boolean;
+      /** S3 batched continuation cursor when the operation already started on the server. */
+      cursor?: string;
+      /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+      idempotencyKey?: string;
     });
 
 class MarkyardDB extends Dexie {
@@ -923,6 +943,16 @@ export function readAllPendingOps(): Promise<PendingOp[]> {
   return safe((db) => db.ops.orderBy("seq").toArray(), []);
 }
 
+/** Persists an in-flight folder op checkpoint so a reload mid-operation resumes from its cursor. */
+export function putPendingOp(op: PendingOp): Promise<PendingOp[]> {
+  return safe(async (db) => {
+    return await db.transaction("rw", db.ops, async () => {
+      await db.ops.add(op);
+      return await db.ops.orderBy("seq").toArray();
+    });
+  }, []);
+}
+
 /** Deletes a single persisted structural operation by its stable `opId`. */
 export function deletePendingOp(opId: string): Promise<PendingOp | undefined> {
   return safe(async (db) => {
@@ -935,6 +965,26 @@ export function deletePendingOp(opId: string): Promise<PendingOp | undefined> {
       return target;
     });
   }, undefined);
+}
+
+/** Saves the latest S3 continuation cursor onto a queued folder op so replay resumes safely. */
+export function updatePendingOpCursor(opId: string, cursor: string): Promise<PendingOp[]> {
+  return safe(async (db) => {
+    return await db.transaction("rw", db.ops, async () => {
+      const all = await db.ops.orderBy("seq").toArray();
+      const target = all.find((op) => op.opId === opId);
+      if (
+        target !== undefined &&
+        target.seq !== undefined &&
+        (target.kind === "rename_folder" ||
+          target.kind === "move_folder" ||
+          target.kind === "delete_folder")
+      ) {
+        await db.ops.put({ ...target, cursor, updatedAt: Date.now() });
+      }
+      return await db.ops.orderBy("seq").toArray();
+    });
+  }, []);
 }
 
 export interface EnqueueOrCoalesceOptions {
@@ -1109,7 +1159,8 @@ export function enqueueOrCoalesceOp(
   return safe(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
       const inFlightOpId = options?.inFlightOpId ?? null;
-      const isMutable = (o: PendingOp) => o.opId !== inFlightOpId;
+      const isMutable = (o: PendingOp) =>
+        o.opId !== inFlightOpId && !("cursor" in o && o.cursor !== undefined);
       const now = incoming.updatedAt;
       const all = await db.ops.orderBy("seq").toArray();
 
@@ -1997,7 +2048,7 @@ export function remapItemIdInDb(
         ? { ...node, name: latestFollowUpRename! }
         : node;
 
-      // 2. Rewrite `db.folders` listings referencing `oldId`.
+      // 2. Rewrite `db.folders` listings referencing `oldId`, and move `db.folders[oldId]` if folder.
       const cachedFolders = await db.folders.toArray();
       for (const folder of cachedFolders) {
         if (folder.folderId === oldId) {
@@ -2017,6 +2068,35 @@ export function remapItemIdInDb(
             }
           }
           await db.folders.put({ folderId: folder.folderId, nodes: deduped, updatedAt: now });
+        }
+      }
+      if (node.kind === "folder") {
+        const oldFolder = await db.folders.get(oldId);
+        if (oldFolder !== undefined) {
+          await db.folders.delete(oldId);
+          const existingNew = await db.folders.get(node.id);
+          if (existingNew !== undefined) {
+            const byId = new Map<string, DriveNode>();
+            for (const n of existingNew.nodes) {
+              byId.set(n.id, n);
+            }
+            for (const n of oldFolder.nodes) {
+              if (!byId.has(n.id)) {
+                byId.set(n.id, n);
+              }
+            }
+            await db.folders.put({
+              folderId: node.id,
+              nodes: Array.from(byId.values()),
+              updatedAt: now,
+            });
+          } else {
+            await db.folders.put({
+              folderId: node.id,
+              nodes: oldFolder.nodes,
+              updatedAt: now,
+            });
+          }
         }
       }
 

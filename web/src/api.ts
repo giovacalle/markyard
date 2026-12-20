@@ -1,4 +1,5 @@
 import type { VaultBackend, VaultCapabilities } from "./capabilities";
+import { createFolderProgressHandle, type FolderOperationKind } from "./folderProgress";
 import { forgetCachedImage } from "./imageCache";
 import { markSelfWrite } from "./selfWrites";
 
@@ -376,7 +377,16 @@ export async function uploadAttachment(
   if (custom !== null) {
     headers["X-Attachments-Folder"] = encodeURIComponent(custom);
   }
-  const response = await request("/api/attachments", { method: "POST", headers, body: file });
+  const send = () => request("/api/attachments", { method: "POST", headers, body: file });
+  let response: Response;
+  try {
+    response = await send();
+  } catch (error) {
+    if (!isNameExists(error)) {
+      throw error;
+    }
+    response = await send();
+  }
   const uploaded = (await response.json()) as UploadedAttachment;
   markSelfWrite(uploaded.id);
   return uploaded;
@@ -456,6 +466,20 @@ export async function updateAttachmentTags(
   });
   markSelfWrite(id);
   return (await response.json()) as AttachmentItem;
+}
+
+export interface ExportAttachmentTagsResult {
+  folderId: string | null;
+  exported: number;
+  changed: boolean;
+}
+
+/** Exports Drive attachment tags and creation times into `.markyard-attachments.json`. */
+export async function exportAttachmentTags(folder?: string): Promise<ExportAttachmentTagsResult> {
+  const custom = customAttachmentsFolder(folder);
+  const query = custom === null ? "" : `?folder=${encodeURIComponent(custom)}`;
+  const response = await request(`/api/attachments/export-tags${query}`, { method: "POST" });
+  return (await response.json()) as ExportAttachmentTagsResult;
 }
 
 /** Metadata of an external page, proxied by the BFF; image URLs are same-origin. */
@@ -543,13 +567,109 @@ export async function moveFile(
   return { node, revision: readRevision(response) };
 }
 
-/** Moves a folder (with everything in it) into another folder; answers the folder node. */
-export async function moveFolder(id: string, parentId: string): Promise<DriveNode> {
-  const response = await request(`/api/folders/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ parentId }),
+export interface FolderBatchOptions {
+  /** Resume a batched S3 folder operation from a previously received cursor. */
+  readonly cursor?: string;
+  /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+  readonly idempotencyKey?: string;
+  /** Called each time a 202 batch response delivers a new cursor (awaited when async). */
+  readonly onCursor?: (cursor: string, processed: number) => unknown;
+  /** Override backoff between transient retries in milliseconds (primarily for tests). */
+  readonly retryDelayMs?: number;
+}
+
+const MAX_BATCH_TRANSIENT_RETRIES = 3;
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, ms);
   });
+}
+
+async function runBatchedFolderRequest(
+  kind: FolderOperationKind,
+  basePath: string,
+  init: RequestInit,
+  options?: FolderBatchOptions,
+): Promise<Response> {
+  const progress = createFolderProgressHandle(kind);
+  let cursor = options?.cursor;
+  let retries = 0;
+  const idempotencyKey = options?.idempotencyKey;
+  const requestInit: RequestInit =
+    idempotencyKey === undefined
+      ? init
+      : {
+          ...init,
+          headers: {
+            ...(init.headers instanceof Headers
+              ? Object.fromEntries(init.headers.entries())
+              : Array.isArray(init.headers)
+                ? Object.fromEntries(init.headers)
+                : init.headers),
+            "Idempotency-Key": idempotencyKey,
+          },
+        };
+
+  try {
+    for (;;) {
+      const path =
+        cursor === undefined ? basePath : `${basePath}?cursor=${encodeURIComponent(cursor)}`;
+      let response: Response;
+      try {
+        response = await request(path, requestInit);
+      } catch (err) {
+        // Retry transient failures when resuming a cursor OR when an S3 Idempotency-Key makes
+        // cursorless plan replays safe (keeps Drive single-step requests non-retrying).
+        const canRetry = cursor !== undefined || idempotencyKey !== undefined;
+        if (canRetry && isTransientError(err) && retries < MAX_BATCH_TRANSIENT_RETRIES) {
+          retries += 1;
+          const delayMs =
+            options?.retryDelayMs ??
+            (err instanceof ApiError && err.retryAfter !== undefined
+              ? Math.min(err.retryAfter * 1000, 5000)
+              : retries * 150);
+          await sleep(delayMs);
+          continue;
+        }
+        throw err;
+      }
+
+      if (response.status === 202) {
+        const batch = (await response.json()) as { cursor: string; processed: number };
+        cursor = batch.cursor;
+        retries = 0;
+        progress.update(batch.processed);
+        await options?.onCursor?.(batch.cursor, batch.processed);
+        continue;
+      }
+
+      return response;
+    }
+  } finally {
+    progress.end();
+  }
+}
+
+/** Moves a folder (with everything in it) into another folder; answers the folder node. */
+export async function moveFolder(
+  id: string,
+  parentId: string,
+  options?: FolderBatchOptions,
+): Promise<DriveNode> {
+  const response = await runBatchedFolderRequest(
+    "move",
+    `/api/folders/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parentId }),
+    },
+    options,
+  );
   const folder = (await response.json()) as DriveNode;
   markSelfWriteIdChange(id, folder.id);
   return folder;
@@ -602,23 +722,37 @@ export async function createFolder(parentId: string, name: string): Promise<Driv
   return folder;
 }
 
-/** Renames a folder on Drive; answers the updated folder node. */
-export async function renameFolder(id: string, name: string): Promise<DriveNode> {
-  const response = await request(`/api/folders/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
+/** Renames a folder; answers the updated folder node. */
+export async function renameFolder(
+  id: string,
+  name: string,
+  options?: FolderBatchOptions,
+): Promise<DriveNode> {
+  const response = await runBatchedFolderRequest(
+    "rename",
+    `/api/folders/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    },
+    options,
+  );
   const folder = (await response.json()) as DriveNode;
   markSelfWriteIdChange(id, folder.id);
   return folder;
 }
 
-/** Moves a folder (and all its contents) to Google Drive Trash. */
-export async function deleteFolder(id: string): Promise<void> {
-  await request(`/api/folders/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
+/** Moves a folder (and all its contents) to Trash. */
+export async function deleteFolder(id: string, options?: FolderBatchOptions): Promise<void> {
+  await runBatchedFolderRequest(
+    "delete",
+    `/api/folders/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+    options,
+  );
   markSelfWrite(id);
 }
 

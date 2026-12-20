@@ -321,7 +321,8 @@ describe("live Drive sync", () => {
       window.dispatchEvent(new Event("focus"));
     });
 
-    expect(await screen.findByText("Updated from Drive")).toBeInTheDocument();
+    expect(await screen.findByText("Updated from storage")).toBeInTheDocument();
+    expect(screen.queryByText("Updated from Drive")).not.toBeInTheDocument();
     await vi.waitFor(() => expect(preview).toHaveTextContent("theirs"));
     expect(changesCalls).toBe(0);
   });

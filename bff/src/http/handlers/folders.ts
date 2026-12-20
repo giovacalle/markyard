@@ -7,9 +7,26 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as Folders from "../../application/folders.ts";
 import { Api } from "../api.ts";
-import { bodyBytes, pathId, signedInSession, vaultAccess, withVault } from "../request.ts";
+import {
+  bodyBytes,
+  pathId,
+  queryParam,
+  requestHeader,
+  signedInSession,
+  vaultAccess,
+  withVault,
+} from "../request.ts";
+import { respond } from "../routes/respond.ts";
 
 const PREFIX = "/api/folders/";
+
+const batchAccepted = (cursor: string, processed: number) =>
+  respond(
+    new Response(JSON.stringify({ cursor, processed }), {
+      status: 202,
+      headers: { "content-type": "application/json" },
+    }),
+  );
 
 export const FoldersLive = HttpApiBuilder.group(Api, "folders", (handlers) =>
   handlers
@@ -35,13 +52,30 @@ export const FoldersLive = HttpApiBuilder.group(Api, "folders", (handlers) =>
       Effect.gen(function* () {
         const { session, rootFolderId } = yield* vaultAccess;
         const id = yield* pathId(PREFIX);
-        return yield* Folders.update(rootFolderId, id, yield* bodyBytes).pipe(withVault(session));
+        const cursor = (yield* queryParam("cursor")) ?? undefined;
+        const idempotencyKey = yield* requestHeader("idempotency-key");
+        const step = yield* Folders.update(
+          rootFolderId,
+          id,
+          yield* bodyBytes,
+          cursor,
+          idempotencyKey,
+        ).pipe(withVault(session));
+        return step.done ? step.value : batchAccepted(step.cursor, step.processed);
       }),
     )
     .handle("deleteFolder", () =>
       Effect.gen(function* () {
         const { session, rootFolderId } = yield* vaultAccess;
-        return yield* Folders.remove(rootFolderId, yield* pathId(PREFIX)).pipe(withVault(session));
+        const cursor = (yield* queryParam("cursor")) ?? undefined;
+        const idempotencyKey = yield* requestHeader("idempotency-key");
+        const step = yield* Folders.remove(
+          rootFolderId,
+          yield* pathId(PREFIX),
+          cursor,
+          idempotencyKey,
+        ).pipe(withVault(session));
+        return step.done ? undefined : batchAccepted(step.cursor, step.processed);
       }),
     ),
 );

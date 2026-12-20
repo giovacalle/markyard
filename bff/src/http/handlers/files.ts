@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { trashFile, updateFile } from "../../application/files.ts";
+import { effectiveRootFolderId } from "../../application/vaultRoot.ts";
 import { Api } from "../api.ts";
 import { bodyBytes, pathId, signedInSession, vaultAccess, withVault } from "../request.ts";
 
@@ -24,7 +25,9 @@ export const FilesLive = HttpApiBuilder.group(Api, "files", (handlers) =>
     .handle("deleteFile", () =>
       Effect.gen(function* () {
         const session = yield* signedInSession;
-        yield* trashFile(yield* pathId(PREFIX)).pipe(withVault(session));
+        yield* trashFile(yield* pathId(PREFIX), effectiveRootFolderId(session)).pipe(
+          withVault(session),
+        );
       }),
     ),
 );

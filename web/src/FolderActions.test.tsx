@@ -1,8 +1,18 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import type { DriveNode } from "./api";
+import { BackendContext } from "./capabilities";
+import { FolderNameDialog } from "./components/FolderDialogs";
+import { MoveDialog } from "./components/MoveDialog";
+import { useMoveNode } from "./moveItem";
+import { getOpenFileId } from "./openDocument";
+import { SyncQueue, SyncQueueContext } from "./syncQueue";
+import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
+import { readExpandedFolders, writeExpandedFolders } from "./treeExpanded";
 
 const server = setupServer();
 
@@ -373,5 +383,278 @@ describe("folder actions popover and dialogs", () => {
 
     const folderDialog = await screen.findByRole("dialog", { name: "Delete folder" });
     expect(folderDialog).toHaveTextContent(/Google Drive Trash/i);
+  });
+
+  it("names .trash instead of Google Drive Trash for note and folder deletes on S3", async () => {
+    signedInWithRoot(
+      [node("dir-1", "Projects", "folder"), node("file-1", "readme.md", "markdown")],
+      {
+        backend: "s3",
+        capabilities: {
+          revisions: false,
+          thumbnails: false,
+          fullTextSearch: false,
+          tags: true,
+          trash: true,
+          changes: "snapshot",
+        },
+      },
+    );
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+            { id: "dir-1", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [
+            {
+              id: "file-1",
+              name: "readme.md",
+              kind: "markdown",
+              parentId: "root-id",
+              modifiedTime: MODIFIED,
+            },
+          ],
+        }),
+      ),
+    );
+
+    render(<App />);
+    const fileLabel = await screen.findByText("readme.md");
+    fireEvent.contextMenu(fileLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const fileDialog = await screen.findByRole("dialog", { name: "Delete note" });
+    expect(fileDialog).toHaveTextContent(/Move readme\.md to \.trash\?/i);
+    expect(fileDialog).not.toHaveTextContent(/Drive/i);
+    fireEvent.click(within(fileDialog).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const folderLabel = screen.getByText("Projects");
+    fireEvent.contextMenu(folderLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const folderDialog = await screen.findByRole("dialog", { name: "Delete folder" });
+    expect(folderDialog).toHaveTextContent(/Move Projects to \.trash\?/i);
+    expect(folderDialog).toHaveTextContent(/moved to \.trash/i);
+    expect(folderDialog).not.toHaveTextContent(/Drive/i);
+  });
+
+  it("shows progress and completes a multi-batch S3 folder rename", async () => {
+    signedInWithRoot([node("s3-proj", "Projects", "folder")], {
+      backend: "s3",
+      capabilities: {
+        revisions: false,
+        thumbnails: false,
+        fullTextSearch: false,
+        tags: true,
+        trash: true,
+        changes: "snapshot",
+      },
+    });
+
+    let releaseSecondBatch!: () => void;
+    const secondBatchGate = new Promise<void>((resolve) => {
+      releaseSecondBatch = resolve;
+    });
+    const cursors: Array<string | null> = [];
+
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+            { id: "s3-proj", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+      http.patch("/api/folders/s3-proj", async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        cursors.push(cursor);
+        if (cursor === null) {
+          return HttpResponse.json({ cursor: "c1", processed: 0 }, { status: 202 });
+        }
+        if (cursor === "c1") {
+          return HttpResponse.json({ cursor: "c2", processed: 10 }, { status: 202 });
+        }
+        await secondBatchGate;
+        return HttpResponse.json(node("s3-proj", "Archive", "folder"), { status: 200 });
+      }),
+    );
+
+    render(<App />);
+    const folderLabel = await screen.findByText("Projects");
+    fireEvent.contextMenu(folderLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+
+    const renameDialog = await screen.findByRole("dialog", { name: "Rename folder" });
+    const input = within(renameDialog).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Archive" } });
+    fireEvent.click(within(renameDialog).getByRole("button", { name: "Save" }));
+
+    const progress = await screen.findByRole("progressbar", {
+      name: /Renaming folder… 10 items/i,
+    });
+    expect(progress).toBeInTheDocument();
+
+    releaseSecondBatch();
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+      expect(screen.getByText("Archive")).toBeInTheDocument();
+    });
+    expect(cursors).toEqual([null, "c1", "c2"]);
+  });
+
+  it("remaps folder and descendant IDs on direct FolderNameDialog and useMoveNode fallback paths without OpsQueue", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const syncQueue = new SyncQueue(queryClient);
+
+    const proj = node("s3-old", "Projects", "folder");
+    const dest = node("s3-dest", "Dest", "folder");
+    const note = node("s3-old-note", "note.md", "markdown");
+    queryClient.setQueryData(childrenKey("root-id"), [proj, dest]);
+    queryClient.setQueryData(childrenKey("s3-old"), [note]);
+    queryClient.setQueryData(childrenKey("s3-dest"), []);
+    queryClient.setQueryData(VAULT_INDEX_KEY, {
+      rootId: "root-id",
+      folders: [
+        { id: "s3-old", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "s3-dest", name: "Dest", parentId: "root-id", modifiedTime: MODIFIED },
+      ],
+      files: [{ id: "s3-old-note", name: "note.md", parentId: "s3-old", modifiedTime: MODIFIED }],
+    });
+    writeExpandedFolders("root-id", ["s3-old"]);
+    history.replaceState(null, "", "/?file=s3-old-note");
+
+    let currentIndex = {
+      rootId: "root-id",
+      folders: [
+        { id: "s3-renamed", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "s3-dest", name: "Dest", parentId: "root-id", modifiedTime: MODIFIED },
+      ],
+      files: [
+        { id: "s3-renamed-note", name: "note.md", parentId: "s3-renamed", modifiedTime: MODIFIED },
+      ],
+    };
+
+    server.use(
+      http.patch("/api/folders/s3-old", () =>
+        HttpResponse.json(node("s3-renamed", "Archive", "folder"), { status: 200 }),
+      ),
+      http.patch("/api/folders/s3-renamed", () =>
+        HttpResponse.json(node("s3-moved", "Archive", "folder"), { status: 200 }),
+      ),
+      http.get("/api/vault/index", () => HttpResponse.json(currentIndex)),
+    );
+
+    const renamedNodes: DriveNode[] = [];
+    let moveFn!: (target: DriveNode, destId: string) => Promise<DriveNode>;
+    function MoveHarness() {
+      moveFn = useMoveNode();
+      return null;
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext value={syncQueue}>
+          <MoveHarness />
+          <FolderNameDialog
+            state={{ mode: "rename", folder: proj }}
+            onClose={() => undefined}
+            onCreated={() => undefined}
+            onRenamed={(updated) => renamedNodes.push(updated)}
+          />
+        </SyncQueueContext>
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Rename folder" });
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Archive" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => expect(renamedNodes).toHaveLength(1));
+    expect(renamedNodes[0]?.id).toBe("s3-renamed");
+    expect(readExpandedFolders("root-id")).toEqual(["s3-renamed"]);
+    expect(getOpenFileId()).toBe("s3-renamed-note");
+
+    currentIndex = {
+      rootId: "root-id",
+      folders: [
+        { id: "s3-dest", name: "Dest", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "s3-moved", name: "Archive", parentId: "s3-dest", modifiedTime: MODIFIED },
+      ],
+      files: [
+        { id: "s3-moved-note", name: "note.md", parentId: "s3-moved", modifiedTime: MODIFIED },
+      ],
+    };
+    const moved = await moveFn(renamedNodes[0]!, "s3-dest");
+    expect(moved.id).toBe("s3-moved");
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root-id"))?.map((n) => n.id)).toEqual(
+      ["s3-dest"],
+    );
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("s3-dest"))?.map((n) => n.id)).toEqual(
+      ["s3-moved"],
+    );
+    expect(readExpandedFolders("root-id")).toEqual(["s3-moved"]);
+    expect(getOpenFileId()).toBe("s3-moved-note");
+
+    syncQueue.dispose();
+  });
+
+  it("shows neutral storage busy wording in MoveDialog when rate-limited on S3", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const syncQueue = new SyncQueue(queryClient);
+    const note = node("s3-note", "Note.md", "markdown");
+    const dest = node("s3-dest", "Archive", "folder");
+    queryClient.setQueryData(childrenKey("root-id"), [note, dest]);
+    queryClient.setQueryData(VAULT_INDEX_KEY, {
+      rootId: "root-id",
+      folders: [
+        { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+        { id: "s3-dest", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+      ],
+      files: [{ id: "s3-note", name: "Note.md", parentId: "root-id", modifiedTime: MODIFIED }],
+    });
+
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+            { id: "s3-dest", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [{ id: "s3-note", name: "Note.md", parentId: "root-id", modifiedTime: MODIFIED }],
+        }),
+      ),
+      http.patch("/api/files/s3-note", () =>
+        HttpResponse.json({ code: "rate_limited", message: "Slow down" }, { status: 429 }),
+      ),
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendContext value="s3">
+          <SyncQueueContext value={syncQueue}>
+            <MoveDialog node={note} rootId="root-id" onClose={() => undefined} />
+          </SyncQueueContext>
+        </BackendContext>
+      </QueryClientProvider>,
+    );
+
+    const moveDialog = await screen.findByRole("dialog", { name: "Move to…" });
+    const destOption = await within(moveDialog).findByText("Notes / Archive");
+    fireEvent.click(destOption);
+
+    const alert = await within(moveDialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Storage is busy. Try again shortly.");
+    expect(alert).not.toHaveTextContent(/Google Drive/i);
+
+    syncQueue.dispose();
   });
 });

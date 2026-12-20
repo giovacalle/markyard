@@ -81,15 +81,77 @@ describe("uploadAttachment", () => {
     await expect(uploadAttachment(png())).rejects.toMatchObject({ reason: "offline" });
   });
 
-  it("surfaces BFF errors as ApiError", async () => {
+  it("surfaces BFF errors as ApiError without retrying non-collision errors", async () => {
+    let attempts = 0;
     server.use(
-      http.post("/api/attachments", () =>
-        HttpResponse.json({ code: "too_large", message: "Too large" }, { status: 413 }),
-      ),
+      http.post("/api/attachments", () => {
+        attempts += 1;
+        return HttpResponse.json({ code: "too_large", message: "Too large" }, { status: 413 });
+      }),
     );
     const error = await uploadAttachment(png()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(413);
+    expect(attempts).toBe(1);
+  });
+
+  it("retries once on 409 name_exists and returns the second response", async () => {
+    let attempts = 0;
+    const sizes: number[] = [];
+    server.use(
+      http.post("/api/attachments", async ({ request }) => {
+        attempts += 1;
+        sizes.push((await request.arrayBuffer()).byteLength);
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { code: "name_exists", message: "Name already exists" },
+            { status: 409 },
+          );
+        }
+        return HttpResponse.json(
+          {
+            id: "img-2",
+            name: "shot 1.png",
+            mimeType: "image/png",
+            size: 8,
+            url: "/api/files/img-2/blob",
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    const uploaded = await uploadAttachment(png(8, "shot.png"));
+
+    expect(attempts).toBe(2);
+    expect(sizes).toEqual([8, 8]);
+    expect(uploaded).toEqual({
+      id: "img-2",
+      name: "shot 1.png",
+      mimeType: "image/png",
+      size: 8,
+      url: "/api/files/img-2/blob",
+    });
+  });
+
+  it("rejects after one retry when 409 name_exists persists", async () => {
+    let attempts = 0;
+    server.use(
+      http.post("/api/attachments", () => {
+        attempts += 1;
+        return HttpResponse.json(
+          { code: "name_exists", message: "Name already exists" },
+          { status: 409 },
+        );
+      }),
+    );
+
+    const error = await uploadAttachment(png(8, "shot.png")).catch((e: unknown) => e);
+
+    expect(attempts).toBe(2);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(409);
+    expect((error as ApiError).code).toBe("name_exists");
   });
 
   it("sends normalized nested folder paths on upload and list, omitting the default folder", async () => {

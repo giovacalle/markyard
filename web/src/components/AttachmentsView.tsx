@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "rea
 import { type AttachmentItem, describeError, fetchAttachments, type UploadedRange } from "../api";
 import { attachmentPreviewUrl, attachmentUsage } from "../attachmentRefs";
 import { collectKnownTags, matchesAttachmentSearch } from "../attachmentTags";
-import { useCapabilities } from "../capabilities";
+import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
 import { usePkm } from "../pkm";
 import { useSettings } from "../settings";
@@ -175,6 +175,7 @@ function AttachmentCard({
   onFeedback: (message: string) => void;
 }) {
   const capabilities = useCapabilities();
+  const driveWording = usesDriveWording(useBackend());
   return (
     <li
       aria-label={attachment.name}
@@ -210,7 +211,9 @@ function AttachmentCard({
             description={
               canDelete
                 ? capabilities.trash
-                  ? "Move to Drive Trash"
+                  ? driveWording
+                    ? "Move to Drive Trash"
+                    : "Move to .trash"
                   : "Delete permanently"
                 : deleteHint
             }
@@ -443,6 +446,7 @@ export function AttachmentsPanel({
   header?: ReactNode;
 }) {
   const { attachmentsFolder } = useSettings();
+  const driveWording = usesDriveWording(useBackend());
   const [days, setDays] = useState<DayRange>(null);
   const range = useMemo(() => uploadedRangeOf(days?.[0] ?? "", days?.[1] ?? ""), [days]);
   const filtered = range.from !== undefined || range.before !== undefined;
@@ -663,7 +667,9 @@ export function AttachmentsPanel({
           onDeleted={() =>
             setFeedback(
               capabilities.trash
-                ? `Moved “${deleting.name}” to Drive Trash.`
+                ? driveWording
+                  ? `Moved “${deleting.name}” to Drive Trash.`
+                  : `Moved “${deleting.name}” to .trash.`
                 : `Deleted “${deleting.name}”.`,
             )
           }

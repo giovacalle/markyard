@@ -33,7 +33,7 @@ export const effectiveRootFolderId = (session: AnySession): string | undefined =
 /** The vault root of a route that needs one, or 400 `vault_not_configured`. */
 export const requireVaultRoot = (
   session: AnySession,
-  vaultBackend: VaultBackend = "drive",
+  vaultBackend: VaultBackend,
 ): Effect.Effect<string, InvalidRequest> =>
   session.rootFolderId === undefined
     ? Effect.fail(vaultNotConfigured(vaultBackend === "drive"))
