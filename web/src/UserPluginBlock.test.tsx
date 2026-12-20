@@ -307,6 +307,75 @@ describe("UserPluginBlock in Preview", () => {
     expect(container.querySelector("iframe")).toBeNull();
   });
 
+  it("offline: shows the code block with an offline note, mounts no iframe, and loads once back online", () => {
+    vi.useFakeTimers();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const entry = makePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+
+    const { container } = render(<Preview text={"```hello\noffline\n```\n"} />);
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("offline");
+
+    act(() => {
+      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 2);
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    onLine.mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(screen.queryByRole("note")).toBeNull();
+    const iframe = container.querySelector("iframe")!;
+    expect(iframe).not.toBeNull();
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    expect(iframe).not.toHaveAttribute("hidden");
+  });
+
+  it("going offline while loading swaps the pending iframe for the offline note instead of timing out", () => {
+    vi.useFakeTimers();
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    const entry = makePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+
+    const { container } = render(<Preview text={"```hello\nflaky\n```\n"} />);
+    expect(container.querySelector("iframe")).not.toBeNull();
+
+    onLine.mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 2);
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+  });
+
+  it("keeps a ready plugin iframe when the device goes offline", () => {
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    const entry = makePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+
+    const { container } = render(<Preview text={"```hello\nloaded\n```\n"} />);
+    const iframe = container.querySelector("iframe")!;
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    onLine.mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(container.querySelector("iframe")).toBe(iframe);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
   it("does not time out after ready has been received", () => {
     vi.useFakeTimers();
     const entry = makePluginEntry();

@@ -1,4 +1,11 @@
-import { type ComponentType, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { loadedModule } from "../lazyModule";
 import type { ValidPluginEntry } from "../pluginCatalog";
 import {
@@ -17,6 +24,28 @@ const MAX_PLUGIN_VIEWPORT_RATIO = 0.8;
 const LAZY_MOUNT_ROOT_MARGIN = "200px 0px";
 
 type SandboxStatus = "loading" | "ready" | "error";
+
+function subscribeOnline(onChange: () => void): () => void {
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
+  return () => {
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
+  };
+}
+
+function readOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
+
+/**
+ * The sandbox page is an opaque-origin navigation the service worker never serves, so it
+ * cannot load offline (ADR 0007). Offline, a plugin that is not already running shows
+ * its code block with a note instead of waiting for the ready timeout.
+ */
+function useOnline(): boolean {
+  return useSyncExternalStore(subscribeOnline, readOnline, () => true);
+}
 
 function clampPluginHeight(height: number): number {
   const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 0;
@@ -67,6 +96,8 @@ export function UserPluginBlock({
   const [mounted, setMounted] = useState(() => typeof IntersectionObserver !== "function");
   const [status, setStatus] = useState<SandboxStatus>("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const online = useOnline();
+  const offlinePending = !online && status !== "ready";
 
   const initializedRef = useRef(false);
   const revRef = useRef(0);
@@ -109,7 +140,7 @@ export function UserPluginBlock({
 
   // Fall back to the code block if the sandbox does not report `ready` within 5 s of mounting.
   useEffect(() => {
-    if (!mounted || status !== "loading") {
+    if (!mounted || status !== "loading" || offlinePending) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -117,7 +148,7 @@ export function UserPluginBlock({
       setStatus("error");
     }, PLUGIN_READY_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [mounted, status, entry.name]);
+  }, [mounted, status, offlinePending, entry.name]);
 
   // Listen for validated messages from this fence's iframe only.
   useEffect(() => {
@@ -262,6 +293,17 @@ export function UserPluginBlock({
         <FencePluginError
           message={errorMessage ?? `Unable to load this ${entry.manifest.language} block.`}
         />
+        {fallback}
+      </div>
+    );
+  }
+
+  if (offlinePending) {
+    return (
+      <div ref={containerRef} className="user-plugin-block">
+        <div role="note" className="user-plugin-offline-notice">
+          {`Plugin ${entry.name} isn’t available offline.`}
+        </div>
         {fallback}
       </div>
     );
