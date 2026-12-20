@@ -468,7 +468,7 @@ const listAll = (
         ["pageSize", "1000"],
       ];
       if (orderBy !== undefined) fields.push(["orderBy", orderBy]);
-      fields.push(["fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"]);
+      fields.push(["fields", "nextPageToken,files(id,name,mimeType,modifiedTime,createdTime)"]);
       if (pageToken !== undefined) fields.push(["pageToken", pageToken]);
       const query = new URLSearchParams(fields).toString();
       const page = yield* call(
