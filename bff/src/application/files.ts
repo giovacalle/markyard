@@ -201,11 +201,14 @@ const renameFile = (
   });
 
 /** `DELETE /api/files/{id}`: move a live file (never a folder) to the trash. */
-export const trashFile = (id: string): Effect.Effect<void, StoreFailure | NotFound, VaultStore> =>
+export const trashFile = (
+  id: string,
+  rootFolderId?: string,
+): Effect.Effect<void, StoreFailure | NotFound, VaultStore> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     const store = yield* VaultStore;
     const file = yield* store.getItem(id);
     if (!isLiveFileItem(file)) return yield* Effect.fail(notFound());
-    yield* store.trash(id);
+    yield* store.trash(id, rootFolderId === undefined ? undefined : { rootFolderId });
   });

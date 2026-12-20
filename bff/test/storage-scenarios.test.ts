@@ -672,6 +672,66 @@ describe.each<Backend>(["drive", "s3"])("storage-agnostic scenarios (%s)", (back
       { name: "note.md", parent: "<root>" },
     ]);
   });
+
+  it("trashes_a_note_and_removes_it_from_folder_children", async () => {
+    const h =
+      backend === "s3"
+        ? await makeS3Harness()
+        : await makeDriveHarness([
+            on(
+              "GET",
+              `${V3}doc-note?fields=`,
+              json(200, {
+                id: "doc-note",
+                name: "note.md",
+                mimeType: "text/markdown",
+                modifiedTime: "2026-11-20T10:00:00.000Z",
+                trashed: false,
+                parents: ["vault-root"],
+              }),
+            ),
+            on("PATCH", `${V3}doc-note`, json(200, {})),
+            on(
+              "GET",
+              `${V3}vault-root?fields=`,
+              json(200, {
+                id: "vault-root",
+                name: "Vault",
+                mimeType: FOLDER_MIME,
+                modifiedTime: "2026-11-20T10:00:00.000Z",
+                trashed: false,
+                parents: ["root"],
+              }),
+            ),
+            on(
+              "GET",
+              "q=%27vault-root%27+in+parents",
+              json(200, {
+                files: [
+                  {
+                    id: "folder-archive",
+                    name: "Archive",
+                    mimeType: FOLDER_MIME,
+                    modifiedTime: "2026-11-20T10:00:00.000Z",
+                  },
+                ],
+              }),
+              { contains: true },
+            ),
+          ]);
+
+    const deleted = await h.send(request("DELETE", `/api/files/${h.noteId}`, { cookie: h.cookie }));
+    expect(deleted.status).toBe(204);
+
+    const childrenRes = await h.send(
+      get(`/api/folders/${h.rootId}/children`, { cookie: h.cookie }),
+    );
+    expect(childrenRes.status).toBe(200);
+    const list = (await childrenRes.json()) as { nodes: Array<{ name: string; kind: string }> };
+    expect(list.nodes.map(({ name, kind }) => ({ name, kind }))).toEqual([
+      { name: "Archive", kind: "folder" },
+    ]);
+  });
 });
 
 describe("S3-specific folder & root edge cases", () => {

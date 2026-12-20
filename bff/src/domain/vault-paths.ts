@@ -11,6 +11,13 @@ export const ACCOUNT_ROOT_ID = "root";
 /** Internal directory reserved for BFF probes and metadata; hidden from user listings and access. */
 export const HIDDEN_DIR_NAME = ".markyard";
 
+/** Soft-delete directory at the vault root; hidden from user listings, index, and direct access. */
+export const TRASH_DIR_NAME = ".trash";
+
+/** Whether a single path segment is a reserved hidden directory (`.markyard` or `.trash`). */
+export const isHiddenSegment = (segment: string): boolean =>
+  segment === HIDDEN_DIR_NAME || segment === TRASH_DIR_NAME;
+
 /** Whether `s` contains any ASCII/C1 control character (`<= 0x1f` or `0x7f..0x9f`). */
 export const hasControlChar = (s: string): boolean => {
   for (let i = 0; i < s.length; i++) {
@@ -58,9 +65,19 @@ export const isValidRelativePath = (relPath: string): boolean => {
   return relPath.split("/").every(isValidPathSegment);
 };
 
-/** Whether any path segment is an internal hidden directory (`.markyard`). */
-export const isHiddenPath = (relPath: string): boolean =>
-  relPath.split("/").some((segment) => segment === HIDDEN_DIR_NAME);
+/** Whether any path segment is an internal hidden directory (`.markyard` or `.trash`). */
+export const isHiddenPath = (relPath: string): boolean => relPath.split("/").some(isHiddenSegment);
+
+/**
+ * Computes the destination path inside `.trash/` for `itemRelPath`, placed under `rootRelPath`
+ * when the item lives inside it, or under the account root (`""`) otherwise.
+ */
+export const trashRelPath = (itemRelPath: string, rootRelPath: string): string => {
+  if (rootRelPath !== "" && itemRelPath.startsWith(`${rootRelPath}/`)) {
+    return `${rootRelPath}/${TRASH_DIR_NAME}/${itemRelPath.slice(rootRelPath.length + 1)}`;
+  }
+  return `${TRASH_DIR_NAME}/${itemRelPath}`;
+};
 
 /** Encodes a validated relative path into its opaque base64url ID. */
 export const encodeVaultPath = (relPath: string): string => base64UrlNoPad(utf8(relPath));

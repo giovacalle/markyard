@@ -153,6 +153,10 @@ export type StoreFailure =
   | UpstreamError
   | NotImplemented;
 
+export interface TrashOptions {
+  readonly rootFolderId?: string;
+}
+
 /**
  * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
  *
@@ -203,7 +207,7 @@ export interface VaultStoreService {
     change: ItemChange,
   ) => Effect.Effect<NodeWithEtag, StoreFailure>;
   readonly updateFolder: (id: string, change: ItemChange) => Effect.Effect<Node, StoreFailure>;
-  readonly trash: (id: string) => Effect.Effect<void, StoreFailure>;
+  readonly trash: (id: string, options?: TrashOptions) => Effect.Effect<void, StoreFailure>;
   readonly blobMeta: (id: string) => Effect.Effect<BlobItem, StoreFailure>;
   /**
    * Stores an attachment in `folderId` under a free name (appending a numeric suffix when `name`

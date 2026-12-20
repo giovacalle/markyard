@@ -52,9 +52,11 @@ import {
   encodeVaultPath,
   HIDDEN_DIR_NAME,
   isHiddenPath,
+  isHiddenSegment,
   joinRelPath,
   parentIdOfRelPath,
   parentRelPath,
+  trashRelPath,
 } from "../domain/vault-paths.ts";
 import type { AttachmentRecord, VaultCapabilities, VaultItem } from "../domain/vault.ts";
 import * as S3 from "./s3-client.ts";
@@ -73,7 +75,7 @@ export const S3_CAPABILITIES: VaultCapabilities = {
   thumbnails: false,
   fullTextSearch: false,
   tags: true,
-  trash: false,
+  trash: true,
   changes: "snapshot",
 };
 
@@ -158,7 +160,7 @@ export const s3VaultStore = (
             for (const common of page.commonPrefixes) {
               if (!common.startsWith(listPrefix) || !common.endsWith("/")) continue;
               const name = common.slice(listPrefix.length, -1);
-              if (name === "" || name === HIDDEN_DIR_NAME || name.includes("/")) continue;
+              if (name === "" || isHiddenSegment(name) || name.includes("/")) continue;
               if (byItemName.has(name)) continue;
               const childRel = relPath === "" ? name : `${relPath}/${name}`;
               byItemName.set(name, {
@@ -175,7 +177,7 @@ export const s3VaultStore = (
             for (const obj of page.contents) {
               if (obj.key === listPrefix || !obj.key.startsWith(listPrefix)) continue;
               const name = obj.key.slice(listPrefix.length);
-              if (name === "" || name === HIDDEN_DIR_NAME || name.includes("/")) continue;
+              if (name === "" || isHiddenSegment(name) || name.includes("/")) continue;
               const childRel = relPath === "" ? name : `${relPath}/${name}`;
               // Object wins if a key is both an object and a prefix.
               byItemName.set(name, {
@@ -326,6 +328,45 @@ export const s3VaultStore = (
     );
 
     const unimplemented = Effect.fail(notImplemented());
+
+    const resolveRootRel = (rootFolderId: string | undefined): string => {
+      if (rootFolderId === undefined) return "";
+      const decoded = decodeVaultId(rootFolderId);
+      if (decoded === undefined || decoded.kind === "root" || isHiddenPath(decoded.relPath)) {
+        return "";
+      }
+      return decoded.relPath;
+    };
+
+    const listDirectNames = (
+      acctPrefix: string,
+      folderRel: string,
+    ): Effect.Effect<Set<string>, StoreFailure, S3.S3R> =>
+      Effect.gen(function* () {
+        const listPrefix = folderRel === "" ? acctPrefix : `${acctPrefix}${folderRel}/`;
+        const names = new Set<string>();
+        let continuationToken: string | undefined = undefined;
+        for (;;) {
+          const page: S3.ListObjectsPage = yield* S3.listObjectsV2(config, listPrefix, {
+            delimiter: "/",
+            maxKeys: 1000,
+            continuationToken,
+          });
+          for (const common of page.commonPrefixes) {
+            if (!common.startsWith(listPrefix) || !common.endsWith("/")) continue;
+            const name = common.slice(listPrefix.length, -1);
+            if (name !== "" && !name.includes("/")) names.add(name);
+          }
+          for (const obj of page.contents) {
+            if (obj.key === listPrefix || !obj.key.startsWith(listPrefix)) continue;
+            const name = obj.key.slice(listPrefix.length);
+            if (name !== "" && !name.includes("/")) names.add(name);
+          }
+          if (!page.isTruncated || page.nextContinuationToken === undefined) break;
+          continuationToken = page.nextContinuationToken;
+        }
+        return names;
+      });
 
     return {
       capabilities: S3_CAPABILITIES,
@@ -572,7 +613,40 @@ export const s3VaultStore = (
         ),
 
       updateFolder: () => unimplemented,
-      trash: () => unimplemented,
+      trash: (id, options) =>
+        run(
+          Effect.gen(function* () {
+            const { prefix: acctPrefix, relPath } = yield* resolveNonRoot(id);
+            const sourceKey = `${acctPrefix}${relPath}`;
+            const sourceHead = yield* S3.headObject(config, sourceKey).pipe(
+              Effect.catch((err) =>
+                err instanceof NotFound ? Effect.succeed(undefined) : Effect.fail(err),
+              ),
+            );
+            if (sourceHead === undefined) {
+              return yield* unimplemented;
+            }
+            const rootRel = resolveRootRel(options?.rootFolderId);
+            const desiredRel = trashRelPath(relPath, rootRel);
+            const desiredKey = `${acctPrefix}${desiredRel}`;
+            const existingDest = yield* S3.headObject(config, desiredKey).pipe(
+              Effect.catch((err) =>
+                err instanceof NotFound ? Effect.succeed(undefined) : Effect.fail(err),
+              ),
+            );
+            let destRel = desiredRel;
+            if (existingDest !== undefined) {
+              const trashParent = parentRelPath(desiredRel);
+              const taken = yield* listDirectNames(acctPrefix, trashParent);
+              const freeName = uniqueAttachmentName(baseNameOfRelPath(desiredRel), taken);
+              const joined = joinRelPath(trashParent, freeName);
+              if (joined === undefined) return yield* Effect.fail(s3Unreachable());
+              destRel = joined;
+            }
+            yield* S3.copyObject(config, sourceKey, `${acctPrefix}${destRel}`, sourceHead.etag);
+            yield* S3.deleteObject(config, sourceKey);
+          }),
+        ),
 
       blobMeta: (id) =>
         run(
@@ -643,7 +717,7 @@ export const s3VaultStore = (
               for (const obj of page.contents) {
                 if (obj.key === listPrefix || !obj.key.startsWith(listPrefix)) continue;
                 const name = obj.key.slice(listPrefix.length);
-                if (name === "" || name === HIDDEN_DIR_NAME || name.includes("/")) continue;
+                if (name === "" || isHiddenSegment(name) || name.includes("/")) continue;
                 const mimeType = imageMimeOfName(name);
                 if (mimeType === undefined) continue;
                 directImages.push({
