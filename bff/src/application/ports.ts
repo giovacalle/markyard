@@ -167,12 +167,17 @@ export interface VaultStoreService {
   readonly updateFolder: (id: string, change: ItemChange) => Effect.Effect<Node, StoreFailure>;
   readonly trash: (id: string) => Effect.Effect<void, StoreFailure>;
   readonly blobMeta: (id: string) => Effect.Effect<BlobItem, StoreFailure>;
+  /**
+   * Stores an attachment in `folderId` under a free name (appending a numeric suffix when `name`
+   * already exists in that folder) and returns the stored blob with its final `name` always set.
+   * `body` stays unread until the upload request is sent.
+   */
   readonly uploadBlob: (
     folderId: string,
     name: string,
     mimeType: string,
     body: UploadBody,
-  ) => Effect.Effect<CreatedBlob, StoreFailure>;
+  ) => Effect.Effect<CreatedBlob & { readonly name: string }, StoreFailure>;
   readonly listAttachments: (
     folderId: string,
     range?: UploadedRange,

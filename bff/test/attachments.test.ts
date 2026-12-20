@@ -4,7 +4,13 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { attachmentName, imageMimeOf, MAX_ATTACHMENT_BYTES } from "../src/domain/attachments.ts";
+import {
+  attachmentName,
+  imageMimeOf,
+  MAX_ATTACHMENT_BYTES,
+  MAX_STEM_CHARS,
+  uniqueAttachmentName,
+} from "../src/domain/attachments.ts";
 import { CSP, NO_STORE_NO_TRANSFORM, NOSNIFF } from "../src/http/app.ts";
 import {
   AT,
@@ -58,6 +64,19 @@ const folder = (id: string, name: string, parents: ReadonlyArray<string>, trashe
 });
 
 const ATT_FOLDER = folder("att-folder", "_attachments", ["root-id"]);
+
+const sibling = (id: string, name: string, mimeType = "image/png") => ({
+  id,
+  name,
+  mimeType,
+  modifiedTime: "2026-11-20T10:00:00.000Z",
+});
+
+const childrenOf = (folderId: string, files: ReadonlyArray<unknown> = []): R => [
+  "GET",
+  `%27${folderId}%27+in+parents+and+trashed%3Dfalse`,
+  json(200, { files }),
+];
 
 const findAnswer = (files: ReadonlyArray<unknown>): R => ["GET", FIND, json(200, { files })];
 
@@ -193,6 +212,60 @@ describe("attachmentName", () => {
   });
 });
 
+describe("uniqueAttachmentName", () => {
+  it("keeps_a_free_name_unchanged_with_exact_case_matching", () => {
+    expect(uniqueAttachmentName("paste.png", new Set())).toBe("paste.png");
+    expect(uniqueAttachmentName("paste.png", new Set(["other.png", "PASTE.PNG"]))).toBe(
+      "paste.png",
+    );
+  });
+
+  it("appends_the_smallest_free_numeric_suffix_and_fills_gaps", () => {
+    expect(uniqueAttachmentName("paste.png", new Set(["paste.png"]))).toBe("paste 1.png");
+    expect(uniqueAttachmentName("paste.png", new Set(["paste.png", "paste 1.png"]))).toBe(
+      "paste 2.png",
+    );
+    expect(uniqueAttachmentName("paste.png", new Set(["paste.png", "paste 2.png"]))).toBe(
+      "paste 1.png",
+    );
+    expect(
+      uniqueAttachmentName("paste.png", new Set(["paste.png", "paste 1.png", "paste 3.png"])),
+    ).toBe("paste 2.png");
+    expect(uniqueAttachmentName("report.final.webp", new Set(["report.final.webp"]))).toBe(
+      "report.final 1.webp",
+    );
+  });
+
+  it("shortens_a_max_length_stem_in_code_points_and_strips_exposed_trailing_dots_or_spaces", () => {
+    const longAscii = `${"a".repeat(MAX_STEM_CHARS)}.png`;
+    expect(uniqueAttachmentName(longAscii, new Set([longAscii]))).toBe(
+      `${"a".repeat(MAX_STEM_CHARS - 2)} 1.png`,
+    );
+
+    const takenTen = new Set([longAscii]);
+    for (let n = 1; n <= 9; n++) takenTen.add(`${"a".repeat(MAX_STEM_CHARS - 2)} ${n}.png`);
+    expect(uniqueAttachmentName(longAscii, takenTen)).toBe(
+      `${"a".repeat(MAX_STEM_CHARS - 3)} 10.png`,
+    );
+
+    const astralStem = "😀".repeat(MAX_STEM_CHARS);
+    const longAstral = `${astralStem}.png`;
+    const uniqueAstral = uniqueAttachmentName(longAstral, new Set([longAstral]));
+    expect(uniqueAstral).toBe(`${"😀".repeat(MAX_STEM_CHARS - 2)} 1.png`);
+    expect(Array.from(uniqueAstral.slice(0, -".png".length))).toHaveLength(MAX_STEM_CHARS);
+
+    const trailingDot = `${"a".repeat(MAX_STEM_CHARS - 3)}.bc.png`;
+    expect(uniqueAttachmentName(trailingDot, new Set([trailingDot]))).toBe(
+      `${"a".repeat(MAX_STEM_CHARS - 3)} 1.png`,
+    );
+
+    const trailingSpace = `${"a".repeat(MAX_STEM_CHARS - 3)} bc.png`;
+    expect(uniqueAttachmentName(trailingSpace, new Set([trailingSpace]))).toBe(
+      `${"a".repeat(MAX_STEM_CHARS - 3)} 1.png`,
+    );
+  });
+});
+
 // ---------------------------------------------------------------------------
 // POST /api/attachments
 // ---------------------------------------------------------------------------
@@ -201,6 +274,7 @@ describe("POST /api/attachments", () => {
   it("uploads_into_the_existing_attachments_folder_and_answers_201", async () => {
     const google = fake([
       findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder"),
       uploaded("img-1", "diagram.png", "image/png", PNG.length),
     ]);
     const res = await send(
@@ -222,11 +296,17 @@ describe("POST /api/attachments", () => {
       }),
     );
 
-    expect(google.calls).toHaveLength(2);
+    expect(google.calls).toHaveLength(3);
     const find = google.calls[0]!;
     const q = new URL(find.url).searchParams.get("q");
     expect(q).toBe(`'root-id' in parents and mimeType='${FOLDER_MIME}' and trashed=false`);
     expect(find.headers.get("authorization")).toBe(`Bearer ${AT}`);
+
+    const list = google.calls[1]!;
+    expect(new URL(list.url).searchParams.get("q")).toBe(
+      "'att-folder' in parents and trashed=false",
+    );
+    expect(list.headers.get("authorization")).toBe(`Bearer ${AT}`);
 
     const upload = uploadCall(google);
     expect(upload.url).toBe(`${UPLOAD}&fields=id,name,mimeType,size`);
@@ -251,6 +331,7 @@ describe("POST /api/attachments", () => {
         `${V3}?fields=`,
         json(200, { ...folder("new-folder", "_attachments", ["root-id"]) }),
       ],
+      childrenOf("new-folder"),
       uploaded("img-2", "shot.webp", "image/webp", 4),
     ]);
     const content = bytes("RIFF");
@@ -277,6 +358,7 @@ describe("POST /api/attachments", () => {
         folder("other", "Other", ["root-id"]),
       ]),
       ["POST", `${V3}?fields=`, json(200, folder("fresh", "_attachments", ["root-id"]))],
+      childrenOf("fresh"),
       uploaded("img-3", "a.gif", "image/gif", 3),
     ]);
     const res = await send(
@@ -290,6 +372,7 @@ describe("POST /api/attachments", () => {
   it("reuses_the_oldest_live_attachments_folder_when_there_are_several", async () => {
     const google = fake([
       findAnswer([ATT_FOLDER, folder("newer", "_attachments", ["root-id"])]),
+      childrenOf("att-folder"),
       uploaded("img-4", "x.png", "image/png", PNG.length),
     ]);
     const res = await send(await postImage(PNG, { "content-type": "image/png" }), { google });
@@ -300,7 +383,11 @@ describe("POST /api/attachments", () => {
 
   it("normalizes_the_content_type_and_names_an_unnamed_upload_from_the_clock", async () => {
     // Drive echoes no name or size: the BFF answers with what it sent.
-    const google = fake([findAnswer([ATT_FOLDER]), ["POST", UPLOAD, json(200, { id: "img-5" })]]);
+    const google = fake([
+      findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder"),
+      ["POST", UPLOAD, json(200, { id: "img-5" })],
+    ]);
     const res = await send(await postImage(PNG, { "content-type": "Image/PNG; charset=binary" }), {
       google,
     });
@@ -316,6 +403,99 @@ describe("POST /api/attachments", () => {
     const upload = uploadCall(google);
     expect(upload.text).toContain("\r\nContent-Type: image/png\r\n\r\n");
     expect(upload.text).toContain('"mimeType":"image/png"');
+  });
+
+  it("suffixes_a_name_already_taken_in_the_attachments_folder", async () => {
+    const google = fake([
+      findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder", [sibling("s-1", "paste.png"), sibling("s-2", "paste 1.png")]),
+      uploaded("img-dup", "paste 2.png", "image/png", PNG.length),
+    ]);
+    const res = await send(
+      await postImage(PNG, { "content-type": "image/png", "x-filename": "paste.png" }),
+      { google },
+    );
+
+    expect(res.status).toBe(201);
+    expect(await jsonBody(res)).toEqual({
+      id: "img-dup",
+      name: "paste 2.png",
+      mimeType: "image/png",
+      size: PNG.length,
+      url: "/api/files/img-dup/blob",
+    });
+    const upload = uploadCall(google);
+    expect(upload.body).toEqual(
+      multipart(
+        boundaryOf(upload),
+        { name: "paste 2.png", mimeType: "image/png", parents: ["att-folder"] },
+        "image/png",
+        PNG,
+      ),
+    );
+    expect(google.unexpected).toEqual([]);
+  });
+
+  it("keeps_the_name_when_no_sibling_has_it", async () => {
+    const google = fake([
+      findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder", [sibling("s-1", "other.png"), sibling("s-2", "PASTE.PNG")]),
+      uploaded("img-free", "paste.png", "image/png", PNG.length),
+    ]);
+    const res = await send(
+      await postImage(PNG, { "content-type": "image/png", "x-filename": "paste.png" }),
+      { google },
+    );
+
+    expect(res.status).toBe(201);
+    expect(await jsonBody(res)).toEqual({
+      id: "img-free",
+      name: "paste.png",
+      mimeType: "image/png",
+      size: PNG.length,
+      url: "/api/files/img-free/blob",
+    });
+    const upload = uploadCall(google);
+    expect(upload.body).toEqual(
+      multipart(
+        boundaryOf(upload),
+        { name: "paste.png", mimeType: "image/png", parents: ["att-folder"] },
+        "image/png",
+        PNG,
+      ),
+    );
+    expect(google.unexpected).toEqual([]);
+  });
+
+  it("returns_the_suffixed_name_when_drive_omits_name_from_the_upload_answer", async () => {
+    const google = fake([
+      findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder", [sibling("s-1", "paste.png")]),
+      ["POST", UPLOAD, json(200, { id: "img-omit" })],
+    ]);
+    const res = await send(
+      await postImage(PNG, { "content-type": "image/png", "x-filename": "paste.png" }),
+      { google },
+    );
+
+    expect(res.status).toBe(201);
+    expect(await jsonBody(res)).toEqual({
+      id: "img-omit",
+      name: "paste 1.png",
+      mimeType: "image/png",
+      size: PNG.length,
+      url: "/api/files/img-omit/blob",
+    });
+    const upload = uploadCall(google);
+    expect(upload.body).toEqual(
+      multipart(
+        boundaryOf(upload),
+        { name: "paste 1.png", mimeType: "image/png", parents: ["att-folder"] },
+        "image/png",
+        PNG,
+      ),
+    );
+    expect(google.unexpected).toEqual([]);
   });
 
   it("rejects_svg_html_and_any_non_allowlisted_type_with_400_and_no_drive_call", async () => {
@@ -359,6 +539,7 @@ describe("POST /api/attachments", () => {
     const exact = new Uint8Array(MAX_ATTACHMENT_BYTES);
     const google = fake([
       findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder"),
       uploaded("big", "big.png", "image/png", MAX_ATTACHMENT_BYTES),
     ]);
     const ok = await send(await postImage(exact, { "content-type": "image/png" }), { google });
@@ -388,7 +569,11 @@ describe("POST /api/attachments", () => {
   });
 
   it("reads_a_body_without_content_length_up_to_the_cap_then_uploads_or_refuses", async () => {
-    const google = fake([findAnswer([ATT_FOLDER]), uploaded("img-6", "c.gif", "image/gif", 9)]);
+    const google = fake([
+      findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder"),
+      uploaded("img-6", "c.gif", "image/gif", 9),
+    ]);
     const payload = bytes("GIF89a...");
     const res = await send(
       await postImage(streamOf(payload, 2), { "content-type": "image/gif", "x-filename": "c" }),
@@ -435,7 +620,11 @@ describe("POST /api/attachments", () => {
         offset += chunk;
       },
     });
-    const inner = fake([findAnswer([ATT_FOLDER]), uploaded("img-7", "s.png", "image/png", 0)]);
+    const inner = fake([
+      findAnswer([ATT_FOLDER]),
+      childrenOf("att-folder"),
+      uploaded("img-7", "s.png", "image/png", 0),
+    ]);
     const pulledAtUpload: Array<number> = [];
     const google = spying(inner, () => pulledAtUpload.push(pulled));
     const res = await send(
@@ -447,9 +636,10 @@ describe("POST /api/attachments", () => {
     );
 
     expect(res.status).toBe(201);
-    // When Drive is asked (find, then upload), the body has barely been touched.
-    expect(pulledAtUpload).toHaveLength(2);
-    expect(pulledAtUpload[1]!).toBeLessThan(payload.length / chunk / 2);
+    // When Drive is asked (find, list siblings, then upload), the body stays unread until upload.
+    expect(pulledAtUpload).toHaveLength(3);
+    expect(pulledAtUpload[1]!).toBeLessThanOrEqual(1);
+    expect(pulledAtUpload[2]!).toBeLessThan(payload.length / chunk / 2);
     const upload = uploadCall(inner);
     const boundary = boundaryOf(upload);
     expect(boundary).toMatch(/^markyard-7f3c9a1e5b2d4086-[0-9a-f]{32}$/);
@@ -500,15 +690,38 @@ describe("POST /api/attachments", () => {
         "upstream_error",
       ],
       [
-        "upload 401",
-        [findAnswer([ATT_FOLDER]), ["POST", UPLOAD, json(401, {})]],
+        "siblings 401",
+        [
+          findAnswer([ATT_FOLDER]),
+          ["GET", "%27att-folder%27+in+parents+and+trashed%3Dfalse", json(401, {})],
+        ],
         401,
         "unauthenticated",
       ],
-      ["upload 404", [findAnswer([ATT_FOLDER]), ["POST", UPLOAD, json(404, {})]], 404, "not_found"],
+      [
+        "siblings 500",
+        [
+          findAnswer([ATT_FOLDER]),
+          ["GET", "%27att-folder%27+in+parents+and+trashed%3Dfalse", json(500, {})],
+        ],
+        502,
+        "upstream_error",
+      ],
+      [
+        "upload 401",
+        [findAnswer([ATT_FOLDER]), childrenOf("att-folder"), ["POST", UPLOAD, json(401, {})]],
+        401,
+        "unauthenticated",
+      ],
+      [
+        "upload 404",
+        [findAnswer([ATT_FOLDER]), childrenOf("att-folder"), ["POST", UPLOAD, json(404, {})]],
+        404,
+        "not_found",
+      ],
       [
         "upload 413",
-        [findAnswer([ATT_FOLDER]), ["POST", UPLOAD, json(413, {})]],
+        [findAnswer([ATT_FOLDER]), childrenOf("att-folder"), ["POST", UPLOAD, json(413, {})]],
         502,
         "upstream_error",
       ],
@@ -516,6 +729,7 @@ describe("POST /api/attachments", () => {
         "upload rate limit",
         [
           findAnswer([ATT_FOLDER]),
+          childrenOf("att-folder"),
           ["POST", UPLOAD, json(403, { error: { errors: [{ reason: "userRateLimitExceeded" }] } })],
         ],
         429,
@@ -523,19 +737,27 @@ describe("POST /api/attachments", () => {
       ],
       [
         "upload 503",
-        [findAnswer([ATT_FOLDER]), ["POST", UPLOAD, json(503, {})]],
+        [findAnswer([ATT_FOLDER]), childrenOf("att-folder"), ["POST", UPLOAD, json(503, {})]],
         502,
         "upstream_error",
       ],
       [
         "upload bad json",
-        [findAnswer([ATT_FOLDER]), ["POST", UPLOAD, json(200, { name: "x" })]],
+        [
+          findAnswer([ATT_FOLDER]),
+          childrenOf("att-folder"),
+          ["POST", UPLOAD, json(200, { name: "x" })],
+        ],
         502,
         "upstream_error",
       ],
       [
         "upload odd id",
-        [findAnswer([ATT_FOLDER]), ["POST", UPLOAD, json(200, { id: "../x" })]],
+        [
+          findAnswer([ATT_FOLDER]),
+          childrenOf("att-folder"),
+          ["POST", UPLOAD, json(200, { id: "../x" })],
+        ],
         502,
         "upstream_error",
       ],
@@ -1609,6 +1831,9 @@ describe("nested attachments folder paths", () => {
         contains: true,
         once: true,
       }),
+      on("GET", "%27images-id%27+in+parents+and+trashed%3Dfalse", json(200, { files: [] }), {
+        contains: true,
+      }),
       on(
         "POST",
         UPLOAD,
@@ -1653,6 +1878,7 @@ describe("nested attachments folder paths", () => {
       findIn("root-id", [folder("assets-id", "Assets", ["root-id"])]),
       findIn("assets-id", [folder("icons-id", "Icons", ["assets-id"])]),
       ["POST", `${V3}?fields=`, json(200, folder("images-id", "Images", ["assets-id"]))],
+      childrenOf("images-id"),
       uploaded("img-leaf", "pic.png", "image/png", PNG.length),
     ]);
 
@@ -1790,6 +2016,7 @@ describe("nested attachments folder paths", () => {
     const ciGoogle = fake([
       findIn("root-id", [folder("assets-cap", "Assets", ["root-id"])]),
       findIn("assets-cap", [folder("images-cap", "Images", ["assets-cap"])]),
+      childrenOf("images-cap"),
       uploaded("img-ci", "a.png", "image/png", PNG.length),
     ]);
     const ciRes = await send(
