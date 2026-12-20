@@ -1943,6 +1943,116 @@ export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLoc
   }, fallback);
 }
 
+export interface RemapItemIdResult {
+  hasOutbox: boolean;
+  hasFollowUpRename: boolean;
+  displayNode: DriveNode;
+  rewrittenOps: PendingOp[];
+}
+
+/**
+ * Atomically remaps an existing item's ID (for example after an S3 copy+delete rename or move)
+ * across `folders`, `files`, `outbox`, and `ops` in a single Dexie `rw` transaction.
+ * Any pending outbox entry is moved unchanged (preserving its text and base revision).
+ */
+export function remapItemIdInDb(
+  oldId: string,
+  node: DriveNode,
+  options?: { completedOpId?: string; revision?: string },
+): Promise<RemapItemIdResult> {
+  const fallback: RemapItemIdResult = {
+    hasOutbox: false,
+    hasFollowUpRename: false,
+    displayNode: node,
+    rewrittenOps: [],
+  };
+
+  return safe(async (db) => {
+    return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
+      const now = Date.now();
+      const completedOpId = options?.completedOpId;
+      const revision = options?.revision;
+
+      // 1. Delete completed op (if any) and rewrite remaining ops referencing `oldId`.
+      const allOps = await db.ops.orderBy("seq").toArray();
+      let latestFollowUpRename: string | undefined;
+      for (const op of allOps) {
+        if (completedOpId !== undefined && op.opId === completedOpId) {
+          if (op.seq !== undefined) {
+            await db.ops.delete(op.seq);
+          }
+          continue;
+        }
+        if (op.targetId === oldId && (op.kind === "rename_file" || op.kind === "rename_folder")) {
+          latestFollowUpRename = op.name;
+        }
+        const rewritten = rewriteOpIdReferences(op, oldId, node.id);
+        if (rewritten !== op) {
+          await db.ops.put(rewritten);
+        }
+      }
+
+      const hasFollowUpRename = latestFollowUpRename !== undefined;
+      const displayNode: DriveNode = hasFollowUpRename
+        ? { ...node, name: latestFollowUpRename! }
+        : node;
+
+      // 2. Rewrite `db.folders` listings referencing `oldId`.
+      const cachedFolders = await db.folders.toArray();
+      for (const folder of cachedFolders) {
+        if (folder.folderId === oldId) {
+          continue;
+        }
+        if (folder.nodes.some((n) => n.id === oldId)) {
+          const deduped: DriveNode[] = [];
+          let inserted = false;
+          for (const n of folder.nodes) {
+            if (n.id === oldId || n.id === node.id) {
+              if (!inserted) {
+                deduped.push(displayNode);
+                inserted = true;
+              }
+            } else {
+              deduped.push(n);
+            }
+          }
+          await db.folders.put({ folderId: folder.folderId, nodes: deduped, updatedAt: now });
+        }
+      }
+
+      // 3. Move `db.files[oldId]` -> `db.files[node.id]` and `db.outbox[oldId]` -> `db.outbox[node.id]`.
+      let hasOutbox = false;
+      if (node.kind !== "folder") {
+        const outbox = await db.outbox.get(oldId);
+        if (outbox !== undefined) {
+          hasOutbox = true;
+          await db.outbox.delete(oldId);
+          await db.outbox.put({ ...outbox, fileId: node.id });
+        }
+        const cachedFile = await db.files.get(oldId);
+        if (cachedFile !== undefined) {
+          await db.files.delete(oldId);
+          await db.files.put({
+            ...cachedFile,
+            fileId: node.id,
+            revision:
+              !hasOutbox && revision && revision.length > 0 ? revision : cachedFile.revision,
+            updatedAt: now,
+          });
+        }
+      }
+
+      const rewrittenOps = await db.ops.orderBy("seq").toArray();
+      return {
+        hasOutbox,
+        hasFollowUpRename,
+        displayNode,
+        rewrittenOps,
+      };
+    });
+  }, fallback);
+}
+
 /** Restores a locally deleted file back into IndexedDB (`folders` and `files`) on Discard. */
 export function restoreDeletedFileInDb(
   op: Extract<PendingOp, { kind: "delete_file" }>,

@@ -19,15 +19,17 @@ import {
   rewriteAttachmentRefs,
   sameSegments,
 } from "./attachmentResolver";
+import { remapRecentFile } from "./commandSearch";
 import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
 import {
   moveCachedChild,
   readCachedFile,
   readPendingWrite,
+  remapItemIdInDb,
   updateCachedVaultIndex,
 } from "./localCache";
 import { hasRelativeNoteLink, rewriteOutgoingNoteLinks } from "./noteLinks";
-import { getOpenDocument } from "./openDocument";
+import { getOpenDocument, remapOpenFileId } from "./openDocument";
 import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
 import { getSettings } from "./settings";
 import { type SyncQueue, useSyncQueue } from "./syncQueue";
@@ -37,6 +39,8 @@ import {
   moveChild,
   moveInVaultIndex,
   movedInIndex,
+  remapNodeId,
+  remappedInIndex,
   VAULT_INDEX_KEY,
 } from "./treeCache";
 import { vaultIndexQueryOptions } from "./useAttachmentRefs";
@@ -244,6 +248,13 @@ export function useMoveNode(options?: {
         const res = await syncQueue.moveFile(node.id, targetId);
         updated = res.node;
         moveRevision = res.revision;
+        if (updated.id !== node.id) {
+          await remapItemIdInDb(node.id, updated, { revision: res.revision });
+          remapNodeId(queryClient, node.id, updated);
+          await updateCachedVaultIndex((index) => remappedInIndex(index, node.id, updated));
+          remapOpenFileId(node.id, updated.id);
+          remapRecentFile(node.id, updated.id);
+        }
         moveChild(queryClient, updated, targetId);
         void moveCachedChild(updated, targetId);
         moveInVaultIndex(queryClient, updated.id, targetId);
