@@ -57,6 +57,108 @@ describe("S3 trash and hidden folders (#118)", () => {
     ).toBe("# second version");
   });
 
+  it("bounds_trash_listing_within_50_subrequests_and_picks_non_colliding_name_when_incomplete", async () => {
+    const s3 = new FakeS3({ maxKeysCap: 1 });
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/Projects/`, "");
+    await s3.seed(`${PREFIX}/Vault/Projects/note.md`, "# fresh note", {
+      contentType: "text/markdown",
+    });
+
+    const seeded = new Map<string, string>();
+    const seedTrash = async (name: string, body: string) => {
+      const key = `${PREFIX}/Vault/.trash/Projects/${name}`;
+      seeded.set(key, body);
+      await s3.seed(key, body, { contentType: "text/markdown" });
+    };
+    await seedTrash("note.md", "# existing-0");
+    for (let i = 1; i <= 45; i++) {
+      await seedTrash(`note ${i}.md`, `# existing-${i}`);
+    }
+
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+
+    const prevCalls = s3.calls.length;
+    const del = await send(
+      request("DELETE", `/api/files/${pathId("Vault/Projects/note.md")}`, { cookie }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(del.status).toBe(204);
+    expect(s3.calls.length - prevCalls).toBeLessThanOrEqual(50);
+    expect(s3.objects.has(`${PREFIX}/Vault/Projects/note.md`)).toBe(false);
+
+    // Every previously trashed file remains byte-identical.
+    for (const [key, expectedBody] of seeded) {
+      expect(new TextDecoder().decode(s3.objects.get(key)?.bytes)).toBe(expectedBody);
+    }
+
+    // Exactly one new `.md` object landed in `.trash/Projects/` with the fresh note's bytes.
+    const trashPrefix = `${PREFIX}/Vault/.trash/Projects/`;
+    const newKeys = [...s3.objects.keys()].filter(
+      (k) => k.startsWith(trashPrefix) && !seeded.has(k),
+    );
+    expect(newKeys).toHaveLength(1);
+    const landedName = newKeys[0]!.slice(trashPrefix.length);
+    expect(landedName.startsWith("note ")).toBe(true);
+    expect(landedName.endsWith(".md")).toBe(true);
+    expect(new TextDecoder().decode(s3.objects.get(newKeys[0]!)!.bytes)).toBe("# fresh note");
+  });
+
+  it("refuses_to_overwrite_a_raced_file_trash_destination_with_502", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/Projects/`, "");
+    await s3.seed(`${PREFIX}/Vault/Projects/note.md`, "# fresh note", {
+      contentType: "text/markdown",
+    });
+    await s3.seed(`${PREFIX}/Vault/.trash/Projects/note.md`, "# existing-0", {
+      contentType: "text/markdown",
+    });
+
+    // Simulate a concurrent writer creating `note 1.md` right after the trash folder listing.
+    let raced = false;
+    const racingUpstream = {
+      fetch: async (req: Request): Promise<Response> => {
+        const res = await s3.fetch(req);
+        if (
+          !raced &&
+          req.method === "GET" &&
+          new URL(req.url).searchParams.get("list-type") === "2"
+        ) {
+          raced = true;
+          await s3.seed(`${PREFIX}/Vault/.trash/Projects/note 1.md`, "# concurrent", {
+            contentType: "text/markdown",
+          });
+        }
+        return res;
+      },
+    };
+
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+
+    const del = await send(
+      request("DELETE", `/api/files/${pathId("Vault/Projects/note.md")}`, { cookie }),
+      { env: s3Env(), upstream: racingUpstream },
+    );
+    expect(del.status).toBe(502);
+    expect(
+      new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/.trash/Projects/note 1.md`)!.bytes),
+    ).toBe("# concurrent");
+    expect(
+      new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/Projects/note.md`)!.bytes),
+    ).toBe("# fresh note");
+  });
+
   it("moves_a_deleted_note_into_account_root_trash_when_no_vault_root_is_set", async () => {
     const s3 = new FakeS3();
     await s3.seed(`${PREFIX}/Scratch/idea.md`, "# idea", { contentType: "text/markdown" });

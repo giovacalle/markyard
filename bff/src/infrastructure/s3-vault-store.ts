@@ -17,6 +17,7 @@ import {
 import {
   ATTACHMENT_SIDECAR_NAME,
   MAX_SIDECAR_BYTES,
+  MAX_STEM_CHARS,
   blobUrl,
   decodeAttachmentSidecar,
   EMPTY_SIDECAR,
@@ -81,6 +82,12 @@ const JSON_MIME = "application/json; charset=utf-8";
 const MAX_SIDECAR_ATTEMPTS = 3;
 const FOLDER_BATCH_KEYS = 10;
 const MAX_SUBREQUESTS_PER_BATCH = 44;
+const MAX_SUBREQUESTS_PER_REQUEST = 50;
+// Conservative caller overhead before `trash`: `Files.trashFile` -> `getItem` spends 1 HEAD for a
+// file (and at most 3 S3 calls for any `getItem`).
+const TRASH_CALLER_OVERHEAD_CALLS = 3;
+// Reserve 3 calls to finish single-step file trash after listing: guard HEAD, copyObject, deleteObject.
+const FILE_TRASH_FINALIZE_CALLS = 3;
 const CLAIM_META_KEY = "markyard-claim";
 const SOURCE_HASH_BYTES = 16;
 const NAME_TAKEN = "An item with this name already exists in this folder.";
@@ -120,6 +127,21 @@ const nowIso: Effect.Effect<string, never, Entropy> = Effect.map(
 
 const resolvedBlobMime = (name: string, contentType: string | undefined): string =>
   imageMimeOf(contentType) ?? imageMimeOfName(name) ?? contentType ?? NON_NATIVE_FILE_MIME;
+
+/** Non-colliding fallback file name for `.trash/` when directory listing hit its page budget. */
+const randomTrashFileName = (name: string): string => {
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const token = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  const suffix = ` ${token}`;
+  const maxBase = Math.max(0, MAX_STEM_CHARS - suffix.length);
+  const base = Array.from(stem)
+    .slice(0, maxBase)
+    .join("")
+    .replace(/[.\s]+$/, "");
+  return `${base === "" ? token : `${base}${suffix}`}${extension}`;
+};
 
 /** Binds an op key to the account-relative source path as `<key>.<16-byte SHA-256 hex>`. */
 const folderClaim = (key: string, sourceRel: string): Effect.Effect<string> =>
@@ -366,8 +388,9 @@ export const s3VaultStore = (
     const listDirectNamesCounted = (
       acctPrefix: string,
       folderRel: string,
+      maxPages: number,
     ): Effect.Effect<
-      { readonly names: Set<string>; readonly calls: number },
+      { readonly names: Set<string>; readonly calls: number; readonly complete: boolean },
       StoreFailure,
       S3.S3R
     > =>
@@ -376,7 +399,7 @@ export const s3VaultStore = (
         const names = new Set<string>();
         let calls = 0;
         let continuationToken: string | undefined = undefined;
-        for (;;) {
+        while (calls < maxPages) {
           const page: S3.ListObjectsPage = yield* S3.listObjectsV2(config, listPrefix, {
             delimiter: "/",
             maxKeys: 1000,
@@ -393,10 +416,12 @@ export const s3VaultStore = (
             const name = obj.key.slice(listPrefix.length);
             if (name !== "" && !name.includes("/")) names.add(name);
           }
-          if (!page.isTruncated || page.nextContinuationToken === undefined) break;
+          if (!page.isTruncated || page.nextContinuationToken === undefined) {
+            return { names, calls, complete: true };
+          }
           continuationToken = page.nextContinuationToken;
         }
-        return { names, calls };
+        return { names, calls, complete: false };
       });
 
     const getItemImpl = (id: string): Effect.Effect<VaultItem, StoreFailure> =>
@@ -1000,16 +1025,32 @@ export const s3VaultStore = (
             const sourceKey = `${acctPrefix}${relPath}`;
             const sourceHead = yield* headOrUndefined(sourceKey);
             if (sourceHead !== undefined) {
-              // Single-step file trash.
+              // Single-step file trash: budget at most 50 S3 calls total (caller overhead 3 +
+              // source HEAD 1 + existingDest HEAD 1 + bounded LIST pages + reserved 3 for guard
+              // HEAD, copyObject, deleteObject).
               const desiredKey = `${acctPrefix}${desiredRel}`;
               const existingDest = yield* headOrUndefined(desiredKey);
               let destRel = desiredRel;
               if (existingDest !== undefined) {
-                const { names: taken } = yield* listDirectNamesCounted(acctPrefix, trashParent);
-                const freeName = uniqueAttachmentName(baseNameOfRelPath(desiredRel), taken);
+                const spentCalls = TRASH_CALLER_OVERHEAD_CALLS + 2;
+                const maxListPages = Math.max(
+                  0,
+                  MAX_SUBREQUESTS_PER_REQUEST - spentCalls - FILE_TRASH_FINALIZE_CALLS,
+                );
+                const { names: taken, complete } = yield* listDirectNamesCounted(
+                  acctPrefix,
+                  trashParent,
+                  maxListPages,
+                );
+                const baseFileName = baseNameOfRelPath(desiredRel);
+                const freeName = complete
+                  ? uniqueAttachmentName(baseFileName, taken)
+                  : randomTrashFileName(baseFileName);
                 const joined = joinRelPath(trashParent, freeName);
                 if (joined === undefined) return yield* Effect.fail(s3Unreachable());
                 destRel = joined;
+                const guardHead = yield* headOrUndefined(`${acctPrefix}${destRel}`);
+                if (guardHead !== undefined) return yield* Effect.fail(s3Unreachable());
               }
               yield* S3.copyObject(config, sourceKey, `${acctPrefix}${destRel}`, sourceHead.etag);
               yield* S3.deleteObject(config, sourceKey);
