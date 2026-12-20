@@ -1462,20 +1462,24 @@ function SessionContent({
                   data-slot="sidebar-search"
                   className="shrink-0 border-b border-neutral-200 px-2.5 py-2 dark:border-neutral-800"
                 >
-                  <button
-                    type="button"
-                    {...paletteTriggerProps}
-                    aria-label="Search notes and commands"
-                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-500 transition-colors hover:border-neutral-300 hover:text-neutral-800 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-800 dark:bg-neutral-950/60 dark:text-neutral-400 dark:hover:border-neutral-700 dark:hover:text-neutral-200"
-                  >
-                    <span className="flex items-center gap-2">
+                  {/* The shortcut hint sits outside the button so its accessible name matches the visible "Search…". */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      {...paletteTriggerProps}
+                      aria-label="Search notes and commands"
+                      className="flex w-full items-center gap-2 rounded-lg border border-neutral-200 bg-white py-1.5 pr-14 pl-2.5 text-xs text-neutral-500 transition-colors hover:border-neutral-300 hover:text-neutral-800 focus-visible:outline-2 focus-visible:outline-blue-600 pointer-coarse:pr-2.5 dark:border-neutral-800 dark:bg-neutral-950/60 dark:text-neutral-400 dark:hover:border-neutral-700 dark:hover:text-neutral-200"
+                    >
                       <SearchIcon className="size-3.5" />
                       <span>Search…</span>
-                    </span>
-                    <kbd className="rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 font-sans text-[10px] font-medium text-neutral-400 pointer-coarse:hidden dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-500">
+                    </button>
+                    <kbd
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 font-sans text-[10px] font-medium text-neutral-500 pointer-coarse:hidden dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-500"
+                    >
                       {modShortcut("K")}
                     </kbd>
-                  </button>
+                  </div>
                   <ToggleGroup
                     aria-label="Workspace panels"
                     orientation="vertical"
@@ -1505,7 +1509,7 @@ function SessionContent({
                 <nav aria-label="Files" className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
                   {rootQuery.data !== undefined && (
                     <div className="mb-1 flex items-center justify-between px-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-500">
                         Files
                       </span>
                       <div className="flex items-center gap-0.5">

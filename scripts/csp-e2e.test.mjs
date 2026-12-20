@@ -6,6 +6,7 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import axeCore from "axe-core";
 import { chromium } from "playwright";
 
 import { createMockServer, loadFixture } from "./mock-api.mjs";
@@ -131,6 +132,23 @@ async function withMockBrowser(run) {
   }
 }
 
+const AXE_TARGETS = [
+  ['[data-slot="sidebar-search"]'],
+  ['nav[aria-label="Files"] > div:first-child'],
+  ['[data-slot="sidebar-account"]'],
+];
+const AXE_RULES = ["color-contrast", "label-content-name-mismatch"];
+
+function describeAxeResults(results) {
+  return results
+    .flatMap((rule) =>
+      rule.nodes.map(
+        (node) => `${rule.id} ${JSON.stringify(node.target)}: ${node.failureSummary ?? ""}`,
+      ),
+    )
+    .join("\n");
+}
+
 describe("CSP end-to-end check against the built app", () => {
   after(async () => {
     await assertNoOrphanPlaywrightProcesses();
@@ -155,6 +173,49 @@ describe("CSP end-to-end check against the built app", () => {
       assert.ok(
         Array.isArray(reports) && reports.length > 0,
         "Expected at least one CSP report after injecting a runtime inline style",
+      );
+    });
+  });
+
+  it("sidebar search, Files label and Account trigger pass axe color-contrast and label-content-name-mismatch", async () => {
+    await withMockBrowser(async ({ server, page }) => {
+      await page.goto(`${server.baseUrl}/?file=${server.imagesFileId}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page
+        .getByRole("region", { name: "Account" })
+        .getByRole("button")
+        .first()
+        .waitFor({ state: "visible" });
+      await page
+        .locator('nav[aria-label="Files"]')
+        .getByText("Files", { exact: true })
+        .waitFor({ state: "visible" });
+
+      await page.evaluate(axeCore.source);
+      const results = await page.evaluate(
+        ([include, rules]) =>
+          window.axe.run({ include }, { runOnly: { type: "rule", values: rules } }),
+        [AXE_TARGETS, AXE_RULES],
+      );
+
+      assert.deepEqual(
+        results.violations.map((rule) => rule.id),
+        [],
+        `Expected zero axe violations, got:\n${describeAxeResults(results.violations)}`,
+      );
+
+      // A contrast check that ends up "incomplete" must not hide a regression.
+      const contrastPasses = (
+        results.passes.find((rule) => rule.id === "color-contrast")?.nodes ?? []
+      ).map((node) => node.html);
+      assert.ok(
+        contrastPasses.some((html) => html.startsWith("<kbd")),
+        `Expected the search shortcut <kbd> among color-contrast passes, got: ${JSON.stringify(contrastPasses)}`,
+      );
+      assert.ok(
+        contrastPasses.some((html) => html.startsWith("<span") && html.includes(">Files<")),
+        `Expected the "Files" label among color-contrast passes, got: ${JSON.stringify(contrastPasses)}`,
       );
     });
   });

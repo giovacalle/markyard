@@ -419,7 +419,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     );
     render(<App />);
     expect(
-      await screen.findByRole("button", { name: "Account: Alex Rivera (owner@example.com)" }),
+      await screen.findByRole("button", { name: "Account: Alex Rivera owner@example.com" }),
     ).toBeInTheDocument();
 
     localStorage.setItem(CLOUD_STATE_STAMP_KEY, "9000");

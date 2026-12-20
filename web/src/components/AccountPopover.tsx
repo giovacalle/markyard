@@ -50,20 +50,20 @@ export function AccountPopover({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         type="button"
-        aria-label={displayName ? `Account: ${displayName} (${email})` : `Account: ${email}`}
+        aria-label={displayName ? `Account: ${displayName} ${email}` : `Account: ${email}`}
         className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-blue-600 data-[open]:bg-neutral-100 dark:hover:bg-neutral-800/80 dark:data-[open]:bg-neutral-800"
       >
+        {/* The initial is CSS-generated, so it stays out of the text axe matches against the label. */}
         <span
           aria-hidden="true"
-          className="flex size-7 shrink-0 items-center justify-center rounded-full bg-neutral-900 text-xs font-semibold text-white dark:bg-neutral-100 dark:text-neutral-900"
-        >
-          {initial}
-        </span>
+          data-initial={initial}
+          className="flex size-7 shrink-0 items-center justify-center rounded-full bg-neutral-900 text-xs font-semibold text-white before:content-[attr(data-initial)] dark:bg-neutral-100 dark:text-neutral-900"
+        />
         {displayName ? (
           <span className="flex min-w-0 flex-1 flex-col" title={`${displayName} (${email})`}>
             <span className="truncate text-xs leading-tight font-medium text-neutral-800 dark:text-neutral-200">
               {displayName}
-            </span>
+            </span>{" "}
             <span className="truncate text-[11px] leading-tight text-neutral-500 dark:text-neutral-400">
               {email}
             </span>
