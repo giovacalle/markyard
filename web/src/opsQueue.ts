@@ -12,6 +12,7 @@ import {
   isTransientError,
   isUnauthenticated,
   moveFolder as apiMoveFolder,
+  releaseFolderClaim as apiReleaseFolderClaim,
   renameFolder as apiRenameFolder,
   type DriveNode,
   type VaultIndex,
@@ -28,15 +29,19 @@ import {
   deletePendingOp,
   discardPendingOpInDb,
   enqueueOrCoalesceOp,
+  markPendingOpPlanSent,
   moveCachedChild,
+  opHeadsFor,
   putPendingOp,
   readAllPendingOps,
   readCachedFile,
+  readClaimReleases,
   readPendingOp,
   readPendingWrite,
   remapItemIdInDb,
   remapLocalIdInDb,
   removeCachedChild,
+  removeClaimRelease,
   renameCachedChild,
   restoreDeletedFileInDb,
   restoreDeletedSubtreeInDb,
@@ -45,6 +50,7 @@ import {
   writeCachedFile,
   writeCachedFolder,
   type PendingOp,
+  type SentPlan,
 } from "./localCache";
 import { isLocalId, makeLocalId, makeOpId } from "./localIds";
 import { remapOpenFileId } from "./openDocument";
@@ -307,6 +313,8 @@ export class OpsQueue {
   private opChain: Promise<unknown> = Promise.resolve();
   private inFlightOpId: string | null = null;
   private flushing: Promise<void> | null = null;
+  /** Serializes claim-release passes within this tab. */
+  private releaseChain: Promise<void> = Promise.resolve();
   private flushAgain = false;
   private hydrated = false;
   private globalEpoch = 0;
@@ -1034,6 +1042,7 @@ export class OpsQueue {
       cursor?: string,
       replaceOpId?: string | null,
       reuseOpId?: string,
+      sentPlan?: SentPlan,
     ): Promise<RenameResult> => {
       const now = Date.now();
       const opId = reuseOpId ?? makeOpId();
@@ -1053,6 +1062,7 @@ export class OpsQueue {
         previousName: prevName,
         ...(cursor !== undefined ? { cursor } : {}),
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+        ...(sentPlan !== undefined ? { sentPlan } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -1183,7 +1193,17 @@ export class OpsQueue {
     };
     const outcome = this.backend === "s3" ? await withOpLock(opId, runOnline) : await runOnline();
     if (outcome.kind === "queue") {
-      return queueLocally(outcome.err, outcome.activeCursor, outcome.checkpointOpId, opId);
+      const sentPlan: SentPlan | undefined =
+        this.backend === "s3" && outcome.activeCursor === undefined
+          ? { targetId: folderId, body: { name } }
+          : undefined;
+      return queueLocally(
+        outcome.err,
+        outcome.activeCursor,
+        outcome.checkpointOpId,
+        opId,
+        sentPlan,
+      );
     }
     return outcome.result;
   }
@@ -1202,6 +1222,7 @@ export class OpsQueue {
       cursor?: string,
       replaceOpId?: string | null,
       reuseOpId?: string,
+      sentPlan?: SentPlan,
     ): Promise<MoveResult> => {
       const now = Date.now();
       const opId = reuseOpId ?? makeOpId();
@@ -1222,6 +1243,7 @@ export class OpsQueue {
             ...(fromParentId !== undefined ? { previousParentId: fromParentId } : {}),
             ...(cursor !== undefined ? { cursor } : {}),
             ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+            ...(sentPlan !== undefined ? { sentPlan } : {}),
             createdAt: now,
             updatedAt: now,
           }
@@ -1377,7 +1399,17 @@ export class OpsQueue {
     const outcome =
       isFolder && this.backend === "s3" ? await withOpLock(opId, runOnline) : await runOnline();
     if (outcome.kind === "queue") {
-      return queueLocally(outcome.err, outcome.activeCursor, outcome.checkpointOpId, opId);
+      const sentPlan: SentPlan | undefined =
+        isFolder && this.backend === "s3" && outcome.activeCursor === undefined
+          ? { targetId: input.id, body: { parentId: input.toParentId } }
+          : undefined;
+      return queueLocally(
+        outcome.err,
+        outcome.activeCursor,
+        outcome.checkpointOpId,
+        opId,
+        sentPlan,
+      );
     }
     return outcome.result;
   }
@@ -1738,6 +1770,8 @@ export class OpsQueue {
     const attemptedInPass = new Set<string>();
 
     while (this.isEpochCurrent(epoch) && isOnline()) {
+      // Release abandoned S3 claims first, so a later op into the same name does not hit 409.
+      await this.releaseClaims(epoch);
       const ops = await readAllPendingOps();
       if (!this.isEpochCurrent(epoch)) {
         return;
@@ -2002,19 +2036,25 @@ export class OpsQueue {
             }
             const idempotencyKey =
               activeOp.idempotencyKey ?? (this.backend === "s3" ? activeOp.opId : undefined);
-            const node = await apiRenameFolder(activeOp.targetId, activeOp.name, {
-              cursor: activeOp.cursor,
-              idempotencyKey,
-              onCursor: async (c) => {
-                if (!this.isEpochCurrent(epoch)) return;
-                const updatedOps = await this.runSerialized(() =>
-                  updatePendingOpCursor(activeOp.opId, c),
-                );
-                if (this.isEpochCurrent(epoch)) {
-                  this.syncOpsFromDb(updatedOps);
-                }
-              },
-            });
+            const plan = await this.markPlanSent(activeOp, { name: activeOp.name });
+            const node = await this.settlePlan(
+              activeOp.opId,
+              plan,
+              apiRenameFolder(activeOp.targetId, activeOp.name, {
+                cursor: activeOp.cursor,
+                idempotencyKey,
+                onCursor: async (c) => {
+                  plan.cursorSeen = true;
+                  if (!this.isEpochCurrent(epoch)) return;
+                  const updatedOps = await this.runSerialized(() =>
+                    updatePendingOpCursor(activeOp.opId, c),
+                  );
+                  if (this.isEpochCurrent(epoch)) {
+                    this.syncOpsFromDb(updatedOps);
+                  }
+                },
+              }),
+            );
             if (!this.isEpochCurrent(epoch) || this.discardedOpIds.has(activeOp.opId)) {
               return "ok";
             }
@@ -2120,19 +2160,25 @@ export class OpsQueue {
             }
             const idempotencyKey =
               activeOp.idempotencyKey ?? (this.backend === "s3" ? activeOp.opId : undefined);
-            const node = await apiMoveFolder(activeOp.targetId, activeOp.parentId, {
-              cursor: activeOp.cursor,
-              idempotencyKey,
-              onCursor: async (c) => {
-                if (!this.isEpochCurrent(epoch)) return;
-                const updatedOps = await this.runSerialized(() =>
-                  updatePendingOpCursor(activeOp.opId, c),
-                );
-                if (this.isEpochCurrent(epoch)) {
-                  this.syncOpsFromDb(updatedOps);
-                }
-              },
-            });
+            const plan = await this.markPlanSent(activeOp, { parentId: activeOp.parentId });
+            const node = await this.settlePlan(
+              activeOp.opId,
+              plan,
+              apiMoveFolder(activeOp.targetId, activeOp.parentId, {
+                cursor: activeOp.cursor,
+                idempotencyKey,
+                onCursor: async (c) => {
+                  plan.cursorSeen = true;
+                  if (!this.isEpochCurrent(epoch)) return;
+                  const updatedOps = await this.runSerialized(() =>
+                    updatePendingOpCursor(activeOp.opId, c),
+                  );
+                  if (this.isEpochCurrent(epoch)) {
+                    this.syncOpsFromDb(updatedOps);
+                  }
+                },
+              }),
+            );
             if (!this.isEpochCurrent(epoch) || this.discardedOpIds.has(activeOp.opId)) {
               return "ok";
             }
@@ -2310,6 +2356,95 @@ export class OpsQueue {
     }
     await this.runSerialized(() => updatePendingOpCursor(existingOpId, cursor));
     return existingOpId;
+  }
+
+  /**
+   * Before a cursorless S3 drain plan goes out, persists it on the op so that discarding or
+   * retargeting the op later releases the destination it claims.
+   */
+  private async markPlanSent(
+    op: Extract<PendingOp, { kind: "rename_folder" | "move_folder" }>,
+    body: SentPlan["body"],
+  ): Promise<{ sent: SentPlan | undefined; cursorSeen: boolean }> {
+    if (this.backend !== "s3" || op.cursor !== undefined) {
+      return { sent: undefined, cursorSeen: false };
+    }
+    const sent: SentPlan = { targetId: op.targetId, body };
+    await this.runSerialized(() => markPendingOpPlanSent(op.opId, sent));
+    return { sent, cursorSeen: false };
+  }
+
+  /**
+   * Awaits a drain plan request. When it obtained a cursor, the server started the op, so a
+   * release recorded by a discard during the request must never be sent.
+   */
+  private async settlePlan<T>(
+    opId: string,
+    plan: { sent: SentPlan | undefined; cursorSeen: boolean },
+    pending: Promise<T>,
+  ): Promise<T> {
+    try {
+      return await pending;
+    } finally {
+      if (plan.sent !== undefined && plan.cursorSeen) {
+        await removeClaimRelease({ opId, targetId: plan.sent.targetId, body: plan.sent.body });
+      }
+    }
+  }
+
+  /**
+   * Sends every persisted claim release (S3 only), one pass at a time per tab. A release whose op
+   * is still running here is kept for a later pass; one whose op again heads for the same
+   * destination is dropped, since that op reuses the claim.
+   */
+  private releaseClaims(epoch: number): Promise<void> {
+    if (this.backend !== "s3") {
+      return Promise.resolve();
+    }
+    const run = this.releaseChain.then(() => this.runClaimReleases(epoch));
+    this.releaseChain = run.catch(() => undefined);
+    return this.releaseChain;
+  }
+
+  private async runClaimReleases(epoch: number): Promise<void> {
+    const releases = await readClaimReleases();
+    for (const release of releases) {
+      if (!this.isEpochCurrent(epoch) || !isOnline()) {
+        return;
+      }
+      if (release.opId === this.inFlightOpId || this.activeOnlineOpIds.has(release.opId)) {
+        continue;
+      }
+      const stop = await withOpLock(release.opId, async () => {
+        const op = await readPendingOp(release.opId);
+        if (op !== undefined && opHeadsFor(op, release)) {
+          await removeClaimRelease(release);
+          return false;
+        }
+        try {
+          await apiReleaseFolderClaim(release.targetId, release.body, release.idempotencyKey);
+          this.onNetworkSuccess?.();
+          await removeClaimRelease(release);
+          return false;
+        } catch (err) {
+          if (isUnauthenticated(err)) {
+            void this.queryClient.invalidateQueries({ queryKey: ["session"] });
+            return true;
+          }
+          if (isTransientError(err)) {
+            if (err instanceof TypeError) {
+              this.onNetworkError?.();
+            }
+            return false;
+          }
+          await removeClaimRelease(release);
+          return false;
+        }
+      });
+      if (stop) {
+        return;
+      }
+    }
   }
 
   private async clearDisappearedOp(opId: string, epoch: number): Promise<void> {
@@ -2595,6 +2730,9 @@ export class OpsQueue {
 
     if (!this.isEpochCurrent(epoch) || outcome.discarded === null) {
       return;
+    }
+    if (outcome.claimReleases.length > 0 && isOnline()) {
+      void this.releaseClaims(epoch);
     }
 
     const discarded = outcome.discarded;

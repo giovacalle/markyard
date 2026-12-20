@@ -675,6 +675,22 @@ export async function moveFolder(
   return folder;
 }
 
+/**
+ * Releases the destination an abandoned S3 folder plan claimed under `idempotencyKey`. The BFF
+ * deletes the destination marker only when it is empty and still carries that claim. No retries.
+ */
+export async function releaseFolderClaim(
+  id: string,
+  body: { name: string } | { parentId: string },
+  idempotencyKey: string,
+): Promise<void> {
+  await request(`/api/folders/${encodeURIComponent(id)}/release-claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify(body),
+  });
+}
+
 /** Moves a file to Google Drive Trash, and drops any image of it cached on this device. */
 export async function deleteFile(id: string): Promise<void> {
   await request(`/api/files/${encodeURIComponent(id)}`, {
