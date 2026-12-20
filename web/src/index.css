@@ -13,6 +13,16 @@
       background-color: var(--reveal-flash-bg);
     }
   }
+  /* Indeterminate sweep for batched S3 folder operations (FolderOperationProgress.tsx). */
+  --animate-folder-progress: folder-progress 1.4s ease-in-out infinite;
+  @keyframes folder-progress {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(250%);
+    }
+  }
 }
 
 :root {

@@ -374,4 +374,70 @@ describe("folder actions popover and dialogs", () => {
     const folderDialog = await screen.findByRole("dialog", { name: "Delete folder" });
     expect(folderDialog).toHaveTextContent(/Google Drive Trash/i);
   });
+
+  it("shows progress and completes a multi-batch S3 folder rename", async () => {
+    signedInWithRoot([node("s3-proj", "Projects", "folder")], {
+      backend: "s3",
+      capabilities: {
+        revisions: false,
+        thumbnails: false,
+        fullTextSearch: false,
+        tags: true,
+        trash: true,
+        changes: "snapshot",
+      },
+    });
+
+    let releaseSecondBatch!: () => void;
+    const secondBatchGate = new Promise<void>((resolve) => {
+      releaseSecondBatch = resolve;
+    });
+    const cursors: Array<string | null> = [];
+
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+            { id: "s3-proj", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+      http.patch("/api/folders/s3-proj", async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        cursors.push(cursor);
+        if (cursor === null) {
+          return HttpResponse.json({ cursor: "c1", processed: 0 }, { status: 202 });
+        }
+        if (cursor === "c1") {
+          return HttpResponse.json({ cursor: "c2", processed: 10 }, { status: 202 });
+        }
+        await secondBatchGate;
+        return HttpResponse.json(node("s3-proj", "Archive", "folder"), { status: 200 });
+      }),
+    );
+
+    render(<App />);
+    const folderLabel = await screen.findByText("Projects");
+    fireEvent.contextMenu(folderLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+
+    const renameDialog = await screen.findByRole("dialog", { name: "Rename folder" });
+    const input = within(renameDialog).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Archive" } });
+    fireEvent.click(within(renameDialog).getByRole("button", { name: "Save" }));
+
+    const progress = await screen.findByRole("progressbar");
+    expect(progress).toHaveAccessibleName(/Renaming folder… 10 items/i);
+
+    releaseSecondBatch();
+
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+      expect(screen.getByText("Archive")).toBeInTheDocument();
+    });
+    expect(cursors).toEqual([null, "c1", "c2"]);
+  });
 });

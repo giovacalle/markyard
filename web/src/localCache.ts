@@ -167,9 +167,21 @@ export type PendingOp =
       adoptExistingOnConflict?: boolean; // ensureRootSubfolder (Daily)
     })
   | (PendingOpBase & { kind: "rename_file"; name: string; previousName: string })
-  | (PendingOpBase & { kind: "rename_folder"; name: string; previousName: string })
+  | (PendingOpBase & {
+      kind: "rename_folder";
+      name: string;
+      previousName: string;
+      /** S3 batched continuation cursor when the operation already started on the server. */
+      cursor?: string;
+    })
   | (PendingOpBase & { kind: "move_file"; parentId: string; previousParentId?: string })
-  | (PendingOpBase & { kind: "move_folder"; parentId: string; previousParentId?: string })
+  | (PendingOpBase & {
+      kind: "move_folder";
+      parentId: string;
+      previousParentId?: string;
+      /** S3 batched continuation cursor when the operation already started on the server. */
+      cursor?: string;
+    })
   | (PendingOpBase & {
       kind: "delete_file";
       previousParentId?: string;
@@ -183,6 +195,8 @@ export type PendingOp =
       previousSubtree?: DeletedSubtreeSnapshot;
       /** Trash only when Drive lists nothing in the folder at replay time. */
       onlyIfEmpty?: boolean;
+      /** S3 batched continuation cursor when the operation already started on the server. */
+      cursor?: string;
     });
 
 class MarkyardDB extends Dexie {
@@ -937,6 +951,26 @@ export function deletePendingOp(opId: string): Promise<PendingOp | undefined> {
   }, undefined);
 }
 
+/** Saves the latest S3 continuation cursor onto a queued folder op so replay resumes safely. */
+export function updatePendingOpCursor(opId: string, cursor: string): Promise<PendingOp[]> {
+  return safe(async (db) => {
+    return await db.transaction("rw", db.ops, async () => {
+      const all = await db.ops.orderBy("seq").toArray();
+      const target = all.find((op) => op.opId === opId);
+      if (
+        target !== undefined &&
+        target.seq !== undefined &&
+        (target.kind === "rename_folder" ||
+          target.kind === "move_folder" ||
+          target.kind === "delete_folder")
+      ) {
+        await db.ops.put({ ...target, cursor, updatedAt: Date.now() });
+      }
+      return await db.ops.orderBy("seq").toArray();
+    });
+  }, []);
+}
+
 export interface EnqueueOrCoalesceOptions {
   /** Never mutate or fold into the op currently executing over HTTP. */
   inFlightOpId?: string | null;
@@ -1109,7 +1143,8 @@ export function enqueueOrCoalesceOp(
   return safe(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
       const inFlightOpId = options?.inFlightOpId ?? null;
-      const isMutable = (o: PendingOp) => o.opId !== inFlightOpId;
+      const isMutable = (o: PendingOp) =>
+        o.opId !== inFlightOpId && !("cursor" in o && o.cursor !== undefined);
       const now = incoming.updatedAt;
       const all = await db.ops.orderBy("seq").toArray();
 

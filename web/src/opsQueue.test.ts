@@ -1407,4 +1407,61 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     opsQueue.dispose();
     syncQueue.dispose();
   });
+
+  it("persists the S3 folder cursor after exhausted transient retries and resumes on opsQueue replay without hitting 409", async () => {
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    const folder = makeNode("s3-dir-old", "Projects", "folder");
+    queryClient.setQueryData(childrenKey("root"), [folder]);
+    await writeCachedFolder("root", [folder]);
+
+    const seenCursors: Array<string | null> = [];
+    let planCreated = false;
+    let c0FailuresRemaining = 4; // 1 initial attempt + 3 in-memory retries
+
+    server.use(
+      http.patch("/api/folders/s3-dir-old", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        seenCursors.push(cursor);
+        if (cursor === null) {
+          if (planCreated) {
+            // Simulates S3 409 collision when destination marker already exists from plan step.
+            return HttpResponse.json(
+              { code: "name_exists", message: "Already exists" },
+              { status: 409 },
+            );
+          }
+          planCreated = true;
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        if (cursor === "c0" && c0FailuresRemaining > 0) {
+          c0FailuresRemaining -= 1;
+          return HttpResponse.json(
+            { code: "upstream_error", message: "transient" },
+            { status: 502 },
+          );
+        }
+        if (cursor === "c0") {
+          return HttpResponse.json({ cursor: "c1", processed: 10 }, { status: 202 });
+        }
+        expect(cursor).toBe("c1");
+        return HttpResponse.json(makeNode("s3-dir-old", "Renamed", "folder"), { status: 200 });
+      }),
+    );
+
+    const queued = await opsQueue.renameFolder("s3-dir-old", "Renamed", "Projects");
+    expect(queued.status).toBe("queued");
+
+    const stored = await readAllPendingOps();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.kind === "rename_folder" && stored[0].cursor).toBe("c0");
+
+    // Replay resumes from cursor "c0" rather than repeating the cursor-less plan step.
+    await opsQueue.flushAll({ force: true });
+
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(seenCursors).toEqual([null, "c0", "c0", "c0", "c0", "c0", "c1"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
 });

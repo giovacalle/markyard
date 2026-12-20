@@ -70,6 +70,7 @@ import {
   FolderNameDialog,
   type FolderDialogState,
 } from "./components/FolderDialogs";
+import { FolderOperationProgress } from "./components/FolderOperationProgress";
 import {
   CheckSquareIcon,
   ChevronsDownUpIcon,
@@ -1825,6 +1826,7 @@ function SessionContent({
                 onClearCache={() => resetVault()}
               />
               <AttachmentsMoveNotices />
+              <FolderOperationProgress />
 
               <VaultPickerDialog
                 open={vaultPickerOpen}
