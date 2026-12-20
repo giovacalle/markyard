@@ -475,20 +475,25 @@ describe("moving attachments when the Attachments path changes", () => {
       expect.objectContaining({
         kind: "move_file",
         targetId: "img-1",
+        targetName: "cat.png",
         parentId: "media",
         previousParentId: "att",
       }),
       expect.objectContaining({
         kind: "move_file",
         targetId: "img-2",
+        targetName: "dog.jpg",
         parentId: "media",
         previousParentId: "att",
       }),
       expect.objectContaining({
         kind: "delete_folder",
         targetId: "att",
+        targetName: "_attachments",
         previousParentId: "root-id",
+        previousNode: expect.objectContaining({ id: "att", name: "_attachments" }),
         onlyIfEmpty: true,
+        previousSubtree: { folders: [{ folderId: "att", nodes: [] }], files: [] },
       }),
     ]);
 
