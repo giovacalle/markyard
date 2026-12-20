@@ -943,6 +943,14 @@ export function readAllPendingOps(): Promise<PendingOp[]> {
   return safe((db) => db.ops.orderBy("seq").toArray(), []);
 }
 
+/** Reads a single persisted structural operation by its stable `opId`. */
+export function readPendingOp(opId: string): Promise<PendingOp | undefined> {
+  return safe(async (db) => {
+    const all = await db.ops.orderBy("seq").toArray();
+    return all.find((op) => op.opId === opId);
+  }, undefined);
+}
+
 /** Persists an in-flight folder op checkpoint so a reload mid-operation resumes from its cursor. */
 export function putPendingOp(op: PendingOp): Promise<PendingOp[]> {
   return safe(async (db) => {

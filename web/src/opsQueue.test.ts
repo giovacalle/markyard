@@ -2090,3 +2090,189 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     d2.syncQueue.dispose();
   });
 });
+
+function installFakeWebLocks(): { restore: () => void; isHeld: (name: string) => boolean } {
+  const queues = new Map<string, Promise<void>>();
+  const held = new Set<string>();
+  const fakeLocks = {
+    request<T>(name: string, callback: (lock: { name: string; mode: string }) => Promise<T> | T) {
+      const prev = queues.get(name) ?? Promise.resolve();
+      let release!: () => void;
+      const mine = new Promise<void>((r) => {
+        release = r;
+      });
+      queues.set(name, mine);
+      return prev.then(async () => {
+        held.add(name);
+        try {
+          return await callback({ name, mode: "exclusive" });
+        } finally {
+          held.delete(name);
+          if (queues.get(name) === mine) {
+            queues.delete(name);
+          }
+          release();
+        }
+      });
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: fakeLocks,
+  });
+  return {
+    isHeld: (name) => held.has(name),
+    restore: () => {
+      if (original !== undefined) {
+        Object.defineProperty(navigator, "locks", original);
+      } else {
+        Reflect.deleteProperty(navigator, "locks");
+      }
+    },
+  };
+}
+
+describe("S3 one tab per op (#145)", () => {
+  it("blocks a second tab while h1 hangs and during remap before checkpoint clear, then skips the completed op", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const locks = installFakeWebLocks();
+    const h1 = makeHarness();
+    const h2 = makeHarness();
+    try {
+      h1.opsQueue.setBackend("s3");
+      h2.opsQueue.setBackend("s3");
+
+      const proj = makeNode("s3:proj", "Projects", "folder");
+      h1.queryClient.setQueryData(childrenKey("root"), [proj]);
+      h2.queryClient.setQueryData(childrenKey("root"), [proj]);
+      await writeCachedFolder("root", [proj]);
+
+      const patchCursors: Array<string | null> = [];
+      const batchReached = deferred<void>();
+      const releaseBatch = deferred<void>();
+      const vaultIndexReached = deferred<void>();
+      const releaseVaultIndex = deferred<void>();
+
+      server.use(
+        http.patch("/api/folders/s3%3Aproj", async ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          patchCursors.push(cursor);
+          if (cursor === null) {
+            return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+          }
+          if (patchCursors.length === 2) {
+            batchReached.resolve();
+            await releaseBatch.promise;
+          }
+          return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+        }),
+        http.get("/api/vault/index", async () => {
+          vaultIndexReached.resolve();
+          await releaseVaultIndex.promise;
+          return HttpResponse.json({
+            rootId: "root",
+            folders: [
+              { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+            ],
+            files: [],
+          });
+        }),
+      );
+
+      const h1Rename = h1.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+      await batchReached.promise;
+
+      // h1 has persisted the c0 checkpoint and is hanging on its batch PATCH.
+      const stored = await readAllPendingOps();
+      expect(stored).toHaveLength(1);
+      const lockName = `markyard-op:${stored[0]!.opId}`;
+      expect(locks.isHeld(lockName)).toBe(true);
+      expect(patchCursors).toEqual([null, "c0"]);
+
+      // Start h2 draining the same IndexedDB while h1 hangs.
+      const h2Flush = h2.opsQueue.flushAll({ force: true });
+      await new Promise((r) => setTimeout(r, 25));
+
+      // h2 must have sent 0 PATCH while h1 hangs.
+      expect(patchCursors).toEqual([null, "c0"]);
+
+      // Resolve h1's final 200 response: right after the response (before h1 finishes remap /
+      // clears its checkpoint), h2 must still send 0 PATCH and the lock stays held by h1.
+      releaseBatch.resolve();
+      expect(patchCursors).toEqual([null, "c0"]);
+      await vaultIndexReached.promise;
+      await new Promise((r) => setTimeout(r, 25));
+      expect(locks.isHeld(lockName)).toBe(true);
+      expect(patchCursors).toEqual([null, "c0"]);
+
+      // Let h1 finish remap, then wait for both tabs.
+      releaseVaultIndex.resolve();
+      const res = await h1Rename;
+      await h2Flush;
+
+      expect(res.status).toBe("synced");
+      expect(patchCursors).toEqual([null, "c0"]);
+      expect(locks.isHeld(lockName)).toBe(false);
+      expect(await readAllPendingOps()).toEqual([]);
+      expect(h2.opsQueue.getSnapshot().ops).toEqual([]);
+    } finally {
+      h1.opsQueue.dispose();
+      h1.syncQueue.dispose();
+      h2.opsQueue.dispose();
+      h2.syncQueue.dispose();
+      locks.restore();
+    }
+  });
+
+  it("releases the online lock before queueing on transient failure so flushAll does not self-deadlock", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const locks = installFakeWebLocks();
+    const h1 = makeHarness();
+    try {
+      h1.opsQueue.setBackend("s3");
+      const proj = makeNode("s3:proj", "Projects", "folder");
+      h1.queryClient.setQueryData(childrenKey("root"), [proj]);
+      await writeCachedFolder("root", [proj]);
+
+      let failBatches = 4;
+      server.use(
+        http.patch("/api/folders/s3%3Aproj", ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          if (cursor === null) {
+            return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+          }
+          if (failBatches > 0) {
+            failBatches -= 1;
+            return HttpResponse.json({ code: "upstream_error", message: "boom" }, { status: 502 });
+          }
+          return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+        }),
+        http.get("/api/vault/index", () =>
+          HttpResponse.json({
+            rootId: "root",
+            folders: [
+              { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+            ],
+            files: [],
+          }),
+        ),
+      );
+
+      const res = await h1.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+      expect(res.status).toBe("queued");
+      const stored = await readAllPendingOps();
+      expect(stored).toHaveLength(1);
+      expect(locks.isHeld(`markyard-op:${stored[0]!.opId}`)).toBe(false);
+
+      await h1.opsQueue.flushAll({ force: true });
+      expect(await readAllPendingOps()).toEqual([]);
+    } finally {
+      h1.opsQueue.dispose();
+      h1.syncQueue.dispose();
+      locks.restore();
+    }
+  });
+});
