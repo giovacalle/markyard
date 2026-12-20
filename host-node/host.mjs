@@ -13,6 +13,14 @@ export const BFF_ENV_NAMES = Object.freeze([
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
   "COOKIE_KEYS",
+  "VAULT_BACKEND",
+  "S3_ENDPOINT",
+  "S3_REGION",
+  "S3_BUCKET",
+  "S3_PREFIX",
+  "S3_ACCESS_KEY_ID",
+  "S3_SECRET_ACCESS_KEY",
+  "S3_FORCE_PATH_STYLE",
 ]);
 
 /**
