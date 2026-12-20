@@ -3,6 +3,8 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { act, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { resolveAttachmentRef } from "./attachmentResolver";
+import { CapabilitiesContext, DEFAULT_CAPABILITIES } from "./capabilities";
 import { Editor } from "./components/Editor";
 import { attachmentIdOfUrl } from "./imagePreviews";
 
@@ -157,5 +159,302 @@ describe("editor image previews", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("uses the full blob URL lazily without inline styles when thumbnails capability is false", () => {
+    const result = render(
+      <CapabilitiesContext.Provider value={{ ...DEFAULT_CAPABILITIES, thumbnails: false }}>
+        <Editor initialText="See ![Beach](/api/files/img-1/blob)\n" onChange={vi.fn()} />
+      </CapabilitiesContext.Provider>,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+    expect(previews(root)).toEqual([["/api/files/img-1/blob", "Beach"]]);
+    const img = root.querySelector<HTMLImageElement>(".cm-image-preview img")!;
+    expect(img.loading).toBe("lazy");
+    expect(img.getAttribute("style")).toBeNull();
+  });
+
+  it("reconfigures preview URLs when thumbnails capability resolves to false after mount", () => {
+    const onChange = vi.fn();
+    const result = render(
+      <CapabilitiesContext.Provider value={DEFAULT_CAPABILITIES}>
+        <Editor initialText="See ![Beach](/api/files/img-1/blob)\n" onChange={onChange} />
+      </CapabilitiesContext.Provider>,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+    expect(previews(root)).toEqual([["/api/files/img-1/thumb?size=800", "Beach"]]);
+
+    result.rerender(
+      <CapabilitiesContext.Provider value={{ ...DEFAULT_CAPABILITIES, thumbnails: false }}>
+        <Editor initialText="See ![Beach](/api/files/img-1/blob)\n" onChange={onChange} />
+      </CapabilitiesContext.Provider>,
+    );
+    expect(previews(root)).toEqual([["/api/files/img-1/blob", "Beach"]]);
+  });
+
+  it("resolves relative, spaced, percent, and titled refs identically to Preview", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [
+        { id: "img-x", name: "x.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-spaced", name: "my shot.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-pct", name: "100%.png", parentId: "f-att", modifiedTime: T },
+      ],
+      truncated: false,
+    };
+    const attachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index,
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/x.png",
+      recordUpload: vi.fn(),
+    };
+    const doc = [
+      "Intro",
+      '![Rel](../_attachments/x.png "Hero")',
+      "![Spaced](<../_attachments/my shot.png>)",
+      "![Pct](../_attachments/100%.png)",
+    ].join("\n");
+
+    const result = render(
+      <Editor initialText={doc} onChange={vi.fn()} attachments={attachments} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    expect(previews(root)).toEqual([
+      ["/api/files/img-x/thumb?size=800", "Rel"],
+      ["/api/files/img-spaced/thumb?size=800", "Spaced"],
+      ["/api/files/img-pct/thumb?size=800", "Pct"],
+    ]);
+  });
+
+  it("resolves non-ASCII refs and renders broken reasons with unfolded URLs", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [{ id: "img-cafe", name: "café.png", parentId: "f-att", modifiedTime: T }],
+      truncated: false,
+    };
+    const attachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index,
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/café.png",
+      recordUpload: vi.fn(),
+    };
+    const doc = [
+      "Intro",
+      "![Cafe](../_attachments/café.png)",
+      "![Missing](../_attachments/nope.png)",
+      "![Escaped](../../secret.png)",
+    ].join("\n");
+
+    const result = render(
+      <Editor initialText={doc} onChange={vi.fn()} attachments={attachments} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    expect(previews(root)).toEqual([["/api/files/img-cafe/thumb?size=800", "Cafe"]]);
+    const broken = Array.from(root.querySelectorAll(".cm-image-preview-missing")).map(
+      (el) => el.textContent,
+    );
+    expect(broken).toEqual(["Image not found: Missing", "Image outside vault: Escaped"]);
+    // Broken refs stay unfolded so the user can fix the path directly.
+    const lines = Array.from(root.querySelectorAll(".cm-line")).map((el) => el.textContent);
+    expect(lines[2]).toBe("![Missing](../_attachments/nope.png)");
+    expect(lines[3]).toBe("![Escaped](../../secret.png)");
+  });
+
+  it("reconfigures relative image previews when the index arrives after mount", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const pendingAttachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index: undefined,
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/x.png",
+      recordUpload: vi.fn(),
+    };
+    const onChange = vi.fn();
+    const result = render(
+      <Editor
+        initialText={"Intro\n![Spaced](<../_attachments/my shot.png>)\n"}
+        onChange={onChange}
+        attachments={pendingAttachments}
+      />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+    expect(previews(root)).toEqual([]);
+    expect(root.querySelector(".cm-image-preview-missing")).toBeNull();
+
+    const loadedAttachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index: {
+            rootId: "root",
+            folders: [{ id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T }],
+            files: [],
+            images: [{ id: "img-spaced", name: "my shot.png", parentId: "f-att", modifiedTime: T }],
+            truncated: false,
+          },
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/x.png",
+      recordUpload: vi.fn(),
+    };
+    result.rerender(
+      <Editor
+        initialText={"Intro\n![Spaced](<../_attachments/my shot.png>)\n"}
+        onChange={onChange}
+        attachments={loadedAttachments}
+      />,
+    );
+    expect(previews(root)).toEqual([["/api/files/img-spaced/thumb?size=800", "Spaced"]]);
+  });
+
+  it("renders Obsidian image embeds with width and updates width on edit", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [{ id: "img-pixel", name: "pixel.png", parentId: "f-att", modifiedTime: T }],
+      truncated: false,
+    };
+    const attachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index,
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/pixel.png",
+      recordUpload: vi.fn(),
+    };
+    const doc = ["![[pixel.png]]", "![[pixel.png|300]]", "![[pixel.png|Hero shot]]"].join("\n");
+
+    const result = render(
+      <Editor initialText={doc} onChange={vi.fn()} attachments={attachments} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    const imgs = Array.from(root.querySelectorAll<HTMLImageElement>(".cm-image-preview img"));
+    expect(
+      imgs.map((img) => ({
+        src: img.getAttribute("src"),
+        alt: img.alt,
+        width: img.getAttribute("width"),
+        style: img.getAttribute("style"),
+      })),
+    ).toEqual([
+      { src: "/api/files/img-pixel/thumb?size=800", alt: "pixel.png", width: null, style: null },
+      { src: "/api/files/img-pixel/thumb?size=800", alt: "pixel.png", width: "300", style: null },
+      { src: "/api/files/img-pixel/thumb?size=800", alt: "Hero shot", width: null, style: null },
+    ]);
+
+    // Editing the width (including WxH) updates the widget's width attribute without inline style.
+    const pos300 = doc.indexOf("|300");
+    act(() => view.dispatch({ changes: { from: pos300 + 1, to: pos300 + 4, insert: "240x120" } }));
+    const updatedImgs = Array.from(
+      root.querySelectorAll<HTMLImageElement>(".cm-image-preview img"),
+    );
+    expect(updatedImgs[1].getAttribute("width")).toBe("240");
+    expect(updatedImgs[1].getAttribute("style")).toBeNull();
+  });
+
+  it("shows broken embed reasons and ignores code, frontmatter, and non-image embeds", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+        { id: "f-alpha", name: "Alpha", parentId: "root", modifiedTime: T },
+        { id: "f-beta", name: "Beta", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [
+        { id: "img-pixel", name: "pixel.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-ambig-a", name: "shared.png", parentId: "f-alpha", modifiedTime: T },
+        { id: "img-ambig-b", name: "shared.png", parentId: "f-beta", modifiedTime: T },
+      ],
+      truncated: false,
+    };
+    const attachments = {
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index,
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: () => "../_attachments/pixel.png",
+      recordUpload: vi.fn(),
+    };
+    const doc = [
+      "---",
+      "cover: ![[pixel.png]]",
+      "---",
+      "![[missing.png]]",
+      "![[shared.png]]",
+      "![[Note]]",
+      "`![[pixel.png]]`",
+      "```",
+      "![[pixel.png]]",
+      "```",
+    ].join("\n");
+
+    const result = render(
+      <Editor initialText={doc} onChange={vi.fn()} attachments={attachments} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    expect(previews(root)).toEqual([]);
+    const broken = Array.from(root.querySelectorAll(".cm-image-preview-missing")).map(
+      (el) => el.textContent,
+    );
+    expect(broken).toEqual(["Image not found: missing.png", "Image not found: shared.png"]);
   });
 });

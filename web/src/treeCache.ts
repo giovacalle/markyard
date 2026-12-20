@@ -1,6 +1,6 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
-import type { DriveNode, VaultIndex } from "./api";
+import { useCallback, useRef, useSyncExternalStore } from "react";
+import type { DriveNode, VaultImageEntry, VaultIndex } from "./api";
 
 /** Query key of the whole-vault folder and note index (`GET /api/vault/index`). */
 export const VAULT_INDEX_KEY = ["vault", "index"] as const;
@@ -229,39 +229,68 @@ export function remapNodeId(
     }
   }
 
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : remappedInIndex(index, localId, realNode, options),
+  );
+}
+
+/** Returns a new `VaultIndex` with `oldId` remapped to `realNode` (repointing children if folder). */
+export function remappedInIndex(
+  index: VaultIndex,
+  oldId: string,
+  realNode: DriveNode,
+  options?: { preserveName?: boolean },
+): VaultIndex {
+  const preserveName = options?.preserveName === true;
+  const rewriteEntries = (
+    entries: VaultIndex["folders"],
+    isTargetCollection: boolean,
+  ): VaultIndex["folders"] => {
+    const out: VaultIndex["folders"] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      const parentId = entry.parentId === oldId ? realNode.id : entry.parentId;
+      if (isTargetCollection && entry.id === oldId) {
+        if (!seen.has(realNode.id)) {
+          seen.add(realNode.id);
+          out.push({
+            id: realNode.id,
+            name: preserveName ? entry.name : realNode.name,
+            parentId,
+            modifiedTime: realNode.modifiedTime,
+          });
+        }
+      } else if (!seen.has(entry.id)) {
+        seen.add(entry.id);
+        out.push(parentId === entry.parentId ? entry : { ...entry, parentId });
+      }
+    }
+    return out;
+  };
+  const nextImages =
+    index.images === undefined
+      ? undefined
+      : index.images.map((entry) =>
+          entry.parentId === oldId ? { ...entry, parentId: realNode.id } : entry,
+        );
+  return {
+    ...index,
+    folders: rewriteEntries(index.folders, realNode.kind === "folder"),
+    files: rewriteEntries(index.files, realNode.kind === "markdown"),
+    ...(nextImages !== undefined ? { images: nextImages } : {}),
+  };
+}
+
+/** Inserts or updates an image entry inside `VAULT_INDEX_KEY` when the vault index is cached. */
+export function upsertVaultIndexImage(queryClient: QueryClient, entry: VaultImageEntry): void {
   queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
     if (index === undefined) {
       return index;
     }
-    const rewriteEntries = (
-      entries: VaultIndex["folders"],
-      isTargetCollection: boolean,
-    ): VaultIndex["folders"] => {
-      const out: VaultIndex["folders"] = [];
-      const seen = new Set<string>();
-      for (const entry of entries) {
-        const parentId = entry.parentId === localId ? realNode.id : entry.parentId;
-        if (isTargetCollection && entry.id === localId) {
-          if (!seen.has(realNode.id)) {
-            seen.add(realNode.id);
-            out.push({
-              id: realNode.id,
-              name: preserveName ? entry.name : realNode.name,
-              parentId,
-              modifiedTime: realNode.modifiedTime,
-            });
-          }
-        } else if (!seen.has(entry.id)) {
-          seen.add(entry.id);
-          out.push(parentId === entry.parentId ? entry : { ...entry, parentId });
-        }
-      }
-      return out;
-    };
+    const existing = index.images ?? [];
     return {
       ...index,
-      folders: rewriteEntries(index.folders, realNode.kind === "folder"),
-      files: rewriteEntries(index.files, realNode.kind === "markdown"),
+      images: [...existing.filter((img) => img.id !== entry.id), entry],
     };
   });
 }
@@ -298,6 +327,25 @@ export function upsertVaultIndexNode(
   });
 }
 
+/** Returns a new `VaultIndex` with `id`'s name (and optional `modifiedTime`) updated. */
+export function renamedInIndex(
+  index: VaultIndex,
+  id: string,
+  name: string,
+  modifiedTime?: string,
+): VaultIndex {
+  const update = <T extends { id: string; name: string; modifiedTime: string }>(entry: T): T =>
+    entry.id === id
+      ? { ...entry, name, ...(modifiedTime !== undefined ? { modifiedTime } : {}) }
+      : entry;
+  return {
+    ...index,
+    folders: index.folders.map(update),
+    files: index.files.map(update),
+    ...(index.images !== undefined ? { images: index.images.map(update) } : {}),
+  };
+}
+
 /** Updates a node's name in `VAULT_INDEX_KEY` when the vault index is cached. */
 export function renameInVaultIndex(
   queryClient: QueryClient,
@@ -305,36 +353,63 @@ export function renameInVaultIndex(
   name: string,
   modifiedTime?: string,
 ): void {
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-    if (index === undefined) {
-      return index;
-    }
-    const update = <T extends { id: string; name: string; modifiedTime: string }>(entry: T): T =>
-      entry.id === id
-        ? { ...entry, name, ...(modifiedTime !== undefined ? { modifiedTime } : {}) }
-        : entry;
-    return {
-      ...index,
-      folders: index.folders.map(update),
-      files: index.files.map(update),
-    };
-  });
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : renamedInIndex(index, id, name, modifiedTime),
+  );
+}
+
+/** Returns a new `VaultIndex` with `id`'s `parentId` moved to `toParentId`. */
+export function movedInIndex(index: VaultIndex, id: string, toParentId: string): VaultIndex {
+  const reparent = <T extends { id: string; parentId: string }>(entry: T): T =>
+    entry.id === id ? { ...entry, parentId: toParentId } : entry;
+  return {
+    ...index,
+    folders: index.folders.map(reparent),
+    files: index.files.map(reparent),
+    ...(index.images !== undefined ? { images: index.images.map(reparent) } : {}),
+  };
 }
 
 /** Updates a node's `parentId` in `VAULT_INDEX_KEY` when the vault index is cached. */
 export function moveInVaultIndex(queryClient: QueryClient, id: string, toParentId: string): void {
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-    if (index === undefined) {
-      return index;
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : movedInIndex(index, id, toParentId),
+  );
+}
+
+/**
+ * Returns a new `VaultIndex` with `id`, any given descendant ids, and every folder/file/image
+ * nested beneath dropped folders removed.
+ */
+export function removedFromIndex(
+  index: VaultIndex,
+  id: string,
+  descendantIds?: { folderIds?: readonly string[]; fileIds?: readonly string[] },
+): VaultIndex {
+  const dropFolders = new Set<string>([id, ...(descendantIds?.folderIds ?? [])]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const folder of index.folders) {
+      if (dropFolders.has(folder.parentId) && !dropFolders.has(folder.id)) {
+        dropFolders.add(folder.id);
+        grew = true;
+      }
     }
-    const reparent = <T extends { id: string; parentId: string }>(entry: T): T =>
-      entry.id === id ? { ...entry, parentId: toParentId } : entry;
-    return {
-      ...index,
-      folders: index.folders.map(reparent),
-      files: index.files.map(reparent),
-    };
-  });
+  }
+  const dropFiles = new Set<string>([id, ...(descendantIds?.fileIds ?? [])]);
+  return {
+    ...index,
+    folders: index.folders.filter((f) => !dropFolders.has(f.id)),
+    files: index.files.filter((f) => !dropFiles.has(f.id) && !dropFolders.has(f.parentId)),
+    ...(index.images !== undefined
+      ? {
+          images: index.images.filter(
+            (img) => !dropFiles.has(img.id) && !dropFolders.has(img.parentId),
+          ),
+        }
+      : {}),
+  };
 }
 
 /** Removes `id` (and any given descendant ids) from `VAULT_INDEX_KEY` when cached. */
@@ -343,18 +418,9 @@ export function removeFromVaultIndex(
   id: string,
   descendantIds?: { folderIds?: readonly string[]; fileIds?: readonly string[] },
 ): void {
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-    if (index === undefined) {
-      return index;
-    }
-    const dropFolders = new Set<string>([id, ...(descendantIds?.folderIds ?? [])]);
-    const dropFiles = new Set<string>([id, ...(descendantIds?.fileIds ?? [])]);
-    return {
-      ...index,
-      folders: index.folders.filter((f) => !dropFolders.has(f.id)),
-      files: index.files.filter((f) => !dropFiles.has(f.id)),
-    };
-  });
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : removedFromIndex(index, id, descendantIds),
+  );
 }
 
 export interface FolderEntry {
@@ -641,10 +707,10 @@ export function findNoteByNameInFolder(
 }
 
 /**
- * Readable folder path of `id` below the root (e.g. `Projects / 2026`), `""` for root-level
+ * Folder name segments of `id` below the root (e.g. `["Projects", "2026"]`), `[]` for root-level
  * items, or `null` while its ancestor chain is not known yet.
  */
-export function knownFolderPath(queryClient: QueryClient, id: string): string | null {
+export function knownFolderSegments(queryClient: QueryClient, id: string): string[] | null {
   const root = queryClient.getQueryData<DriveNode>(["root"]);
   if (root === undefined) {
     return null;
@@ -654,7 +720,7 @@ export function knownFolderPath(queryClient: QueryClient, id: string): string | 
     return null;
   }
   if (ancestors.length === 0) {
-    return "";
+    return [];
   }
   const folders = knownFolders(queryClient);
   const names: string[] = [];
@@ -665,7 +731,48 @@ export function knownFolderPath(queryClient: QueryClient, id: string): string | 
     }
     names.push(name);
   }
-  return names.join(" / ");
+  return names;
+}
+
+/**
+ * Folder name segments of `folderId` itself below the root (`[]` for the root folder), or `null`
+ * while its chain to the root is not known.
+ */
+export function knownFolderSegmentsOfFolder(
+  queryClient: QueryClient,
+  folderId: string,
+): string[] | null {
+  const root = queryClient.getQueryData<DriveNode>(["root"]);
+  if (root === undefined) {
+    return null;
+  }
+  if (folderId === root.id) {
+    return [];
+  }
+  const folders = knownFolders(queryClient);
+  const chain = chainToRoot(folders, root.id, folderId);
+  if (chain === null) {
+    return null;
+  }
+  const ids = chain.slice(0, -1).reverse();
+  const names: string[] = [];
+  for (const id of ids) {
+    const name = folders.get(id)?.name ?? findNode(queryClient, id)?.name;
+    if (name === undefined) {
+      return null;
+    }
+    names.push(name);
+  }
+  return names;
+}
+
+/**
+ * Readable folder path of `id` below the root (e.g. `Projects / 2026`), `""` for root-level
+ * items, or `null` while its ancestor chain is not known yet.
+ */
+export function knownFolderPath(queryClient: QueryClient, id: string): string | null {
+  const segments = knownFolderSegments(queryClient, id);
+  return segments === null ? null : segments.join(" / ");
 }
 
 /** Reactive lookup of a node's name across cached tree listings. */
@@ -687,5 +794,30 @@ export function useNodeFolderPath(id: string): string | null {
     [queryClient],
   );
   const getSnapshot = useCallback(() => knownFolderPath(queryClient, id), [queryClient, id]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Reactive lookup of a node's folder segments below the root (`[]` at root, `null` when unknown). */
+export function useNodeFolderSegments(id: string): readonly string[] | null {
+  const queryClient = useQueryClient();
+  const prevRef = useRef<readonly string[] | null>(null);
+  const subscribe = useCallback(
+    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+    [queryClient],
+  );
+  const getSnapshot = useCallback(() => {
+    const next = knownFolderSegments(queryClient, id);
+    const prev = prevRef.current;
+    if (
+      prev !== null &&
+      next !== null &&
+      prev.length === next.length &&
+      prev.every((seg, i) => seg === next[i])
+    ) {
+      return prev;
+    }
+    prevRef.current = next;
+    return next;
+  }, [queryClient, id]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

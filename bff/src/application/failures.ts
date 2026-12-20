@@ -12,7 +12,11 @@ import {
 import { SESSION_COOKIE } from "../domain/session.ts";
 import { ResponseSink } from "./ports.ts";
 
+export const SESSION_MAX_AGE = 2_592_000;
 export const CLEAR_SESSION_COOKIE = `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+
+export const sessionCookieHeader = (sealed: string): string =>
+  `${SESSION_COOKIE}=${sealed}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_MAX_AGE}`;
 
 /** A session that came in but cannot be used: 401 `session_ended`, with the cookie cleared. */
 export const sessionEnded: Effect.Effect<never, Unauthenticated, ResponseSink> = Effect.gen(

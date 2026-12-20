@@ -1,4 +1,5 @@
 import { type ComponentPropsWithoutRef, createContext, type ReactNode, useContext } from "react";
+import { resolveNoteLink } from "../noteLinks";
 import { usePkm } from "../pkm";
 import { isExternalHref } from "../safeUrl";
 import { resolveWikilink } from "../wikilinks";
@@ -79,19 +80,78 @@ export function WikilinkElement({
   return <Wikilink {...props} />;
 }
 
-/** react-markdown renderer for `a`: external links get the link-preview treatment. */
+/**
+ * react-markdown renderer for `a`: external links get the link-preview treatment, and relative
+ * `.md` links resolve against the vault and navigate inside the app.
+ */
 export function MarkdownLink({
   node: _node,
   href,
   children,
   ...props
 }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
-  return isExternalHref(href) ? (
-    <ExternalLink {...props} href={href}>
-      {children}
-    </ExternalLink>
-  ) : (
-    <a {...props} href={href}>
+  const pkm = usePkm();
+  const sourceId = useContext(WikilinkSourceContext);
+
+  if (typeof href !== "string") {
+    return (
+      <a {...props} href={href}>
+        {children}
+      </a>
+    );
+  }
+
+  if (isExternalHref(href)) {
+    return (
+      <ExternalLink {...props} href={href}>
+        {children}
+      </ExternalLink>
+    );
+  }
+
+  if (pkm === null) {
+    return (
+      <a {...props} href={href}>
+        {children}
+      </a>
+    );
+  }
+
+  const fromId = sourceId ?? pkm.currentFileId;
+  const current = pkm.notes.find((note) => note.id === fromId);
+  const resolved = resolveNoteLink(href, pkm.notes, current?.path ?? null);
+
+  if (resolved.status === "not_a_note_link") {
+    return (
+      <a {...props} href={href}>
+        {children}
+      </a>
+    );
+  }
+
+  if (resolved.status === "unresolved") {
+    return (
+      <span className="wikilink wikilink-unresolved" title={`Note not found: ${href}`}>
+        {children}
+      </span>
+    );
+  }
+
+  return (
+    <a
+      {...props}
+      href={`/?file=${encodeURIComponent(resolved.note.id)}`}
+      className={props.className ? `${props.className} wikilink` : "wikilink"}
+      data-note-id={resolved.note.id}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) {
+          return;
+        }
+        event.preventDefault();
+        pkm.openNote(resolved.note.id, { heading: resolved.heading });
+      }}
+    >
       {children}
     </a>
   );

@@ -5,7 +5,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { ApiError } from "./api";
-import { AUTOSAVE_DELAY_MS } from "./components/DocumentView";
+import { AUTOSAVE_DELAY_MS, preloadEditor, preloadPreview } from "./components/DocumentView";
 import {
   readCachedFile,
   readPendingWrite,
@@ -19,11 +19,13 @@ import { retryDelayMs } from "./syncQueue";
 
 const server = setupServer();
 
-beforeAll(() => {
+beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
+  await Promise.all([preloadPreview(), preloadEditor()]);
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   server.resetHandlers();
   history.replaceState(null, "", "/");
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
@@ -115,6 +117,7 @@ describe("sync reliability", () => {
       }),
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     render(<App />);
     const editor = await enterEditor();
     await replaceText(editor, "start", "edited");
@@ -125,9 +128,9 @@ describe("sync reliability", () => {
     expect(alert).toHaveTextContent("Reason: HTTP 502 upstream_error — Drive hiccup");
     expect(alert).toHaveTextContent("Retrying automatically (attempt 1 of 4)…");
 
-    // No click on Retry: the scheduled retry lands the edit.
-    // test-timeout-allowed: waits out the real 1-1.25 s retry backoff (RETRY_BASE_DELAY_MS plus jitter).
-    expect(await within(editor).findByText("Saved", {}, { timeout: 3_000 })).toBeInTheDocument();
+    // No click on Retry: advancing past the 1-1.25 s retry backoff fires the scheduled retry.
+    await act(() => vi.advanceTimersByTimeAsync(1_300));
+    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
     expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
     expect(puts).toEqual(["edited", "edited"]);
   });
@@ -144,13 +147,18 @@ describe("sync reliability", () => {
       }),
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     render(<App />);
     const editor = await enterEditor();
     await replaceText(editor, "start", "edited");
     pressSave();
 
-    expect(await within(editor).findByRole("alert")).toHaveTextContent("larger than 10 MB");
-    await new Promise((r) => setTimeout(r, 1_400));
+    const alert = await within(editor).findByRole("alert");
+    expect(alert).toHaveTextContent("larger than 10 MB");
+    expect(alert).not.toHaveTextContent("Retrying automatically");
+    await act(() => vi.advanceTimersByTimeAsync(1_400));
+    vi.useRealTimers();
+    await new Promise((r) => setTimeout(r, 20));
     expect(putCalls).toBe(1);
   });
 
@@ -596,6 +604,36 @@ describe("sync reliability", () => {
     const puts: string[] = [];
     server.use(
       http.get("/api/files/doc-1/content", () => contentResponse("Intro\n", '"etag-1"')),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            {
+              id: "att",
+              name: "_attachments",
+              parentId: "root-id",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          files: [
+            {
+              id: "doc-1",
+              name: "doc.md",
+              parentId: "root-id",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          images: [
+            {
+              id: "img-1",
+              name: "shot.png",
+              parentId: "att",
+              modifiedTime: "2026-11-20T12:00:00.000Z",
+            },
+          ],
+          truncated: false,
+        }),
+      ),
       http.post("/api/attachments", () => uploadGate.promise),
       http.put("/api/files/doc-1/content", async ({ request }) => {
         puts.push(await request.text());
@@ -603,6 +641,7 @@ describe("sync reliability", () => {
       }),
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     render(<App />);
     const editor = await enterEditor();
     const view = await getEditorView(editor);
@@ -626,8 +665,9 @@ describe("sync reliability", () => {
     });
     expect(view.state.doc.toString()).toContain("![Uploading shot.png…]()");
 
-    // Wait past AUTOSAVE_DELAY_MS: placeholder must NOT be autosaved.
-    await new Promise((r) => setTimeout(r, AUTOSAVE_DELAY_MS + 250));
+    // Advance past AUTOSAVE_DELAY_MS: placeholder must NOT be autosaved.
+    await act(() => vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS + 250));
+    expect(await readPendingWrite("doc-1")).toBeUndefined();
     expect(puts).toEqual([]);
 
     // Resolve upload: autosave now saves the final image Markdown link.
@@ -638,16 +678,18 @@ describe("sync reliability", () => {
           name: "shot.png",
           mimeType: "image/png",
           size: 16,
+          modifiedTime: "2026-11-20T12:00:00.000Z",
           url: "/api/files/img-1/blob",
         },
         { status: 201 },
       ),
     );
-    expect(
-      // test-timeout-allowed: waits out the real 1.5 s AUTOSAVE_DELAY_MS, longer than the default timeout.
-      await within(editor).findByText("Saved", {}, { timeout: AUTOSAVE_DELAY_MS + 1_500 }),
-    ).toBeInTheDocument();
-    expect(puts).toEqual(["Intro\n![shot](/api/files/img-1/blob)"]);
+    await vi.waitFor(() =>
+      expect(view.state.doc.toString()).toBe("Intro\n![shot](_attachments/shot.png)"),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS + 50));
+    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
+    expect(puts).toEqual(["Intro\n![shot](_attachments/shot.png)"]);
   });
 });
 

@@ -19,6 +19,7 @@ import {
   renameFolder,
   type DriveNode,
 } from "../api";
+import { useCapabilities } from "../capabilities";
 import { normalizeFolderName } from "../fileName";
 import { useOptionalOpsQueue } from "../opsQueue";
 import type { FolderTarget } from "./CommandPalette";
@@ -300,6 +301,7 @@ function OpenDeleteFolderDialog({
   onClose: () => void;
   onDeleted: (folderId: string) => void;
 }) {
+  const capabilities = useCapabilities();
   const opsQueue = useOptionalOpsQueue();
   const [pending, setPending] = useState(false);
 
@@ -337,17 +339,38 @@ function OpenDeleteFolderDialog({
               Delete folder
             </DialogTitle>
             <DialogDescription className="text-sm text-neutral-500 dark:text-neutral-400">
-              Move{" "}
-              <span className="font-medium text-neutral-800 dark:text-neutral-200">
-                {folder.name}
-              </span>{" "}
-              to Google Drive Trash?
+              {capabilities.trash ? (
+                <>
+                  Move{" "}
+                  <span className="font-medium text-neutral-800 dark:text-neutral-200">
+                    {folder.name}
+                  </span>{" "}
+                  to Google Drive Trash?
+                </>
+              ) : (
+                <>
+                  Delete{" "}
+                  <span className="font-medium text-neutral-800 dark:text-neutral-200">
+                    {folder.name}
+                  </span>{" "}
+                  permanently? This can&apos;t be undone.
+                </>
+              )}
             </DialogDescription>
           </div>
 
           <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
-            All notes and subfolders inside <span className="font-semibold">{folder.name}</span>{" "}
-            will also be moved to Google Drive Trash. You can restore them from Drive later.
+            {capabilities.trash ? (
+              <>
+                All notes and subfolders inside <span className="font-semibold">{folder.name}</span>{" "}
+                will also be moved to Google Drive Trash. You can restore them from Drive later.
+              </>
+            ) : (
+              <>
+                All notes and subfolders inside <span className="font-semibold">{folder.name}</span>{" "}
+                will also be permanently deleted.
+              </>
+            )}
           </div>
 
           {mutation.error !== null && (

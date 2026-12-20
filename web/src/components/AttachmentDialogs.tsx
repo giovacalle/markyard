@@ -16,6 +16,9 @@ import {
   isRateLimited,
   isUnauthenticated,
 } from "../api";
+import { useCapabilities } from "../capabilities";
+import { removeCachedVaultIndexImage } from "../localCache";
+import { removeFromVaultIndex } from "../treeCache";
 import { ImageIcon } from "./icons";
 
 /** Every cached attachments list, whatever its folder (for invalidation). */
@@ -59,6 +62,8 @@ export function useDeleteAttachment(onDeleted?: (id: string) => void) {
           ? prev
           : { ...prev, attachments: prev.attachments.filter((item) => item.id !== id) },
       );
+      removeFromVaultIndex(queryClient, id);
+      void removeCachedVaultIndexImage(id);
       void queryClient.invalidateQueries({ queryKey: ATTACHMENTS_QUERY_KEY });
       onDeleted?.(id);
     },
@@ -170,6 +175,7 @@ export function DeleteAttachmentDialog({
   onClose: () => void;
   onDeleted: (id: string) => void;
 }) {
+  const capabilities = useCapabilities();
   const mutation = useDeleteAttachment((id) => {
     onDeleted(id);
     onClose();
@@ -177,11 +183,23 @@ export function DeleteAttachmentDialog({
   return (
     <ConfirmShell title="Delete image" busy={mutation.isPending} onClose={onClose}>
       <DialogDescription className="text-sm text-neutral-500 dark:text-neutral-400">
-        Move{" "}
-        <span className="font-medium break-all text-neutral-800 dark:text-neutral-200">
-          {attachment.name}
-        </span>{" "}
-        to Google Drive Trash? You can restore it from Drive later.
+        {capabilities.trash ? (
+          <>
+            Move{" "}
+            <span className="font-medium break-all text-neutral-800 dark:text-neutral-200">
+              {attachment.name}
+            </span>{" "}
+            to Google Drive Trash? You can restore it from Drive later.
+          </>
+        ) : (
+          <>
+            Delete{" "}
+            <span className="font-medium break-all text-neutral-800 dark:text-neutral-200">
+              {attachment.name}
+            </span>{" "}
+            permanently? This can&apos;t be undone.
+          </>
+        )}
       </DialogDescription>
       {usedIn.length > 0 && (
         <div
@@ -211,7 +229,7 @@ export function DeleteAttachmentDialog({
           onClick={() => mutation.mutate(attachment.id)}
           className={DANGER_CLASS}
         >
-          {mutation.isPending ? "Deleting…" : "Move to Trash"}
+          {mutation.isPending ? "Deleting…" : capabilities.trash ? "Move to Trash" : "Delete"}
         </button>
       </div>
     </ConfirmShell>

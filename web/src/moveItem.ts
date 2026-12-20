@@ -1,7 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import {
   ApiError,
+  fetchContent,
   isInvalidMove,
   isNameExists,
   isNotFound,
@@ -11,10 +12,38 @@ import {
   type DriveNode,
   type VaultIndex,
 } from "./api";
-import { moveCachedChild } from "./localCache";
-import { useOptionalOpsQueue } from "./opsQueue";
-import { useSyncQueue } from "./syncQueue";
-import { moveChild, VAULT_INDEX_KEY } from "./treeCache";
+import {
+  hasResolvableImageRef,
+  indexFolderSegmentsOfFolder,
+  indexFolderSegmentsOfNote,
+  rewriteAttachmentRefs,
+  sameSegments,
+} from "./attachmentResolver";
+import { remapRecentFile } from "./commandSearch";
+import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
+import {
+  moveCachedChild,
+  readCachedFile,
+  readPendingWrite,
+  remapItemIdInDb,
+  updateCachedVaultIndex,
+} from "./localCache";
+import { hasRelativeNoteLink, rewriteOutgoingNoteLinks } from "./noteLinks";
+import { getOpenDocument, remapOpenFileId } from "./openDocument";
+import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
+import { getSettings } from "./settings";
+import { type SyncQueue, useSyncQueue } from "./syncQueue";
+import {
+  knownFolderSegments,
+  knownFolderSegmentsOfFolder,
+  moveChild,
+  moveInVaultIndex,
+  movedInIndex,
+  remapNodeId,
+  remappedInIndex,
+  VAULT_INDEX_KEY,
+} from "./treeCache";
+import { vaultIndexQueryOptions } from "./useAttachmentRefs";
 
 export function moveErrorMessage(error: unknown): string {
   if (isNameExists(error)) {
@@ -41,17 +70,164 @@ export function moveErrorMessage(error: unknown): string {
   return "Unable to move. Try again.";
 }
 
+function isOnline(): boolean {
+  return typeof navigator === "undefined" ? true : navigator.onLine;
+}
+
+/**
+ * Rewrites relative attachment references and relative note links inside `noteId` after it moves
+ * from `fromDir` to `toDir` and persists the rewrite in a single save through the normal `If-Match`
+ * save queue.
+ */
+export async function rewriteAttachmentRefsAfterMove(
+  queryClient: QueryClient,
+  syncQueue: SyncQueue,
+  opsQueue: OpsQueue | null,
+  noteId: string,
+  fromDir: readonly string[],
+  toDir: readonly string[],
+  moveRevision?: string,
+  noteName?: string,
+): Promise<number> {
+  if (sameSegments(fromDir, toDir)) {
+    return 0;
+  }
+
+  const openDoc = getOpenDocument(noteId);
+  let text: string;
+  let baseRevision = "";
+  let baseText: string | undefined;
+
+  if (openDoc !== undefined) {
+    text = openDoc.getText();
+  } else {
+    const queryCached = queryClient.getQueryData<{ text: string; revision: string }>([
+      "files",
+      noteId,
+      "content",
+    ]);
+    const pending = await readPendingWrite(noteId);
+    if (pending !== undefined) {
+      text = pending.text;
+      baseRevision = pending.baseRevision;
+      baseText = pending.baseText;
+    } else if (queryCached !== undefined) {
+      text = queryCached.text;
+      baseRevision = queryCached.revision;
+      baseText = queryCached.text;
+    } else {
+      const cached = await readCachedFile(noteId);
+      if (cached !== undefined) {
+        text = cached.text;
+        baseRevision = cached.revision;
+        baseText = cached.text;
+      } else {
+        if (!isOnline()) {
+          return 0;
+        }
+        const remote = await fetchContent(noteId);
+        text = remote.text;
+        baseRevision = remote.revision;
+        baseText = remote.text;
+      }
+    }
+  }
+
+  const needsImageRewrite = hasResolvableImageRef(text);
+  const needsNoteLinkRewrite = hasRelativeNoteLink(text);
+  if (!needsImageRewrite && !needsNoteLinkRewrite) {
+    return 0;
+  }
+
+  const index = needsImageRewrite
+    ? (queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY) ??
+      (await queryClient.fetchQuery(vaultIndexQueryOptions(opsQueue))))
+    : queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+
+  const notes = needsNoteLinkRewrite
+    ? (() => {
+        const known = knownVaultNotes(queryClient, index);
+        if (noteName !== undefined && !known.some((note) => note.id === noteId)) {
+          return [...known, { id: noteId, name: noteName, path: toDir }];
+        }
+        return known;
+      })()
+    : [];
+
+  const applyAllRewrites = (sourceText: string) => {
+    let nextText = sourceText;
+    let count = 0;
+    if (index !== undefined && hasResolvableImageRef(nextText)) {
+      const imgRewrite = rewriteAttachmentRefs(nextText, {
+        fromDir,
+        toDir,
+        index,
+        attachmentsFolder: getSettings().attachmentsFolder,
+      });
+      nextText = imgRewrite.text;
+      count += imgRewrite.count;
+    }
+    if (hasRelativeNoteLink(nextText)) {
+      const linkRewrite = rewriteOutgoingNoteLinks(nextText, {
+        noteId,
+        fromDir,
+        toDir,
+        notes,
+      });
+      nextText = linkRewrite.text;
+      count += linkRewrite.count;
+    }
+    return { text: nextText, count };
+  };
+
+  const rewritten = applyAllRewrites(text);
+  if (rewritten.count === 0) {
+    return 0;
+  }
+
+  const liveOpenDoc = getOpenDocument(noteId);
+  if (liveOpenDoc !== undefined) {
+    const latestText = liveOpenDoc.getText();
+    const finalRewrite = latestText === text ? rewritten : applyAllRewrites(latestText);
+    if (finalRewrite.count === 0) {
+      return 0;
+    }
+    liveOpenDoc.applyRewrite(finalRewrite.text, moveRevision);
+    return finalRewrite.count;
+  }
+
+  const effectiveRevision =
+    moveRevision !== undefined && moveRevision.length > 0 && !syncQueue.hasPendingForFile(noteId)
+      ? moveRevision
+      : baseRevision;
+  syncQueue.enqueueSave(noteId, rewritten.text, effectiveRevision, baseText);
+  return rewritten.count;
+}
+
 /**
  * Moves a note or folder into `targetId` on Drive, then updates every cache: the folder listings
  * (old parent out, destination in), Dexie, and the vault index. File moves go through the sync
- * queue so a save in flight and the move's new ETag never race into a false 412.
+ * queue so a save in flight and the move's new ETag never race into a false 412, and relative
+ * attachment links inside moved Markdown notes are rewritten through the normal save queue.
  */
-export function useMoveNode(): (node: DriveNode, targetId: string) => Promise<DriveNode> {
+export function useMoveNode(options?: {
+  onNotice?: (message: string) => void;
+}): (node: DriveNode, targetId: string) => Promise<DriveNode> {
   const queryClient = useQueryClient();
   const syncQueue = useSyncQueue();
   const opsQueue = useOptionalOpsQueue();
+  const onNotice = options?.onNotice;
   return useCallback(
     async (node: DriveNode, targetId: string) => {
+      const cachedIndex = queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+      const fromDir =
+        node.kind === "markdown"
+          ? (knownFolderSegments(queryClient, node.id) ??
+            indexFolderSegmentsOfNote(cachedIndex, node.id))
+          : null;
+
+      let updated: DriveNode;
+      let moveRevision: string | undefined;
       if (opsQueue !== null) {
         const result = await opsQueue.moveNode({
           id: node.id,
@@ -60,24 +236,69 @@ export function useMoveNode(): (node: DriveNode, targetId: string) => Promise<Dr
           toParentId: targetId,
           node,
         });
-        return result.node;
-      }
-      const updated =
-        node.kind === "folder"
-          ? await moveFolder(node.id, targetId)
-          : (await syncQueue.moveFile(node.id, targetId)).node;
-      moveChild(queryClient, updated, targetId);
-      void moveCachedChild(updated, targetId);
-      queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-        if (index === undefined) {
-          return index;
+        updated = result.node;
+        moveRevision = result.revision;
+      } else if (node.kind === "folder") {
+        updated = await moveFolder(node.id, targetId);
+        moveChild(queryClient, updated, targetId);
+        void moveCachedChild(updated, targetId);
+        moveInVaultIndex(queryClient, updated.id, targetId);
+        void updateCachedVaultIndex((index) => movedInIndex(index, updated.id, targetId));
+      } else {
+        const res = await syncQueue.moveFile(node.id, targetId);
+        updated = res.node;
+        moveRevision = res.revision;
+        if (updated.id !== node.id) {
+          await remapItemIdInDb(node.id, updated, { revision: res.revision });
+          remapNodeId(queryClient, node.id, updated);
+          await updateCachedVaultIndex((index) => remappedInIndex(index, node.id, updated));
+          remapOpenFileId(node.id, updated.id);
+          remapRecentFile(node.id, updated.id);
         }
-        const reparent = <T extends { id: string; parentId: string }>(entry: T): T =>
-          entry.id === updated.id ? { ...entry, parentId: targetId } : entry;
-        return { ...index, folders: index.folders.map(reparent), files: index.files.map(reparent) };
-      });
+        moveChild(queryClient, updated, targetId);
+        void moveCachedChild(updated, targetId);
+        moveInVaultIndex(queryClient, updated.id, targetId);
+        void updateCachedVaultIndex((index) => movedInIndex(index, updated.id, targetId));
+      }
+
+      if (node.kind === "markdown" && fromDir !== null) {
+        const postIndex = queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+        const toDir =
+          knownFolderSegmentsOfFolder(queryClient, targetId) ??
+          indexFolderSegmentsOfFolder(postIndex, targetId);
+        if (toDir !== null) {
+          try {
+            await rewriteAttachmentRefsAfterMove(
+              queryClient,
+              syncQueue,
+              opsQueue,
+              updated.id,
+              fromDir,
+              toDir,
+              moveRevision,
+              updated.name,
+            );
+          } catch {
+            onNotice?.(`Moved “${updated.name}”, but image links inside it could not be updated.`);
+          }
+          try {
+            await updateNoteLinksAfterMove(
+              queryClient,
+              syncQueue,
+              updated.id,
+              updated.name,
+              fromDir,
+              toDir,
+            );
+          } catch {
+            onNotice?.(
+              `Moved “${updated.name}”, but links to it in other notes could not be updated.`,
+            );
+          }
+        }
+      }
       return updated;
     },
-    [queryClient, syncQueue, opsQueue],
+    [queryClient, syncQueue, opsQueue, onNotice],
   );
 }

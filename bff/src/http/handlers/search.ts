@@ -6,14 +6,14 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { search } from "../../application/search.ts";
 import { Api } from "../api.ts";
-import { queryParam, vaultAccess } from "../request.ts";
+import { queryParam, vaultAccess, withVault } from "../request.ts";
 
 export const SearchLive = HttpApiBuilder.group(Api, "search", (handlers) =>
   handlers.handle("search", () =>
     Effect.gen(function* () {
-      const { token, rootFolderId } = yield* vaultAccess;
+      const { session, rootFolderId } = yield* vaultAccess;
       const rawQ = (yield* queryParam("q")) ?? "";
-      return yield* search(token, rootFolderId, rawQ);
+      return yield* search(rootFolderId, rawQ).pipe(withVault(session));
     }),
   ),
 );

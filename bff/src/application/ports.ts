@@ -5,8 +5,38 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 
-import type { UpstreamError } from "../domain/errors.ts";
+import type {
+  AttachmentItem,
+  CreatedBlob,
+  ImageMime,
+  UploadedRange,
+} from "../domain/attachments.ts";
+import type { Node } from "../domain/drive.ts";
+import type {
+  Conflict,
+  Forbidden,
+  InvalidRequest,
+  NameExists,
+  NotFound,
+  NotImplemented,
+  RateLimited,
+  TokenExpired,
+  Unauthenticated,
+  UpstreamError,
+} from "../domain/errors.ts";
+import type { Revision, RevisionMeta } from "../domain/revisions.ts";
 import type { StoredUserState, UserState } from "../domain/state.ts";
+import type {
+  AttachmentRecord,
+  BlobItem,
+  ChangeFeedPage,
+  ItemChange,
+  NodeWithEtag,
+  NoteRevision,
+  UploadBody,
+  VaultCapabilities,
+  VaultItem,
+} from "../domain/vault.ts";
 import type { Config } from "./config.ts";
 
 /** The raw Worker `env` bindings of the current request. */
@@ -69,7 +99,7 @@ export class ResponseSink extends Context.Service<
   }
 >()("@markyard/bff/ResponseSink") {}
 
-/** The synced UI state, keyed by account email. Disabled when no database is bound. */
+/** The synced UI state and per-email session epoch, keyed by account email. Disabled when no database is bound. */
 export interface StateStoreService {
   /** `false` when the Worker has no `STATE_DB` binding: reads and writes answer `null`. */
   readonly enabled: boolean;
@@ -83,10 +113,162 @@ export interface StateStoreService {
     state: UserState,
     updatedAt: number,
   ) => Effect.Effect<StoredUserState | null, UpstreamError>;
+  /** Current per-email session epoch (`0` when absent or when the store is disabled). */
+  readonly getEpoch: (email: string) => Effect.Effect<number, UpstreamError>;
+  /** Atomically increments and returns the per-email session epoch, or `null` when disabled. */
+  readonly bumpEpoch: (email: string) => Effect.Effect<number | null, UpstreamError>;
 }
 
 export class StateStore extends Context.Service<StateStore, StateStoreService>()(
   "@markyard/bff/StateStore",
+) {}
+
+export interface CachedJwks {
+  readonly keys: ReadonlyMap<string, CryptoKey>;
+  readonly fetchedAt: number;
+}
+
+export interface CachedEpoch {
+  readonly epoch: number;
+  readonly fetchedAt: number;
+}
+
+/** Per-isolate cache for Google OIDC JWKS keys and per-email session epochs. */
+export interface OidcCacheService {
+  readonly getJwks: () => CachedJwks | undefined;
+  readonly setJwks: (entry: CachedJwks) => void;
+  readonly getEpoch: (email: string) => CachedEpoch | undefined;
+  readonly setEpoch: (email: string, epoch: number, fetchedAt: number) => void;
+}
+
+export class OidcCache extends Context.Service<OidcCache, OidcCacheService>()(
+  "@markyard/bff/OidcCache",
+) {}
+
+/** Expected storage failures shared across backends. */
+export type StoreFailure =
+  | Unauthenticated
+  | RateLimited
+  | NotFound
+  | UpstreamError
+  | NotImplemented;
+
+/**
+ * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
+ *
+ * Capability invariant: each boolean flag in `capabilities` except `trash` is `true` iff its
+ * matching optional group (`revisions`, `thumbnails`, `fullTextSearch`, `tags`) is present;
+ * `trash` is backed by the required `trash` method and has no optional group; and
+ * `capabilities.changes === "delta"` iff `changeFeed` is present.
+ */
+export interface VaultStoreService {
+  readonly capabilities: VaultCapabilities;
+  /** Optional backend probe run before selecting a vault root (for example S3 `If-Match` check). */
+  readonly selfTest?: Effect.Effect<void, StoreFailure>;
+  readonly getItem: (id: string) => Effect.Effect<VaultItem, StoreFailure>;
+  readonly listChildren: (
+    folderId: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  readonly listSubfolders: (
+    folderId: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  /** Direct live subfolders of `parentId`, oldest first (used for attachment path resolution). */
+  readonly listSubfoldersOldestFirst: (
+    parentId: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  readonly noteRevision: (id: string) => Effect.Effect<NoteRevision, StoreFailure>;
+  /** A file's raw body stream, unread (ADR 0003 constraint 1). */
+  readonly openFile: (id: string) => Effect.Effect<ReadableStream<Uint8Array> | null, StoreFailure>;
+  /** Conditional save guarded by `If-Match`; returns the new etag. */
+  readonly saveNote: (
+    id: string,
+    ifMatch: string,
+    body: UploadBody,
+  ) => Effect.Effect<string, StoreFailure | Conflict>;
+  readonly createNote: (
+    folderId: string,
+    name: string,
+    content: Uint8Array,
+  ) => Effect.Effect<NodeWithEtag, StoreFailure | NameExists>;
+  readonly createFolder: (
+    parentId: string,
+    name: string,
+  ) => Effect.Effect<Node, StoreFailure | NameExists>;
+  readonly updateNote: (
+    id: string,
+    change: ItemChange,
+  ) => Effect.Effect<NodeWithEtag, StoreFailure>;
+  readonly updateFolder: (id: string, change: ItemChange) => Effect.Effect<Node, StoreFailure>;
+  readonly trash: (id: string) => Effect.Effect<void, StoreFailure>;
+  readonly blobMeta: (id: string) => Effect.Effect<BlobItem, StoreFailure>;
+  /**
+   * Stores an attachment in `folderId` under a free name (appending a numeric suffix when `name`
+   * already exists in that folder) and returns the stored blob with its final `name` always set.
+   * `body` stays unread until the upload request is sent.
+   */
+  readonly uploadBlob: (
+    folderId: string,
+    name: string,
+    mimeType: string,
+    body: UploadBody,
+  ) => Effect.Effect<CreatedBlob & { readonly name: string }, StoreFailure>;
+  readonly listAttachments: (
+    folderId: string,
+    range?: UploadedRange,
+  ) => Effect.Effect<ReadonlyArray<AttachmentItem>, StoreFailure>;
+  readonly attachment: (id: string) => Effect.Effect<AttachmentRecord, StoreFailure>;
+  readonly revisions?: {
+    readonly list: (id: string) => Effect.Effect<ReadonlyArray<Revision>, StoreFailure>;
+    readonly meta: (id: string, revisionId: string) => Effect.Effect<RevisionMeta, StoreFailure>;
+    readonly open: (
+      id: string,
+      revisionId: string,
+    ) => Effect.Effect<ReadableStream<Uint8Array> | null, StoreFailure>;
+  };
+  readonly thumbnails?: {
+    readonly meta: (
+      id: string,
+    ) => Effect.Effect<BlobItem & { readonly thumbnail?: string }, StoreFailure>;
+    /**
+     * Fetches a backend thumbnail at `size` pixels as an unread stream. Never fails: answers
+     * `undefined` for a missing ref, disallowed host, transport error, non-2xx, non-allowlisted
+     * content type, or empty body (cancelling any discarded response body).
+     */
+    readonly open: (
+      source: string | undefined,
+      size: number,
+    ) => Effect.Effect<
+      { readonly mimeType: ImageMime; readonly body: ReadableStream<Uint8Array> } | undefined
+    >;
+  };
+  readonly fullTextSearch?: {
+    readonly search: (queryText: string) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  };
+  readonly tags?: {
+    readonly edit: (id: string) => Effect.Effect<
+      {
+        readonly record: AttachmentRecord;
+        readonly replace: (
+          tags: ReadonlyArray<string>,
+        ) => Effect.Effect<AttachmentRecord, StoreFailure | InvalidRequest | Forbidden>;
+      },
+      StoreFailure
+    >;
+  };
+  readonly changeFeed?: {
+    readonly startToken: Effect.Effect<string, StoreFailure>;
+    readonly page: (
+      pageToken: string,
+    ) => Effect.Effect<ChangeFeedPage, StoreFailure | TokenExpired>;
+  };
+}
+
+/**
+ * Storage port provided by handlers after authentication (not part of `RequestServices`), so
+ * unauthenticated requests never construct a backend adapter.
+ */
+export class VaultStore extends Context.Service<VaultStore, VaultStoreService>()(
+  "@markyard/bff/VaultStore",
 ) {}
 
 /** Everything a handler may require from the per-request context. */
@@ -97,4 +279,5 @@ export type RequestServices =
   | Upstream
   | CookieSealer
   | ResponseSink
-  | StateStore;
+  | StateStore
+  | OidcCache;

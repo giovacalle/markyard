@@ -5,7 +5,7 @@
 
 import * as Effect from "effect/Effect";
 
-import { isLiveFolder, isValidId, toNode, type Node } from "../domain/drive.ts";
+import { isValidId, type Node } from "../domain/drive.ts";
 import {
   invalidRequest,
   notFound,
@@ -13,16 +13,24 @@ import {
   type InvalidRequest,
   type UpstreamError,
 } from "../domain/errors.ts";
-import { parseJson, type Session } from "../domain/session.ts";
-import { getFile, type DriveFailure, type DriveR } from "../infrastructure/drive-client.ts";
+import { parseJson, type AnySession } from "../domain/session.ts";
+import { isLiveFolderItem, nodeOf } from "../domain/vault.ts";
 import { resealSession } from "./auth.ts";
-import { CookieSealer, Entropy, ResponseSink, StateStore } from "./ports.ts";
+import {
+  CookieSealer,
+  Entropy,
+  ResponseSink,
+  StateStore,
+  VaultStore,
+  type StoreFailure,
+} from "./ports.ts";
 
 /** The account's own vault folder, or `undefined` when not yet chosen. */
-export const effectiveRootFolderId = (session: Session): string | undefined => session.rootFolderId;
+export const effectiveRootFolderId = (session: AnySession): string | undefined =>
+  session.rootFolderId;
 
 /** The vault root of a route that needs one, or 400 `vault_not_configured`. */
-export const requireVaultRoot = (session: Session): Effect.Effect<string, InvalidRequest> =>
+export const requireVaultRoot = (session: AnySession): Effect.Effect<string, InvalidRequest> =>
   session.rootFolderId === undefined
     ? Effect.fail(vaultNotConfigured())
     : Effect.succeed(session.rootFolderId);
@@ -33,15 +41,15 @@ export const requireVaultRoot = (session: Session): Effect.Effect<string, Invali
  * Only a stored id counts; `null` or no key means no pick was synced.
  */
 export const adoptStoredRoot = (
-  session: Session,
-): Effect.Effect<Session, never, StateStore | Entropy | CookieSealer | ResponseSink> =>
+  session: AnySession,
+): Effect.Effect<AnySession, never, StateStore | Entropy | CookieSealer | ResponseSink> =>
   Effect.gen(function* () {
     const store = yield* StateStore;
     if (!store.enabled) return session;
     const row = yield* Effect.orElseSucceed(store.get(session.email), () => null);
     const stored = row?.state.rootFolderId;
     if (typeof stored !== "string" || stored === session.rootFolderId) return session;
-    const adopted: Session = { ...session, rootFolderId: stored };
+    const adopted: AnySession = { ...session, rootFolderId: stored };
     yield* resealSession(adopted);
     return adopted;
   });
@@ -66,19 +74,20 @@ const decodeFolderId = (bytes: Uint8Array): string | undefined => {
  * cookie and, when cloud sync is bound, in the synced state (as a write newer than the stored one).
  */
 export const selectVaultRoot = (
-  session: Session,
+  session: AnySession,
   body: Uint8Array,
 ): Effect.Effect<
   { root: Node },
-  DriveFailure | InvalidRequest | UpstreamError,
-  DriveR | StateStore | Entropy | CookieSealer
+  StoreFailure | InvalidRequest | UpstreamError,
+  VaultStore | StateStore | Entropy | CookieSealer | ResponseSink
 > =>
   Effect.gen(function* () {
-    const token = session.at ?? "";
     const folderId = decodeFolderId(body);
     if (folderId === undefined) return yield* Effect.fail(invalidRequest(BAD_BODY));
-    const folder = yield* getFile(token, folderId);
-    if (!isLiveFolder(folder) || !isValidId(folder.id)) return yield* Effect.fail(notFound());
+    const vaultStore = yield* VaultStore;
+    if (vaultStore.selfTest !== undefined) yield* vaultStore.selfTest;
+    const folder = yield* vaultStore.getItem(folderId);
+    if (!isLiveFolderItem(folder) || !isValidId(folder.id)) return yield* Effect.fail(notFound());
 
     yield* resealSession({ ...session, rootFolderId: folder.id });
 
@@ -89,5 +98,5 @@ export const selectVaultRoot = (
       const updatedAt = Math.max(nowMs, (existing?.updatedAt ?? 0) + 1);
       yield* store.put(session.email, { ...existing?.state, rootFolderId: folder.id }, updatedAt);
     }
-    return { root: toNode(folder) };
+    return { root: nodeOf(folder) };
   });

@@ -29,9 +29,11 @@ import {
   isTransientError,
   isUnauthenticated,
   signOut,
+  signOutEverywhere,
   type DriveNode,
   type Session,
 } from "./api";
+import { CapabilitiesContext, capabilitiesOf } from "./capabilities";
 import {
   clearRecentFiles,
   recordRecentFile,
@@ -472,9 +474,9 @@ function SessionContent({
   const driveChanges = useDriveChanges();
   const vaultSync = useVaultSync();
   const vaultState = useVaultSyncState();
-  const moveNode = useMoveNode();
   const [moveTarget, setMoveTarget] = useState<DriveNode | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const moveNode = useMoveNode({ onNotice: setMoveError });
   const pendingOpsCount = usePendingOpsCount();
   const pendingSyncCount = useTotalPendingSyncCount();
   const online = useOnlineStatus();
@@ -749,6 +751,7 @@ function SessionContent({
   });
   const hasUnsaved = dirty || pendingSyncCount > 0;
   const session = data ?? (hasUnsaved ? (hydrateState.cachedSession ?? undefined) : undefined);
+  const capabilities = capabilitiesOf(session);
   const rootEnabled =
     session !== undefined && session.needsVaultSetup !== true && !isUnauthenticated(error);
 
@@ -815,6 +818,8 @@ function SessionContent({
   };
 
   const clearLocalSession = () => {
+    accountEpochRef.current += 1;
+    lastAccountEmailRef.current = null;
     opsQueue.resetAll();
     syncQueue.resetAll();
     sessionKeysRef.current.clear();
@@ -836,7 +841,7 @@ function SessionContent({
   };
 
   const signOutMutation = useMutation({
-    mutationFn: signOut,
+    mutationFn: (everywhere: boolean) => (everywhere ? signOutEverywhere() : signOut()),
     onSuccess: () => {
       clearLocalSession();
       void queryClient.resetQueries({ queryKey: ["session"] });
@@ -1015,7 +1020,7 @@ function SessionContent({
         email={session.email}
         name={session.name}
         signingOut={signOutMutation.isPending}
-        onSignOut={() => signOutMutation.mutate()}
+        onSignOut={() => signOutMutation.mutate(false)}
         onPicked={handleVaultPicked}
       />
     );
@@ -1383,467 +1388,479 @@ function SessionContent({
     );
 
     return (
-      <PkmContext.Provider value={pkmApi}>
-        <div
-          data-slot="app-shell"
-          className="flex h-dvh overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100"
-        >
-          {mobileSidebarOpen && (
-            <button
-              type="button"
-              aria-label="Close sidebar"
-              onClick={() => setMobileSidebarOpen(false)}
-              className="fixed inset-0 z-20 bg-neutral-950/40 md:hidden"
-            />
-          )}
-
-          <aside
-            data-region="sidebar"
-            aria-label="Sidebar"
-            hidden={sidebarCollapsed}
-            className={`fixed inset-y-0 left-0 z-30 flex w-72 shrink-0 flex-col border-r border-neutral-200 bg-neutral-50 transition-transform dark:border-neutral-800 dark:bg-neutral-900 ${
-              sidebarCollapsed ? "md:hidden" : "md:static md:translate-x-0"
-            } ${mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"}`}
+      <CapabilitiesContext.Provider value={capabilities}>
+        <PkmContext.Provider value={pkmApi}>
+          <div
+            data-slot="app-shell"
+            className="flex h-dvh overflow-hidden bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100"
           >
-            <div
-              data-slot="sidebar-header"
-              className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-neutral-200 px-3.5 py-2 dark:border-neutral-800"
-            >
-              <div className="flex min-w-0 items-center gap-1">
-                <h1
-                  className="truncate text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100"
-                  title={rootTitle}
-                >
-                  {rootTitle}
-                </h1>
-                <SyncInspector
-                  {...syncInspectorProps}
-                  align="start"
-                  className="hidden md:inline-flex"
-                />
-              </div>
-              <IconTooltip
-                label="Collapse sidebar"
-                shortcut={"mod+\\"}
-                render={
-                  <button
-                    type="button"
-                    onClick={handleHideSidebar}
-                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-                  />
-                }
-              >
-                <PanelLeftIcon className="size-4" />
-              </IconTooltip>
-            </div>
-
-            <div
-              data-slot="sidebar-search"
-              className="shrink-0 border-b border-neutral-200 px-2.5 py-2 dark:border-neutral-800"
-            >
+            {mobileSidebarOpen && (
               <button
                 type="button"
-                {...paletteTriggerProps}
-                aria-label="Search notes and commands"
-                className="flex w-full items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-500 transition-colors hover:border-neutral-300 hover:text-neutral-800 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-800 dark:bg-neutral-950/60 dark:text-neutral-400 dark:hover:border-neutral-700 dark:hover:text-neutral-200"
-              >
-                <span className="flex items-center gap-2">
-                  <SearchIcon className="size-3.5" />
-                  <span>Search…</span>
-                </span>
-                <kbd className="rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 font-sans text-[10px] font-medium text-neutral-400 pointer-coarse:hidden dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-500">
-                  {modShortcut("K")}
-                </kbd>
-              </button>
-              <ToggleGroup
-                aria-label="Workspace panels"
-                orientation="vertical"
-                value={openPanel === null ? [] : [openPanel]}
-                onValueChange={(next) => {
-                  setFocusAttachment(null);
-                  setOpenPanel(WORKSPACE_PANELS.find((p) => p.panel === next[0])?.panel ?? null);
-                  setMobileSidebarOpen(false);
-                }}
-                className="mt-1.5 flex flex-col gap-0.5"
-              >
-                {WORKSPACE_PANELS.map(({ panel, label, Icon }) => (
-                  <Toggle
-                    key={panel}
-                    value={panel}
-                    className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 data-pressed:bg-neutral-200/80 data-pressed:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-pressed:bg-neutral-800 dark:data-pressed:text-neutral-100"
-                  >
-                    <Icon className="size-3.5" />
-                    <span className="truncate">{label}</span>
-                  </Toggle>
-                ))}
-              </ToggleGroup>
-            </div>
-
-            <nav aria-label="Files" className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
-              {rootQuery.data !== undefined && (
-                <div className="mb-1 flex items-center justify-between px-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                    Files
-                  </span>
-                  <div className="flex items-center gap-0.5">
-                    <IconTooltip
-                      label="Sort descending"
-                      hint="Z to A"
-                      render={
-                        <Toggle
-                          pressed={treeSortDesc}
-                          onPressedChange={(pressed) => setViewPref("treeSortDesc", pressed)}
-                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 data-pressed:bg-neutral-200/80 data-pressed:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-pressed:bg-neutral-800 dark:data-pressed:text-neutral-100"
-                        />
-                      }
-                    >
-                      <SortDescIcon className="size-3.5" />
-                    </IconTooltip>
-                    <IconTooltip
-                      label="Collapse all folders"
-                      render={
-                        <button
-                          type="button"
-                          onClick={() => writeExpandedFolders(rootQuery.data.id, [])}
-                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-                        />
-                      }
-                    >
-                      <ChevronsDownUpIcon className="size-3.5" />
-                    </IconTooltip>
-                    <IconTooltip
-                      label="New folder"
-                      render={
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFolderDialog({ mode: "create", parent: rootQuery.data })
-                          }
-                          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-                        />
-                      }
-                    >
-                      <FolderPlusIcon className="size-3.5" />
-                    </IconTooltip>
-                  </div>
-                </div>
-              )}
-              <RootFolder
-                onOpen={handleOpenFile}
-                onCreateInFolder={handleCreateInFolder}
-                onCreateSubfolder={(folder) => setFolderDialog({ mode: "create", parent: folder })}
-                onRenameFolder={(folder) => setFolderDialog({ mode: "rename", folder })}
-                onDeleteFolder={setDeleteFolderTarget}
-                onDeleteFile={setDeleteTarget}
-                onMove={setMoveTarget}
-                onDropMove={handleDropMove}
-                selectedId={openFileId}
-                revealPath={revealHint?.id === openFileId ? revealHint.path : undefined}
-                revealRequest={revealRequest}
+                aria-label="Close sidebar"
+                onClick={() => setMobileSidebarOpen(false)}
+                className="fixed inset-0 z-20 bg-neutral-950/40 md:hidden"
               />
-            </nav>
+            )}
 
-            <section
-              data-slot="sidebar-account"
-              aria-label="Account"
-              className="mt-auto shrink-0 border-t border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
+            <aside
+              data-region="sidebar"
+              aria-label="Sidebar"
+              hidden={sidebarCollapsed}
+              className={`fixed inset-y-0 left-0 z-30 flex w-72 shrink-0 flex-col border-r border-neutral-200 bg-neutral-50 transition-transform dark:border-neutral-800 dark:bg-neutral-900 ${
+                sidebarCollapsed ? "md:hidden" : "md:static md:translate-x-0"
+              } ${mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"}`}
             >
-              {sessionEndedWithUnsaved && (
-                <div
-                  className="mb-2 space-y-1 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-                  role="alert"
-                >
-                  <p>Your session has ended. Copy your unsaved changes, then sign in again.</p>
-                  <a
-                    className="font-medium text-red-800 underline dark:text-red-200"
-                    href="/api/auth/login"
+              <div
+                data-slot="sidebar-header"
+                className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-neutral-200 px-3.5 py-2 dark:border-neutral-800"
+              >
+                <div className="flex min-w-0 items-center gap-1">
+                  <h1
+                    className="truncate text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100"
+                    title={rootTitle}
                   >
-                    Sign in again
-                  </a>
+                    {rootTitle}
+                  </h1>
+                  <SyncInspector
+                    {...syncInspectorProps}
+                    align="start"
+                    className="hidden md:inline-flex"
+                  />
                 </div>
-              )}
-
-              <AccountPopover
-                email={session.email}
-                name={session.name}
-                cloudSync={session.cloudSync}
-                theme={theme}
-                onThemeChange={onThemeChange}
-                signingOut={signOutMutation.isPending}
-                onSignOut={() => signOutMutation.mutate()}
-                onOpenSettings={() => {
-                  setSettingsSection(undefined);
-                  setSettingsOpen(true);
-                }}
-              />
-
-              {signOutMutation.isError &&
-                (signOutMutation.error instanceof TypeError ? (
-                  <div
-                    className="mt-2 space-y-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-                    role="alert"
-                  >
-                    <p>Unable to sign out while offline.</p>
+                <IconTooltip
+                  label="Collapse sidebar"
+                  shortcut={"mod+\\"}
+                  render={
                     <button
                       type="button"
-                      onClick={handleClearLocalData}
-                      className="font-medium text-red-800 underline dark:text-red-200"
+                      onClick={handleHideSidebar}
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                    />
+                  }
+                >
+                  <PanelLeftIcon className="size-4" />
+                </IconTooltip>
+              </div>
+
+              <div
+                data-slot="sidebar-search"
+                className="shrink-0 border-b border-neutral-200 px-2.5 py-2 dark:border-neutral-800"
+              >
+                <button
+                  type="button"
+                  {...paletteTriggerProps}
+                  aria-label="Search notes and commands"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-500 transition-colors hover:border-neutral-300 hover:text-neutral-800 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-800 dark:bg-neutral-950/60 dark:text-neutral-400 dark:hover:border-neutral-700 dark:hover:text-neutral-200"
+                >
+                  <span className="flex items-center gap-2">
+                    <SearchIcon className="size-3.5" />
+                    <span>Search…</span>
+                  </span>
+                  <kbd className="rounded border border-neutral-200 bg-neutral-50 px-1 py-0.5 font-sans text-[10px] font-medium text-neutral-400 pointer-coarse:hidden dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-500">
+                    {modShortcut("K")}
+                  </kbd>
+                </button>
+                <ToggleGroup
+                  aria-label="Workspace panels"
+                  orientation="vertical"
+                  value={openPanel === null ? [] : [openPanel]}
+                  onValueChange={(next) => {
+                    setFocusAttachment(null);
+                    setOpenPanel(WORKSPACE_PANELS.find((p) => p.panel === next[0])?.panel ?? null);
+                    setMobileSidebarOpen(false);
+                  }}
+                  className="mt-1.5 flex flex-col gap-0.5"
+                >
+                  {WORKSPACE_PANELS.map(({ panel, label, Icon }) => (
+                    <Toggle
+                      key={panel}
+                      value={panel}
+                      className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 data-pressed:bg-neutral-200/80 data-pressed:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-pressed:bg-neutral-800 dark:data-pressed:text-neutral-100"
                     >
-                      Clear local data
-                    </button>
-                  </div>
-                ) : (
-                  <p className="mt-2 px-2 text-xs text-red-600 dark:text-red-400" role="alert">
-                    Unable to sign out. Try again.
-                  </p>
-                ))}
-            </section>
-          </aside>
-
-          <main
-            data-slot="main-stage"
-            className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-neutral-950"
-          >
-            {createNoteMutation.isError && (
-              <div
-                role="alert"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs font-medium text-red-700 sm:px-6 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
-              >
-                <span>{createErrorMessage(createNoteMutation.error)}</span>
-                <button
-                  type="button"
-                  onClick={() => createNoteMutation.reset()}
-                  className="rounded px-1.5 py-0.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/50"
-                >
-                  Dismiss
-                </button>
+                      <Icon className="size-3.5" />
+                      <span className="truncate">{label}</span>
+                    </Toggle>
+                  ))}
+                </ToggleGroup>
               </div>
-            )}
 
-            {moveError !== null && (
-              <div
-                role="alert"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs font-medium text-red-700 sm:px-6 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
-              >
-                <span>{moveError}</span>
-                <button
-                  type="button"
-                  onClick={() => setMoveError(null)}
-                  className="rounded px-1.5 py-0.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/50"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-
-            {linkNotice !== null && (
-              <div
-                role="status"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-medium text-blue-800 sm:px-6 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-200"
-              >
-                <span>{linkNotice}</span>
-                <button
-                  type="button"
-                  onClick={() => setLinkNotice(null)}
-                  className="rounded px-1.5 py-0.5 text-xs hover:bg-blue-100 dark:hover:bg-blue-900/50"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
-
-            {openPanel === "tasks" ? (
-              <TasksView header={mainSidebarToggle} />
-            ) : openPanel === "attachments" ? (
-              <AttachmentsView
-                header={mainSidebarToggle}
-                offline={isOffline}
-                focusAttachment={focusAttachment}
-              />
-            ) : openFileId !== null ? (
-              <DocumentView
-                fileId={openFileId}
-                sessionKey={sessionKeyFor(openFileId)}
-                fallbackName={openFileId === createdFile?.id ? createdFile.name : undefined}
-                fallbackPath={revealHint?.id === openFileId ? revealHint.path : undefined}
-                initialMode={openFileId === createdFile?.id ? "edit" : settings.defaultMode}
-                autoFocusEditor={openFileId === createdFile?.id}
-                initialCursor={
-                  openFileId === createdFile?.id ? createdFile.initialCursor : undefined
-                }
-                offline={isOffline}
-                offlineMessage={offlineMessage}
-                leadingControl={mainSidebarToggle}
-                trailingControl={headerControls}
-                documentRef={documentRef}
-                onDirtyChange={setDirty}
-                onFileRenamed={handleFileRenamed}
-                onNotFound={handleNotFound}
-                onTagClick={(tag) => openPalette(`tag:${tag}`)}
-                onRevealInTree={handleRevealInTree}
-              />
-            ) : (
-              <>
-                <header
-                  data-slot="panel-header"
-                  data-offline={isOffline ? "true" : undefined}
-                  className={`min-h-14 shrink-0 items-center justify-between gap-3 border-b px-4 py-2 transition-colors sm:px-6 ${
-                    isOffline
-                      ? "flex border-red-200 bg-red-50/90 dark:border-red-900/70 dark:bg-red-950/55"
-                      : sidebarCollapsed
-                        ? "flex border-neutral-200 dark:border-neutral-800"
-                        : "flex border-neutral-200 md:hidden dark:border-neutral-800"
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    {mainSidebarToggle}
-                    <span className="truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100">
-                      {rootTitle}
+              <nav aria-label="Files" className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
+                {rootQuery.data !== undefined && (
+                  <div className="mb-1 flex items-center justify-between px-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+                      Files
                     </span>
-                    {offlineMessage && (
-                      <span
-                        title={offlineMessage}
-                        className="min-w-0 truncate text-xs font-medium text-red-700 dark:text-red-300"
-                        role="status"
+                    <div className="flex items-center gap-0.5">
+                      <IconTooltip
+                        label="Sort descending"
+                        hint="Z to A"
+                        render={
+                          <Toggle
+                            pressed={treeSortDesc}
+                            onPressedChange={(pressed) => setViewPref("treeSortDesc", pressed)}
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 data-pressed:bg-neutral-200/80 data-pressed:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:data-pressed:bg-neutral-800 dark:data-pressed:text-neutral-100"
+                          />
+                        }
                       >
-                        {offlineMessage}
-                      </span>
-                    )}
+                        <SortDescIcon className="size-3.5" />
+                      </IconTooltip>
+                      <IconTooltip
+                        label="Collapse all folders"
+                        render={
+                          <button
+                            type="button"
+                            onClick={() => writeExpandedFolders(rootQuery.data.id, [])}
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                          />
+                        }
+                      >
+                        <ChevronsDownUpIcon className="size-3.5" />
+                      </IconTooltip>
+                      <IconTooltip
+                        label="New folder"
+                        render={
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFolderDialog({ mode: "create", parent: rootQuery.data })
+                            }
+                            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                          />
+                        }
+                      >
+                        <FolderPlusIcon className="size-3.5" />
+                      </IconTooltip>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">{headerControls}</div>
-                </header>
-                <EmptyWorkspace
-                  rootFolder={rootQuery.data}
-                  creating={createNoteMutation.isPending}
-                  onCreate={handleCreateInFolder}
-                  onOpenFile={handleOpenFile}
+                )}
+                <RootFolder
+                  onOpen={handleOpenFile}
+                  onCreateInFolder={handleCreateInFolder}
+                  onCreateSubfolder={(folder) =>
+                    setFolderDialog({ mode: "create", parent: folder })
+                  }
+                  onRenameFolder={(folder) => setFolderDialog({ mode: "rename", folder })}
+                  onDeleteFolder={setDeleteFolderTarget}
+                  onDeleteFile={setDeleteTarget}
+                  onMove={setMoveTarget}
+                  onDropMove={handleDropMove}
+                  selectedId={openFileId}
+                  revealPath={revealHint?.id === openFileId ? revealHint.path : undefined}
+                  revealRequest={revealRequest}
                 />
-              </>
-            )}
-          </main>
+              </nav>
 
-          <CommandPalette
-            open={paletteOpen}
-            initialQuery={paletteInitialQuery}
-            offline={isOffline}
-            openFileId={openFileId}
-            openFileName={openFileName}
-            rootFolder={rootQuery.data}
-            sidebarCollapsed={sidebarCollapsed}
-            theme={theme}
-            getCurrentText={() => documentRef.current?.getText() ?? ""}
-            onClose={() => {
-              setPaletteOpen(false);
-              setPaletteInitialQuery("");
-            }}
-            onOpenFile={handleOpenFile}
-            onCreateNote={handleCreateInFolder}
-            onCreateFolder={(folder) => setFolderDialog({ mode: "create", parent: folder })}
-            onCreateNamedNote={handleCreateNamedNote}
-            onNewFromTemplate={() => setNewFromTemplateOpen(true)}
-            onOpenTodayNote={() => void handleOpenTodayNote()}
-            onOpenTasks={() => setOpenPanel("tasks")}
-            onOpenAttachments={handleOpenAttachments}
-            onOpenSettings={() => {
-              setSettingsSection(undefined);
-              setSettingsOpen(true);
-            }}
-            onRenameCurrent={() => documentRef.current?.startRename()}
-            onDeleteCurrent={() => {
-              if (openFileNode) {
-                setDeleteTarget(openFileNode);
-              } else if (openFileId !== null) {
-                setDeleteTarget({
-                  id: openFileId,
-                  name: openFileName ?? "Untitled.md",
-                  kind: "markdown",
-                  modifiedTime: "",
-                });
+              <section
+                data-slot="sidebar-account"
+                aria-label="Account"
+                className="mt-auto shrink-0 border-t border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
+              >
+                {sessionEndedWithUnsaved && (
+                  <div
+                    className="mb-2 space-y-1 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                    role="alert"
+                  >
+                    <p>Your session has ended. Copy your unsaved changes, then sign in again.</p>
+                    <a
+                      className="font-medium text-red-800 underline dark:text-red-200"
+                      href="/api/auth/login"
+                    >
+                      Sign in again
+                    </a>
+                  </div>
+                )}
+
+                <AccountPopover
+                  email={session.email}
+                  name={session.name}
+                  cloudSync={session.cloudSync}
+                  theme={theme}
+                  onThemeChange={onThemeChange}
+                  signingOut={signOutMutation.isPending}
+                  onSignOut={() => signOutMutation.mutate(false)}
+                  onSignOutEverywhere={
+                    session.signOutEverywhere === true
+                      ? () => signOutMutation.mutate(true)
+                      : undefined
+                  }
+                  onOpenSettings={() => {
+                    setSettingsSection(undefined);
+                    setSettingsOpen(true);
+                  }}
+                />
+
+                {signOutMutation.isError &&
+                  (signOutMutation.error instanceof TypeError ? (
+                    <div
+                      className="mt-2 space-y-1.5 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                      role="alert"
+                    >
+                      <p>Unable to sign out while offline.</p>
+                      <button
+                        type="button"
+                        onClick={handleClearLocalData}
+                        className="font-medium text-red-800 underline dark:text-red-200"
+                      >
+                        Clear local data
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-2 px-2 text-xs text-red-600 dark:text-red-400" role="alert">
+                      Unable to sign out. Try again.
+                    </p>
+                  ))}
+              </section>
+            </aside>
+
+            <main
+              data-slot="main-stage"
+              className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-neutral-950"
+            >
+              {createNoteMutation.isError && (
+                <div
+                  role="alert"
+                  className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs font-medium text-red-700 sm:px-6 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
+                >
+                  <span>{createErrorMessage(createNoteMutation.error)}</span>
+                  <button
+                    type="button"
+                    onClick={() => createNoteMutation.reset()}
+                    className="rounded px-1.5 py-0.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/50"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {moveError !== null && (
+                <div
+                  role="alert"
+                  className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs font-medium text-red-700 sm:px-6 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
+                >
+                  <span>{moveError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMoveError(null)}
+                    className="rounded px-1.5 py-0.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/50"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {linkNotice !== null && (
+                <div
+                  role="status"
+                  className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-medium text-blue-800 sm:px-6 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-200"
+                >
+                  <span>{linkNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setLinkNotice(null)}
+                    className="rounded px-1.5 py-0.5 text-xs hover:bg-blue-100 dark:hover:bg-blue-900/50"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {openPanel === "tasks" ? (
+                <TasksView header={mainSidebarToggle} />
+              ) : openPanel === "attachments" ? (
+                <AttachmentsView
+                  header={mainSidebarToggle}
+                  offline={isOffline}
+                  focusAttachment={focusAttachment}
+                />
+              ) : openFileId !== null ? (
+                <DocumentView
+                  fileId={openFileId}
+                  sessionKey={sessionKeyFor(openFileId)}
+                  fallbackName={openFileId === createdFile?.id ? createdFile.name : undefined}
+                  fallbackPath={revealHint?.id === openFileId ? revealHint.path : undefined}
+                  initialMode={openFileId === createdFile?.id ? "edit" : settings.defaultMode}
+                  autoFocusEditor={openFileId === createdFile?.id}
+                  initialCursor={
+                    openFileId === createdFile?.id ? createdFile.initialCursor : undefined
+                  }
+                  offline={isOffline}
+                  offlineMessage={offlineMessage}
+                  leadingControl={mainSidebarToggle}
+                  trailingControl={headerControls}
+                  documentRef={documentRef}
+                  onDirtyChange={setDirty}
+                  onFileRenamed={handleFileRenamed}
+                  onNotFound={handleNotFound}
+                  onTagClick={(tag) => openPalette(`tag:${tag}`)}
+                  onRevealInTree={handleRevealInTree}
+                />
+              ) : (
+                <>
+                  <header
+                    data-slot="panel-header"
+                    data-offline={isOffline ? "true" : undefined}
+                    className={`min-h-14 shrink-0 items-center justify-between gap-3 border-b px-4 py-2 transition-colors sm:px-6 ${
+                      isOffline
+                        ? "flex border-red-200 bg-red-50/90 dark:border-red-900/70 dark:bg-red-950/55"
+                        : sidebarCollapsed
+                          ? "flex border-neutral-200 dark:border-neutral-800"
+                          : "flex border-neutral-200 md:hidden dark:border-neutral-800"
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      {mainSidebarToggle}
+                      <span className="truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+                        {rootTitle}
+                      </span>
+                      {offlineMessage && (
+                        <span
+                          title={offlineMessage}
+                          className="min-w-0 truncate text-xs font-medium text-red-700 dark:text-red-300"
+                          role="status"
+                        >
+                          {offlineMessage}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">{headerControls}</div>
+                  </header>
+                  <EmptyWorkspace
+                    rootFolder={rootQuery.data}
+                    creating={createNoteMutation.isPending}
+                    onCreate={handleCreateInFolder}
+                    onOpenFile={handleOpenFile}
+                  />
+                </>
+              )}
+            </main>
+
+            <CommandPalette
+              open={paletteOpen}
+              initialQuery={paletteInitialQuery}
+              offline={isOffline}
+              openFileId={openFileId}
+              openFileName={openFileName}
+              rootFolder={rootQuery.data}
+              sidebarCollapsed={sidebarCollapsed}
+              theme={theme}
+              getCurrentText={() => documentRef.current?.getText() ?? ""}
+              onClose={() => {
+                setPaletteOpen(false);
+                setPaletteInitialQuery("");
+              }}
+              onOpenFile={handleOpenFile}
+              onCreateNote={handleCreateInFolder}
+              onCreateFolder={(folder) => setFolderDialog({ mode: "create", parent: folder })}
+              onCreateNamedNote={handleCreateNamedNote}
+              onNewFromTemplate={() => setNewFromTemplateOpen(true)}
+              onOpenTodayNote={() => void handleOpenTodayNote()}
+              onOpenTasks={() => setOpenPanel("tasks")}
+              onOpenAttachments={handleOpenAttachments}
+              onOpenSettings={() => {
+                setSettingsSection(undefined);
+                setSettingsOpen(true);
+              }}
+              onRenameCurrent={() => documentRef.current?.startRename()}
+              onDeleteCurrent={() => {
+                if (openFileNode) {
+                  setDeleteTarget(openFileNode);
+                } else if (openFileId !== null) {
+                  setDeleteTarget({
+                    id: openFileId,
+                    name: openFileName ?? "Untitled.md",
+                    kind: "markdown",
+                    modifiedTime: "",
+                  });
+                }
+              }}
+              onMoveCurrent={() => {
+                if (openFileNode) {
+                  setMoveTarget(openFileNode);
+                }
+              }}
+              vaultPinned={vaultState.pinned}
+              onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
+              onSyncVault={vaultSync ? () => void vaultSync.run() : undefined}
+              onToggleSidebar={handleToggleSidebar}
+              onThemeChange={onThemeChange}
+              onSignOut={() => signOutMutation.mutate(false)}
+              onJumpToHeading={(heading) => documentRef.current?.jumpToHeading(heading)}
+              onVersionHistory={
+                capabilities.revisions ? () => documentRef.current?.openVersionHistory() : undefined
               }
-            }}
-            onMoveCurrent={() => {
-              if (openFileNode) {
-                setMoveTarget(openFileNode);
+            />
+
+            <DeleteFileDialog
+              file={deleteTarget}
+              onClose={() => setDeleteTarget(null)}
+              onDeleted={handleDeleted}
+            />
+
+            <FolderNameDialog
+              state={folderDialog}
+              onClose={() => setFolderDialog(null)}
+              onCreated={handleFolderCreated}
+              onRenamed={handleFolderRenamed}
+            />
+
+            <MoveDialog
+              node={moveTarget}
+              rootId={rootQuery.data?.id}
+              onClose={() => setMoveTarget(null)}
+              onNotice={setMoveError}
+            />
+
+            <NewFromTemplateDialog
+              open={newFromTemplateOpen}
+              rootFolder={rootQuery.data}
+              defaultFolderId={
+                openFileId !== null
+                  ? (knownParentId(queryClient, openFileId) ?? rootQuery.data?.id)
+                  : rootQuery.data?.id
               }
-            }}
-            vaultPinned={vaultState.pinned}
-            onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
-            onSyncVault={vaultSync ? () => void vaultSync.run() : undefined}
-            onToggleSidebar={handleToggleSidebar}
-            onThemeChange={onThemeChange}
-            onSignOut={() => signOutMutation.mutate()}
-            onJumpToHeading={(heading) => documentRef.current?.jumpToHeading(heading)}
-            onVersionHistory={() => documentRef.current?.openVersionHistory()}
-          />
+              onClose={() => setNewFromTemplateOpen(false)}
+              onCreate={handleCreateFromTemplate}
+            />
 
-          <DeleteFileDialog
-            file={deleteTarget}
-            onClose={() => setDeleteTarget(null)}
-            onDeleted={handleDeleted}
-          />
+            <DeleteFolderDialog
+              folder={deleteFolderTarget}
+              onClose={() => setDeleteFolderTarget(null)}
+              onDeleted={handleFolderDeleted}
+            />
 
-          <FolderNameDialog
-            state={folderDialog}
-            onClose={() => setFolderDialog(null)}
-            onCreated={handleFolderCreated}
-            onRenamed={handleFolderRenamed}
-          />
+            <SettingsDialog
+              open={settingsOpen}
+              initialSection={settingsSection}
+              onClose={() => {
+                setSettingsOpen(false);
+                setSettingsSection(undefined);
+              }}
+              vaultName={rootQuery.data?.name}
+              onChangeVault={() => {
+                setSettingsOpen(false);
+                setSettingsSection(undefined);
+                setVaultPickerOpen(true);
+              }}
+              theme={theme}
+              onThemeChange={onThemeChange}
+              cloudSync={session.cloudSync}
+              vaultPinned={vaultState.pinned}
+              onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
+              pendingSyncCount={pendingSyncCount}
+              onClearCache={() => resetVault()}
+            />
+            <AttachmentsMoveNotices />
 
-          <MoveDialog
-            node={moveTarget}
-            rootId={rootQuery.data?.id}
-            onClose={() => setMoveTarget(null)}
-          />
-
-          <NewFromTemplateDialog
-            open={newFromTemplateOpen}
-            rootFolder={rootQuery.data}
-            defaultFolderId={
-              openFileId !== null
-                ? (knownParentId(queryClient, openFileId) ?? rootQuery.data?.id)
-                : rootQuery.data?.id
-            }
-            onClose={() => setNewFromTemplateOpen(false)}
-            onCreate={handleCreateFromTemplate}
-          />
-
-          <DeleteFolderDialog
-            folder={deleteFolderTarget}
-            onClose={() => setDeleteFolderTarget(null)}
-            onDeleted={handleFolderDeleted}
-          />
-
-          <SettingsDialog
-            open={settingsOpen}
-            initialSection={settingsSection}
-            onClose={() => {
-              setSettingsOpen(false);
-              setSettingsSection(undefined);
-            }}
-            vaultName={rootQuery.data?.name}
-            onChangeVault={() => {
-              setSettingsOpen(false);
-              setSettingsSection(undefined);
-              setVaultPickerOpen(true);
-            }}
-            theme={theme}
-            onThemeChange={onThemeChange}
-            cloudSync={session.cloudSync}
-            vaultPinned={vaultState.pinned}
-            onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
-            pendingSyncCount={pendingSyncCount}
-            onClearCache={() => resetVault()}
-          />
-          <AttachmentsMoveNotices />
-
-          <VaultPickerDialog
-            open={vaultPickerOpen}
-            currentRootId={rootQuery.data?.id}
-            onClose={() => setVaultPickerOpen(false)}
-            onPicked={handleVaultPicked}
-          />
-        </div>
-      </PkmContext.Provider>
+            <VaultPickerDialog
+              open={vaultPickerOpen}
+              currentRootId={rootQuery.data?.id}
+              onClose={() => setVaultPickerOpen(false)}
+              onPicked={handleVaultPicked}
+            />
+          </div>
+        </PkmContext.Provider>
+      </CapabilitiesContext.Provider>
     );
   }
 

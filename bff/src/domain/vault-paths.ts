@@ -1,0 +1,115 @@
+// Pure path and ID rules for path-based vault backends (such as S3).
+// IDs are unpadded base64url encodings of strict UTF-8 paths relative to `<prefix>/<email>/`,
+// with `"root"` as the alias for the account root.
+
+import { asciiLower, isValidId } from "./drive.ts";
+import { base64UrlNoPad, decodeBase64UrlNoPad, utf8 } from "./encoding.ts";
+
+/** Alias for the account's own root prefix (matches `MY_DRIVE` in the folder picker). */
+export const ACCOUNT_ROOT_ID = "root";
+
+/** Internal directory reserved for BFF probes and metadata; hidden from user listings and access. */
+export const HIDDEN_DIR_NAME = ".markyard";
+
+const hasControlChar = (s: string): boolean => {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+};
+
+/** Validates a single path segment (no empty, `.`, `..`, `/`, or control characters). */
+export const isValidPathSegment = (segment: string): boolean =>
+  segment !== "" &&
+  segment !== "." &&
+  segment !== ".." &&
+  !segment.includes("/") &&
+  !hasControlChar(segment);
+
+/**
+ * Validates the lowercased account email used as a single S3 prefix segment.
+ * Fails closed (`undefined`) if it contains `/`, `\`, control characters, or is empty / `.` / `..`.
+ */
+export const accountEmailSegment = (email: string): string | undefined => {
+  const lower = asciiLower(email.trim());
+  if (!isValidPathSegment(lower) || lower.includes("\\")) return undefined;
+  return lower;
+};
+
+/** Computes `<s3Prefix>/<lowercased email>/` (always ending with `/`), or `undefined` if unsafe. */
+export const accountPrefix = (s3Prefix: string, email: string): string | undefined => {
+  const segment = accountEmailSegment(email);
+  if (segment === undefined) return undefined;
+  return s3Prefix === "" ? `${segment}/` : `${s3Prefix}/${segment}/`;
+};
+
+/** Validates a relative path (no leading/trailing `/`, no empty/`.`/`..` segments, no control chars). */
+export const isValidRelativePath = (relPath: string): boolean => {
+  if (
+    relPath === "" ||
+    relPath.startsWith("/") ||
+    relPath.endsWith("/") ||
+    hasControlChar(relPath)
+  ) {
+    return false;
+  }
+  return relPath.split("/").every(isValidPathSegment);
+};
+
+/** Whether any path segment is an internal hidden directory (`.markyard`). */
+export const isHiddenPath = (relPath: string): boolean =>
+  relPath.split("/").some((segment) => segment === HIDDEN_DIR_NAME);
+
+/** Encodes a validated relative path into its opaque base64url ID. */
+export const encodeVaultPath = (relPath: string): string => base64UrlNoPad(utf8(relPath));
+
+export type DecodedVaultId =
+  | { readonly kind: "root" }
+  | { readonly kind: "path"; readonly relPath: string };
+
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Decodes an opaque vault ID to either `{ kind: "root" }` or a validated relative path.
+ * Any malformed, non-canonical, non-UTF-8, traversal, or control-character ID returns `undefined`.
+ */
+export const decodeVaultId = (id: string): DecodedVaultId | undefined => {
+  if (id === ACCOUNT_ROOT_ID) return { kind: "root" };
+  if (!isValidId(id)) return undefined;
+  const bytes = decodeBase64UrlNoPad(id);
+  if (bytes === undefined) return undefined;
+  let relPath: string;
+  try {
+    relPath = utf8Fatal.decode(bytes);
+  } catch {
+    return undefined;
+  }
+  if (!isValidRelativePath(relPath)) return undefined;
+  if (encodeVaultPath(relPath) !== id) return undefined;
+  return { kind: "path", relPath };
+};
+
+/** Returns the parent relative path (`""` for top-level items directly under account root). */
+export const parentRelPath = (relPath: string): string => {
+  const slash = relPath.lastIndexOf("/");
+  return slash === -1 ? "" : relPath.slice(0, slash);
+};
+
+/** Returns the parent ID (`"root"` for top-level items). */
+export const parentIdOfRelPath = (relPath: string): string => {
+  const parent = parentRelPath(relPath);
+  return parent === "" ? ACCOUNT_ROOT_ID : encodeVaultPath(parent);
+};
+
+/** Returns the final segment of a relative path. */
+export const baseNameOfRelPath = (relPath: string): string => {
+  const slash = relPath.lastIndexOf("/");
+  return slash === -1 ? relPath : relPath.slice(slash + 1);
+};
+
+/** Joins a parent relative path (`""` for account root) and a single child name. */
+export const joinRelPath = (parentPath: string, name: string): string | undefined => {
+  if (!isValidPathSegment(name)) return undefined;
+  return parentPath === "" ? name : `${parentPath}/${name}`;
+};

@@ -21,7 +21,6 @@ import { type FormEvent, useId, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   type DriveNode,
-  fetchVaultIndex,
   isNameExists,
   isNotFound,
   isRateLimited,
@@ -32,7 +31,8 @@ import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import { useOptionalOpsQueue } from "../opsQueue";
 import { useSettings } from "../settings";
 import { expandTemplate } from "../templates";
-import { type FolderEntry, knownFolders, VAULT_INDEX_KEY } from "../treeCache";
+import { type FolderEntry, knownFolders } from "../treeCache";
+import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useOnlineStatus } from "../useOnlineStatus";
 import { readTemplates } from "../vaultDocuments";
 import { withoutAttachmentsFolder } from "../vaultFolders";
@@ -183,14 +183,8 @@ function OpenNewFromTemplateDialog({
   });
 
   const indexQuery = useQuery({
-    queryKey: VAULT_INDEX_KEY,
-    queryFn: async ({ signal }) => {
-      const raw = await fetchVaultIndex(signal);
-      return opsQueue !== null ? opsQueue.overlayVaultIndex(raw) : raw;
-    },
+    ...vaultIndexQueryOptions(opsQueue),
     enabled: online,
-    staleTime: 60_000,
-    retry: false,
   });
 
   const templates = templatesQuery.data ?? [];

@@ -5,8 +5,15 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { dismissAttachmentsMoveNotices } from "./components/MoveAttachmentsDialog";
-import { clearLocalCache, readAllPendingOps } from "./localCache";
-import { getSettings } from "./settings";
+import {
+  clearLocalCache,
+  enqueueOrCoalesceOp,
+  readAllPendingOps,
+  writeCachedFolder,
+  writeCachedRoot,
+  writeCachedSession,
+} from "./localCache";
+import { getSettings, updateSettings } from "./settings";
 
 const server = setupServer();
 
@@ -168,6 +175,46 @@ async function changeAttachmentsPath(settings: HTMLElement, next: string) {
 
 function moveDialog(): Promise<HTMLElement> {
   return screen.findByRole("alertdialog", { name: "Move attachments?" });
+}
+
+/**
+ * Seeds what "queues the move offline" leaves behind once Move is pressed offline with the path
+ * changed from _attachments to Media: the three queued ops, the optimistic listings (both images
+ * in Media, _attachments gone), the new setting and the expanded folders.
+ */
+async function seedQueuedAttachmentsMove() {
+  const now = Date.now();
+  const att = node("att", "_attachments", "folder");
+  await writeCachedSession("owner@example.com");
+  await writeCachedRoot(node("root-id", "Notes", "folder"));
+  await writeCachedFolder("root-id", [node("media", "Media", "folder")]);
+  await writeCachedFolder("media", IMAGES);
+  for (const [index, image] of IMAGES.entries()) {
+    await enqueueOrCoalesceOp({
+      opId: `op-move-${image.id}`,
+      kind: "move_file",
+      targetId: image.id,
+      targetName: image.name,
+      parentId: "media",
+      previousParentId: "att",
+      createdAt: now + index,
+      updatedAt: now + index,
+    });
+  }
+  await enqueueOrCoalesceOp({
+    opId: "op-trash-att",
+    kind: "delete_folder",
+    targetId: "att",
+    targetName: "_attachments",
+    previousParentId: "root-id",
+    previousNode: att,
+    onlyIfEmpty: true,
+    previousSubtree: { folders: [{ folderId: "att", nodes: [] }], files: [] },
+    createdAt: now + 2,
+    updatedAt: now + 2,
+  });
+  updateSettings({ attachmentsFolder: "Media" });
+  localStorage.setItem("markyard:tree-expanded:root-id", JSON.stringify(["att", "media"]));
 }
 
 describe("moving attachments when the Attachments path changes", () => {
@@ -422,7 +469,33 @@ describe("moving attachments when the Attachments path changes", () => {
     expect(
       await screen.findByText("2 attachments will move to Media when you are back online"),
     ).toBeInTheDocument();
-    expect(await readAllPendingOps()).toHaveLength(3);
+    // Pins the ops seedQueuedAttachmentsMove() writes: without onlyIfEmpty a failed replay would
+    // trash _attachments with images still inside.
+    expect(await readAllPendingOps()).toEqual([
+      expect.objectContaining({
+        kind: "move_file",
+        targetId: "img-1",
+        targetName: "cat.png",
+        parentId: "media",
+        previousParentId: "att",
+      }),
+      expect.objectContaining({
+        kind: "move_file",
+        targetId: "img-2",
+        targetName: "dog.jpg",
+        parentId: "media",
+        previousParentId: "att",
+      }),
+      expect.objectContaining({
+        kind: "delete_folder",
+        targetId: "att",
+        targetName: "_attachments",
+        previousParentId: "root-id",
+        previousNode: expect.objectContaining({ id: "att", name: "_attachments" }),
+        onlyIfEmpty: true,
+        previousSubtree: { folders: [{ folderId: "att", nodes: [] }], files: [] },
+      }),
+    ]);
 
     first.unmount();
     server.use(
@@ -448,22 +521,20 @@ describe("moving attachments when the Attachments path changes", () => {
     await vi.waitFor(async () => expect(await readAllPendingOps()).toHaveLength(0));
   });
   it("keeps the old folder when a queued move fails on replay", async () => {
-    const { listed } = drive({
-      "root-id": [node("att", "_attachments", "folder"), node("media", "Media", "folder")],
-      att: IMAGES,
-      media: [],
-    });
-    render(<App />);
-    await screen.findByText("_attachments");
-    fireEvent.click(screen.getByText("_attachments"));
-    fireEvent.click(screen.getByText("Media"));
-    await vi.waitFor(() => expect(listed).toEqual(expect.arrayContaining(["att", "media"])));
-
+    // Queueing through the UI is covered by "queues the move offline"; start from its result
+    // after a reload, offline.
+    await seedQueuedAttachmentsMove();
     setOnline(false);
-    const settings = await openVaultSettings();
-    await changeAttachmentsPath(settings, "Media");
-    fireEvent.click(within(await moveDialog()).getByRole("button", { name: "Move" }));
-    await screen.findByText("2 attachments will move to Media when you are back online");
+    server.use(
+      http.get("/api/session", () => HttpResponse.error()),
+      http.get("/api/root", () => HttpResponse.error()),
+      http.get("/api/folders/:id/children", () => HttpResponse.error()),
+    );
+    render(<App />);
+    await screen.findByText("Media");
+    expect(screen.queryByText("_attachments")).not.toBeInTheDocument();
+    expect(getSettings().attachmentsFolder).toBe("Media");
+    expect(await readAllPendingOps()).toHaveLength(3);
 
     server.resetHandlers();
     const { calls } = drive(

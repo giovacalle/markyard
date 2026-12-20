@@ -26,9 +26,14 @@ function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
   return { id, name, kind, modifiedTime: MODIFIED };
 }
 
-function signedInWithRoot(nodes = [node("dir-1", "Projects", "folder")]) {
+function signedInWithRoot(
+  nodes = [node("dir-1", "Projects", "folder")],
+  sessionOverride: Record<string, unknown> = {},
+) {
   server.use(
-    http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+    http.get("/api/session", () =>
+      HttpResponse.json({ email: "owner@example.com", ...sessionOverride }),
+    ),
     http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
     http.get("/api/folders/root-id/children", () => HttpResponse.json({ nodes })),
   );
@@ -294,5 +299,79 @@ describe("folder actions popover and dialogs", () => {
     fireEvent.keyDown(firstItem, { key: "Escape" });
     await vi.waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     expect(document.activeElement).toBe(row);
+  });
+
+  it("uses permanent delete wording for notes and folders when trash capability is false", async () => {
+    signedInWithRoot(
+      [node("dir-1", "Projects", "folder"), node("file-1", "readme.md", "markdown")],
+      {
+        backend: "drive",
+        capabilities: {
+          revisions: true,
+          thumbnails: true,
+          fullTextSearch: true,
+          tags: true,
+          trash: false,
+          changes: "delta",
+        },
+      },
+    );
+
+    render(<App />);
+    const fileLabel = await screen.findByText("readme.md");
+    fireEvent.contextMenu(fileLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const fileDialog = await screen.findByRole("dialog", { name: "Delete note" });
+    expect(fileDialog).toHaveTextContent("Delete readme.md permanently? This can't be undone.");
+    expect(fileDialog.textContent?.match(/can't be undone/gi) ?? []).toHaveLength(1);
+    expect(fileDialog).not.toHaveTextContent(/Drive Trash/i);
+    expect(within(fileDialog).getByRole("button", { name: "Delete" })).toBeInTheDocument();
+    fireEvent.click(within(fileDialog).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const folderLabel = screen.getByText("Projects");
+    fireEvent.contextMenu(folderLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const folderDialog = await screen.findByRole("dialog", { name: "Delete folder" });
+    expect(folderDialog).toHaveTextContent("Delete Projects permanently? This can't be undone.");
+    expect(folderDialog).toHaveTextContent(/permanently deleted/i);
+    expect(folderDialog.textContent?.match(/can't be undone/gi) ?? []).toHaveLength(1);
+    expect(folderDialog).not.toHaveTextContent(/Drive Trash/i);
+  });
+
+  it("keeps Google Drive Trash wording when trash capability is true", async () => {
+    signedInWithRoot(
+      [node("dir-1", "Projects", "folder"), node("file-1", "readme.md", "markdown")],
+      {
+        backend: "drive",
+        capabilities: {
+          revisions: true,
+          thumbnails: true,
+          fullTextSearch: true,
+          tags: true,
+          trash: true,
+          changes: "delta",
+        },
+      },
+    );
+
+    render(<App />);
+    const fileLabel = await screen.findByText("readme.md");
+    fireEvent.contextMenu(fileLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const fileDialog = await screen.findByRole("dialog", { name: "Delete note" });
+    expect(fileDialog).toHaveTextContent(/Google Drive Trash/i);
+    fireEvent.click(within(fileDialog).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const folderLabel = screen.getByText("Projects");
+    fireEvent.contextMenu(folderLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const folderDialog = await screen.findByRole("dialog", { name: "Delete folder" });
+    expect(folderDialog).toHaveTextContent(/Google Drive Trash/i);
   });
 });

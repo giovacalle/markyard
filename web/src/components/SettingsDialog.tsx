@@ -28,7 +28,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type DriveNode, fetchVaultIndex } from "../api";
+import { type DriveNode } from "../api";
 import {
   type AttachmentsMoveOffer,
   inspectAttachmentsMove,
@@ -52,7 +52,8 @@ import {
   useSettings,
 } from "../settings";
 import type { ThemePreference } from "../theme";
-import { knownFolders, VAULT_INDEX_KEY } from "../treeCache";
+import { knownFolders } from "../treeCache";
+import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useOnlineStatus } from "../useOnlineStatus";
 import {
   approveUserPlugin,
@@ -62,9 +63,11 @@ import {
   useUserPluginCatalog,
 } from "../userPlugins";
 import { listVaultFolderPaths } from "../vaultFolders";
+import { SyncQueueContext } from "../syncQueue";
 import { setViewPref, useViewPrefs, type ViewPrefKey } from "../viewPrefs";
 import { FolderPicker } from "./FolderPicker";
 import { ChevronIcon, CloseIcon } from "./icons";
+import { LinkMaintenance } from "./LinkMaintenance";
 import {
   type MoveAttachmentsChoice,
   MoveAttachmentsDialog,
@@ -92,14 +95,8 @@ function useVaultFolderPaths(enabled: boolean): { paths: string[]; loading: bool
 
   const indexQuery = useQuery(
     {
-      queryKey: VAULT_INDEX_KEY,
-      queryFn: async ({ signal }) => {
-        const raw = await fetchVaultIndex(signal);
-        return opsQueue !== null ? opsQueue.overlayVaultIndex(raw) : raw;
-      },
+      ...vaultIndexQueryOptions(opsQueue),
       enabled: active,
-      staleTime: 60_000,
-      retry: false,
     },
     client ?? detached(),
   );
@@ -712,6 +709,8 @@ function SettingsBody({
   const customCssStatus = useCustomCssStatus();
   const pluginCatalog = useUserPluginCatalog();
   const viewPrefs = useViewPrefs();
+  const syncQueue = useContext(SyncQueueContext);
+  const queryClient = useContext(QueryClientContext);
   const { paths: vaultFolderPaths, loading: loadingFolders } = useVaultFolderPaths(true);
   const attachmentsMove = useAttachmentsMoveOffer(settings.attachmentsFolder);
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -719,6 +718,9 @@ function SettingsBody({
   const [cleared, setCleared] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<ValidPluginEntry | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const localCacheRef = useRef<HTMLDivElement>(null);
+  const clearTriggerRef = useRef<HTMLButtonElement>(null);
+  const returnFocusToClear = useRef(false);
   const narrow = useNarrowScreen();
   // Narrow screens start on the section list (nothing selected); wide screens always show one.
   const [section, setSection] = useState<SectionValue | null>(() => initialSection ?? null);
@@ -747,6 +749,17 @@ function SettingsBody({
     }
     wasDrilledIn.current = drilledIn;
   }, [drilledIn, narrow, selected]);
+
+  useEffect(() => {
+    if (confirmingClear || clearing || !returnFocusToClear.current) {
+      return;
+    }
+    returnFocusToClear.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body || localCacheRef.current?.contains(active)) {
+      clearTriggerRef.current?.focus();
+    }
+  }, [confirmingClear, clearing]);
 
   const clearCache = async () => {
     setClearing(true);
@@ -820,6 +833,13 @@ function SettingsBody({
         folderPaths={vaultFolderPaths}
         loadingFolders={loadingFolders}
       />
+      {syncQueue !== null && queryClient !== undefined && (
+        <LinkMaintenance
+          queryClient={queryClient}
+          syncQueue={syncQueue}
+          attachmentsFolder={settings.attachmentsFolder}
+        />
+      )}
     </>
   );
 
@@ -882,7 +902,7 @@ function SettingsBody({
           onChange={onPinVaultChange}
         />
       )}
-      <div className="space-y-2">
+      <div ref={localCacheRef} className="space-y-2">
         <div className="flex items-center justify-between gap-3">
           <span className="min-w-0">
             <span className="block text-sm font-medium text-neutral-800 dark:text-neutral-200">
@@ -896,9 +916,11 @@ function SettingsBody({
           </span>
           {!confirmingClear && (
             <button
+              ref={clearTriggerRef}
               type="button"
               disabled={pendingSyncCount > 0 || clearing}
               onClick={() => {
+                returnFocusToClear.current = true;
                 setCleared(false);
                 setConfirmingClear(true);
               }}
@@ -918,6 +940,7 @@ function SettingsBody({
             <span className="flex shrink-0 gap-1.5">
               <button
                 type="button"
+                autoFocus
                 disabled={clearing}
                 onClick={() => setConfirmingClear(false)}
                 className="rounded-md px-2 py-1 font-medium hover:bg-red-100 disabled:opacity-50 dark:hover:bg-red-900/50"

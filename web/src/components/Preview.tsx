@@ -14,6 +14,12 @@ import {
 import Markdown, { type Components } from "react-markdown";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
+import type { VaultIndex } from "../api";
+import {
+  type ImageResolver,
+  resolveAttachmentRef,
+  unresolvedReasonLabel,
+} from "../attachmentResolver";
 import { normalizeFrontmatterFence } from "../frontmatter";
 import { isExternalHref, safeImageSrc } from "../safeUrl";
 import { CALLOUT_LABELS, type CalloutType, remarkCallouts } from "../remarkCallouts";
@@ -154,37 +160,87 @@ export function bareUrlOf(paragraph: HastNode | undefined): string | null {
     return null;
   }
   const href = link.properties?.href;
-  if (!isExternalHref(href)) {
+  if (typeof href !== "string" || !isExternalHref(href)) {
     return null;
   }
   const label = hastText(link).trim();
   return label === href || `${label}/` === href || label === `${href}/` ? href : null;
 }
 
-function MarkdownImage({ src, alt, title }: { src?: unknown; alt?: string; title?: string }) {
+const EMPTY_VAULT_INDEX: VaultIndex = {
+  rootId: "",
+  folders: [],
+  files: [],
+  images: [],
+  truncated: false,
+};
+
+const defaultResolveImage: ImageResolver = (ref) =>
+  resolveAttachmentRef({
+    ref,
+    noteDir: null,
+    index: EMPTY_VAULT_INDEX,
+    attachmentsFolder: "",
+  });
+
+const PreviewImageResolverContext = createContext<ImageResolver>(defaultResolveImage);
+
+function ImageFallback({ title, text }: { title?: string; text: string }) {
+  return (
+    <span role="img" aria-label={text} title={title} className="markdown-image-fallback">
+      {text}
+    </span>
+  );
+}
+
+function parsePositiveWidth(width: string | number | undefined): number | undefined {
+  if (typeof width === "number") {
+    return Number.isInteger(width) && width > 0 ? width : undefined;
+  }
+  if (typeof width === "string" && /^[1-9]\d*$/.test(width)) {
+    return Number(width);
+  }
+  return undefined;
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  title,
+  width,
+}: {
+  src?: unknown;
+  alt?: string;
+  title?: string;
+  width?: string | number;
+}) {
+  const resolveImage = useContext(PreviewImageResolverContext);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const label = alt ?? "";
-  const safe = safeImageSrc(src);
-  const hasSource = typeof src === "string" && src.trim().length > 0;
-  if (safe === null || failedSrc === safe) {
-    const reason = safe !== null ? "Image unavailable: " : hasSource ? "Image blocked: " : "";
-    return (
-      <span
-        role="img"
-        aria-label={label || "Image"}
-        title={title}
-        className="markdown-image-fallback"
-      >
-        {reason}
-        {label || "image"}
-      </span>
-    );
+  const raw = typeof src === "string" ? src.trim() : "";
+  if (raw.length === 0) {
+    return <ImageFallback title={title} text={label || "image"} />;
   }
+  const resolution = resolveImage(raw);
+  if (resolution.status === "pending") {
+    return <ImageFallback title={title} text={label || "Loading image…"} />;
+  }
+  if (resolution.status === "unresolved") {
+    const reason = unresolvedReasonLabel(resolution.reason);
+    return <ImageFallback title={title} text={label ? `${reason}: ${label}` : reason} />;
+  }
+  const safe = resolution.status === "resolved" ? safeImageSrc(resolution.src) : null;
+  if (safe === null || failedSrc === safe) {
+    const reason = safe !== null ? "Image unavailable: " : "Image blocked: ";
+    return <ImageFallback title={title} text={`${reason}${label || "image"}`} />;
+  }
+  const imageWidth = parsePositiveWidth(width);
   return (
     <img
       src={safe}
       alt={label}
       title={title}
+      width={imageWidth}
       loading="lazy"
       decoding="async"
       onError={() => setFailedSrc(safe)}
@@ -464,7 +520,9 @@ const MARKDOWN_COMPONENTS = {
     const paragraph = <p {...props}>{children}</p>;
     return url === null ? paragraph : <BareUrlBookmark url={url}>{paragraph}</BareUrlBookmark>;
   },
-  img: ({ node: _node, src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} />,
+  img: ({ node: _node, src, alt, title, width }) => (
+    <MarkdownImage src={src} alt={alt} title={title} width={width} />
+  ),
   div: ({ node: _node, children, ...props }) => {
     const type = (props as Record<string, unknown>)["data-callout"];
     const title = (props as Record<string, unknown>)["data-callout-title"];
@@ -488,6 +546,7 @@ const HIGHLIGHT_OPTIONS = {
 export function Preview({
   text,
   onRewriteNote,
+  resolveImage = defaultResolveImage,
 }: {
   text: string;
   /**
@@ -495,6 +554,8 @@ export function Preview({
    * omit to keep the note read-only.
    */
   onRewriteNote?: (nextText: string) => void;
+  /** Resolves relative or legacy image references for this note. */
+  resolveImage?: ImageResolver;
 }) {
   const settings = useSettings();
   const pluginCatalog = useUserPluginCatalog();
@@ -581,14 +642,16 @@ export function Preview({
   );
 
   return (
-    <PreviewNoteContext.Provider value={context}>
-      <PreviewUserPluginsContext.Provider value={userPluginsContext}>
-        {hasQueries ? (
-          <QueryVaultDocumentsProvider>{rendered}</QueryVaultDocumentsProvider>
-        ) : (
-          rendered
-        )}
-      </PreviewUserPluginsContext.Provider>
-    </PreviewNoteContext.Provider>
+    <PreviewImageResolverContext.Provider value={resolveImage}>
+      <PreviewNoteContext.Provider value={context}>
+        <PreviewUserPluginsContext.Provider value={userPluginsContext}>
+          {hasQueries ? (
+            <QueryVaultDocumentsProvider>{rendered}</QueryVaultDocumentsProvider>
+          ) : (
+            rendered
+          )}
+        </PreviewUserPluginsContext.Provider>
+      </PreviewNoteContext.Provider>
+    </PreviewImageResolverContext.Provider>
   );
 }

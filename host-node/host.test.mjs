@@ -57,8 +57,19 @@ const readAll = (res) =>
 
 describe("bffEnvFrom", () => {
   it("keeps only the Cloudflare binding names and freezes the object", () => {
-    const env = bffEnvFrom({ PUBLIC_ORIGIN: "http://localhost:8080", PATH: "/bin", COOKIE_KEYS: "1:aa" });
-    assert.deepEqual(env, { PUBLIC_ORIGIN: "http://localhost:8080", COOKIE_KEYS: "1:aa" });
+    const env = bffEnvFrom({
+      PUBLIC_ORIGIN: "http://localhost:8080",
+      PATH: "/bin",
+      COOKIE_KEYS: "1:aa",
+      VAULT_BACKEND: "s3",
+      S3_BUCKET: "notes",
+    });
+    assert.deepEqual(env, {
+      PUBLIC_ORIGIN: "http://localhost:8080",
+      COOKIE_KEYS: "1:aa",
+      VAULT_BACKEND: "s3",
+      S3_BUCKET: "notes",
+    });
     assert.ok(Object.isFrozen(env));
     assert.deepEqual(BFF_ENV_NAMES, [
       "PUBLIC_ORIGIN",
@@ -66,6 +77,14 @@ describe("bffEnvFrom", () => {
       "GOOGLE_CLIENT_ID",
       "GOOGLE_CLIENT_SECRET",
       "COOKIE_KEYS",
+      "VAULT_BACKEND",
+      "S3_ENDPOINT",
+      "S3_REGION",
+      "S3_BUCKET",
+      "S3_PREFIX",
+      "S3_ACCESS_KEY_ID",
+      "S3_SECRET_ACCESS_KEY",
+      "S3_FORCE_PATH_STYLE",
     ]);
   });
 });

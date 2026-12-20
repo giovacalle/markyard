@@ -5,13 +5,13 @@
 
 import * as Effect from "effect/Effect";
 
-import { kindOf } from "../domain/drive.ts";
-import { listChildren, type DriveFailure, type DriveR } from "../infrastructure/drive-client.ts";
+import { isAllowlistedImageName } from "../domain/attachments.ts";
+import { VaultStore, type StoreFailure } from "./ports.ts";
 
 /** How many folders are listed at once. */
 export const INDEX_CONCURRENCY = 4;
 export const MAX_INDEX_FOLDERS = 500;
-export const MAX_INDEX_FILES = 5000;
+export const MAX_INDEX_FILES = 10_000;
 
 export interface IndexEntry {
   readonly id: string;
@@ -20,44 +20,70 @@ export interface IndexEntry {
   readonly modifiedTime: string;
 }
 
+export interface ImageIndexEntry extends IndexEntry {
+  readonly createdTime?: string;
+}
+
 export interface VaultIndex {
   readonly rootId: string;
   readonly folders: ReadonlyArray<IndexEntry>;
   readonly files: ReadonlyArray<IndexEntry>;
+  readonly images: ReadonlyArray<ImageIndexEntry>;
   readonly truncated: boolean;
 }
 
 export const vaultIndex = (
-  token: string,
   rootFolderId: string,
-): Effect.Effect<VaultIndex, DriveFailure, DriveR> =>
+): Effect.Effect<VaultIndex, StoreFailure, VaultStore> =>
   Effect.gen(function* () {
+    const store = yield* VaultStore;
     const seen = new Set([rootFolderId]);
     const folders: Array<IndexEntry> = [];
     const files: Array<IndexEntry> = [];
+    const images: Array<ImageIndexEntry> = [];
     let truncated = false;
     let level = [rootFolderId];
     while (level.length > 0) {
-      const listings = yield* Effect.forEach(level, (id) => listChildren(token, id), {
+      const listings = yield* Effect.forEach(level, (id) => store.listChildren(id), {
         concurrency: INDEX_CONCURRENCY,
       });
       const next: Array<string> = [];
       for (const [i, children] of listings.entries()) {
         const parentId = level[i]!;
-        for (const { id, name, mimeType, modifiedTime } of children) {
-          const kind = kindOf({ name, mimeType });
-          if (kind === "other" || seen.has(id)) continue;
-          const into = kind === "folder" ? folders : files;
-          if (into.length >= (kind === "folder" ? MAX_INDEX_FOLDERS : MAX_INDEX_FILES)) {
-            truncated = true;
-            continue;
+        for (const { id, name, kind, modifiedTime, createdTime, live, blob } of children) {
+          if (!live || seen.has(id)) continue;
+          if (kind === "folder") {
+            if (folders.length >= MAX_INDEX_FOLDERS) {
+              truncated = true;
+              continue;
+            }
+            seen.add(id);
+            folders.push({ id, name, parentId, modifiedTime });
+            next.push(id);
+          } else if (kind === "markdown") {
+            if (files.length + images.length >= MAX_INDEX_FILES) {
+              truncated = true;
+              continue;
+            }
+            seen.add(id);
+            files.push({ id, name, parentId, modifiedTime });
+          } else if (blob && isAllowlistedImageName(name)) {
+            if (files.length + images.length >= MAX_INDEX_FILES) {
+              truncated = true;
+              continue;
+            }
+            seen.add(id);
+            images.push({
+              id,
+              name,
+              parentId,
+              modifiedTime,
+              ...(createdTime === undefined ? {} : { createdTime }),
+            });
           }
-          seen.add(id);
-          into.push({ id, name, parentId, modifiedTime });
-          if (kind === "folder") next.push(id);
         }
       }
       level = next;
     }
-    return { rootId: rootFolderId, folders, files, truncated };
+    return { rootId: rootFolderId, folders, files, images, truncated };
   });

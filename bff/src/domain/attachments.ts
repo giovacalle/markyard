@@ -4,6 +4,8 @@
 
 import { asciiLower } from "./drive.ts";
 import { utf8 } from "./encoding.ts";
+import { MAX_NAME_BYTES, rustTrim } from "./files.ts";
+import type { AttachmentRecord } from "./vault.ts";
 
 /** The only image types the BFF stores or serves inline. SVG and HTML can carry scripts. */
 export const IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
@@ -36,6 +38,62 @@ const EXTENSIONS: Readonly<Record<ImageMime, ReadonlyArray<string>>> = {
   "image/jpeg": ["jpg", "jpeg"],
   "image/webp": ["webp"],
   "image/gif": ["gif"],
+};
+
+/** Extensions of allowlisted inline image types (case-insensitive check via `isAllowlistedImageName`). */
+export const ALLOWLISTED_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(
+  Object.values(EXTENSIONS).flat(),
+);
+
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+/** Decodes and validates `{ name }` from raw UTF-8 JSON bytes for `PATCH /api/attachments/{id}`. */
+export const decodeRenameAttachmentBody = (
+  bytes: Uint8Array,
+):
+  | { readonly ok: true; readonly name: string }
+  | { readonly ok: false; readonly message: string } => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return { ok: false, message: "Request body must be valid JSON." };
+  }
+  if (!isObject(parsed)) {
+    return { ok: false, message: "Request body must be a JSON object." };
+  }
+  const raw = parsed["name"];
+  if (!isString(raw) || LONE_SURROGATE.test(raw)) {
+    return { ok: false, message: "name must be a string." };
+  }
+  const name = rustTrim(raw);
+  if (name === "") return { ok: false, message: "Enter a file name." };
+  if (name.includes("/")) return { ok: false, message: 'A file name cannot contain "/".' };
+  if (utf8(name).length > MAX_NAME_BYTES) {
+    return { ok: false, message: "A file name can be at most 255 bytes long." };
+  }
+  return { ok: true, name };
+};
+
+/** Whether `name` has a non-empty stem and an extension allowed for `mime`. */
+export const attachmentRenameExtensionProblem = (
+  name: string,
+  mime: ImageMime,
+): string | undefined => {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || rustTrim(name.slice(0, dot)) === "") return "Enter a file name.";
+  const ext = asciiLower(name.slice(dot + 1));
+  if (!EXTENSIONS[mime].includes(ext)) {
+    const allowed = EXTENSIONS[mime].map((e) => `.${e}`).join(" or ");
+    return `A ${mime} file name must end in ${allowed}.`;
+  }
+  return undefined;
+};
+
+/** Whether `name` ends with an allowlisted image extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). */
+export const isAllowlistedImageName = (name: string): boolean => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && ALLOWLISTED_IMAGE_EXTENSIONS.has(asciiLower(name.slice(dot + 1)));
 };
 
 /** Image extensions a name may carry that do not match its type; they are replaced. */
@@ -130,6 +188,30 @@ export const attachmentName = (
     .join("")
     .replace(/[.\s]+$/, "");
   return `${stem === "" ? `image-${stamp(nowSeconds)}` : stem}.${extension}`;
+};
+
+/**
+ * A file name free in `taken` (exact, case-sensitive match): `name` itself if not taken, else
+ * `<stem> N.<ext>` for the smallest `N >= 1` not taken. The stem is shortened in code points so
+ * stem plus suffix stays at most `MAX_STEM_CHARS`, with no trailing dots or spaces, and the
+ * extension stays unchanged.
+ */
+export const uniqueAttachmentName = (name: string, taken: ReadonlySet<string>): string => {
+  if (!taken.has(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const stemChars = Array.from(stem);
+  for (let n = 1; ; n++) {
+    const suffix = ` ${n}`;
+    const maxBase = Math.max(0, MAX_STEM_CHARS - suffix.length);
+    const base = stemChars
+      .slice(0, maxBase)
+      .join("")
+      .replace(/[.\s]+$/, "");
+    const candidate = `${base === "" ? `${n}` : `${base}${suffix}`}${extension}`;
+    if (!taken.has(candidate)) return candidate;
+  }
 };
 
 // ---------------------------------------------------------------------------
@@ -450,20 +532,20 @@ export const decodeAttachmentMeta = (json: unknown): AttachmentMeta | undefined 
   };
 };
 
-/** Converts verified Drive attachment metadata into the wire `AttachmentItem`. */
-export const toAttachmentItem = (meta: AttachmentMeta, mimeType: ImageMime): AttachmentItem => {
-  const tags = decodeAttachmentTags(meta.appProperties);
-  return {
-    id: meta.id,
-    name: meta.name,
-    mimeType,
-    ...(meta.size === undefined ? {} : { size: meta.size }),
-    modifiedTime: meta.modifiedTime,
-    ...(meta.createdTime === undefined ? {} : { createdTime: meta.createdTime }),
-    url: blobUrl(meta.id),
-    ...(tags.length === 0 ? {} : { tags }),
-  };
-};
+/** Converts verified attachment metadata into the wire `AttachmentItem`. */
+export const toAttachmentItem = (
+  record: AttachmentRecord,
+  mimeType: ImageMime,
+): AttachmentItem => ({
+  id: record.id,
+  name: record.name,
+  mimeType,
+  ...(record.size === undefined ? {} : { size: record.size }),
+  modifiedTime: record.modifiedTime,
+  ...(record.createdTime === undefined ? {} : { createdTime: record.createdTime }),
+  url: blobUrl(record.id),
+  ...(record.tags.length === 0 ? {} : { tags: record.tags }),
+});
 
 /** A half-open `[from, before)` window on `createdTime`, as normalized RFC 3339 UTC instants. */
 export interface UploadedRange {

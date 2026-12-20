@@ -8,14 +8,18 @@ import { MAX_INDEX_FILES, MAX_INDEX_FOLDERS } from "../src/application/vault.ts"
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 
-const item = (id: string, name: string, mimeType: string) => ({
+const item = (id: string, name: string, mimeType: string, createdTime?: string) => ({
   id,
   name,
   mimeType,
   modifiedTime: "2026-11-20T10:00:00.000Z",
+  ...(createdTime === undefined ? {} : { createdTime }),
 });
 const dir = (id: string, name: string) => item(id, name, FOLDER_MIME);
-const md = (id: string, name: string) => item(id, name, "text/markdown");
+const md = (id: string, name: string, createdTime?: string) =>
+  item(id, name, "text/markdown", createdTime);
+const img = (id: string, name: string, mimeType = "image/png", createdTime?: string) =>
+  item(id, name, mimeType, createdTime);
 
 /** A fake answering `files.list` for each folder id in `tree`, and failing the test otherwise. */
 const tree = (listing: Readonly<Record<string, ReadonlyArray<unknown>>>): FakeGoogle =>
@@ -32,17 +36,27 @@ const body = async (res: Response): Promise<Record<string, unknown>> =>
   (await res.json()) as Record<string, unknown>;
 
 describe("GET /api/vault/index", () => {
-  it("lists_nested_folders_and_markdown_files_with_their_parents", async () => {
+  it("lists_nested_folders_markdown_files_and_allowlisted_images_with_their_parents", async () => {
     const google = tree({
       "root-id": [
         dir("f-a", "Areas"),
-        md("n-1", "Inbox.md"),
+        dir("f-att", "_attachments"),
+        md("n-1", "Inbox.md", "2026-01-01T00:00:00.000Z"),
         item("p-1", "a.pdf", "application/pdf"),
+        item("s-1", "icon.svg", "image/svg+xml"),
+        item("g-img", "drawing.png", "application/vnd.google-apps.drawing"),
       ],
       "f-a": [
         dir("f-b", "Health"),
         md("n-2", "Goals.MD"),
         item("g-1", "Doc.md", "application/vnd.google-apps.document"),
+        img("i-1", "Hero.JPG", "image/jpeg", "2026-02-01T09:00:00.000Z"),
+      ],
+      "f-att": [
+        img("i-2", "shot.png", "image/png", "2026-01-05T12:00:00.000Z"),
+        img("i-3", "anim.GIF", "image/gif"),
+        img("i-4", "photo.jpeg", "image/jpeg"),
+        img("i-5", "modern.webp", "image/webp"),
       ],
       "f-b": [md("n-3", "Run.md")],
     });
@@ -53,6 +67,12 @@ describe("GET /api/vault/index", () => {
       rootId: "root-id",
       folders: [
         { id: "f-a", name: "Areas", parentId: "root-id", modifiedTime: "2026-11-20T10:00:00.000Z" },
+        {
+          id: "f-att",
+          name: "_attachments",
+          parentId: "root-id",
+          modifiedTime: "2026-11-20T10:00:00.000Z",
+        },
         { id: "f-b", name: "Health", parentId: "f-a", modifiedTime: "2026-11-20T10:00:00.000Z" },
       ],
       files: [
@@ -64,6 +84,40 @@ describe("GET /api/vault/index", () => {
         },
         { id: "n-2", name: "Goals.MD", parentId: "f-a", modifiedTime: "2026-11-20T10:00:00.000Z" },
         { id: "n-3", name: "Run.md", parentId: "f-b", modifiedTime: "2026-11-20T10:00:00.000Z" },
+      ],
+      images: [
+        {
+          id: "i-1",
+          name: "Hero.JPG",
+          parentId: "f-a",
+          modifiedTime: "2026-11-20T10:00:00.000Z",
+          createdTime: "2026-02-01T09:00:00.000Z",
+        },
+        {
+          id: "i-2",
+          name: "shot.png",
+          parentId: "f-att",
+          modifiedTime: "2026-11-20T10:00:00.000Z",
+          createdTime: "2026-01-05T12:00:00.000Z",
+        },
+        {
+          id: "i-3",
+          name: "anim.GIF",
+          parentId: "f-att",
+          modifiedTime: "2026-11-20T10:00:00.000Z",
+        },
+        {
+          id: "i-4",
+          name: "photo.jpeg",
+          parentId: "f-att",
+          modifiedTime: "2026-11-20T10:00:00.000Z",
+        },
+        {
+          id: "i-5",
+          name: "modern.webp",
+          parentId: "f-att",
+          modifiedTime: "2026-11-20T10:00:00.000Z",
+        },
       ],
       truncated: false,
     });
@@ -78,6 +132,7 @@ describe("GET /api/vault/index", () => {
       rootId: "root-id",
       folders: [],
       files: [],
+      images: [],
       truncated: false,
     });
   });
@@ -96,7 +151,8 @@ describe("GET /api/vault/index", () => {
     expect(google.calls).toHaveLength(3);
   });
 
-  it("caps_folders_and_files_and_sets_truncated", async () => {
+  it("caps_folders_and_files_plus_images_at_10000_and_sets_truncated", async () => {
+    expect(MAX_INDEX_FILES).toBe(10_000);
     const manyDirs = Array.from({ length: MAX_INDEX_FOLDERS + 3 }, (_, i) =>
       dir(`d-${i}`, `D${i}`),
     );
@@ -112,6 +168,15 @@ describe("GET /api/vault/index", () => {
     const files = await body(await index(tree({ "root-id": manyFiles })));
     expect(files["files"]).toHaveLength(MAX_INDEX_FILES);
     expect(files["truncated"]).toBe(true);
+
+    const halfNotes = Array.from({ length: MAX_INDEX_FILES - 2 }, (_, i) =>
+      md(`m-${i}`, `${i}.md`),
+    );
+    const extraImages = [img("img-0", "0.png"), img("img-1", "1.png"), img("img-2", "2.png")];
+    const mixed = await body(await index(tree({ "root-id": [...halfNotes, ...extraImages] })));
+    expect(mixed["files"]).toHaveLength(MAX_INDEX_FILES - 2);
+    expect(mixed["images"]).toHaveLength(2);
+    expect(mixed["truncated"]).toBe(true);
   });
 
   it("without_session_is_401_and_a_drive_failure_fails_the_index", async () => {

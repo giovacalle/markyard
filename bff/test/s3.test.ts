@@ -1,0 +1,373 @@
+// S3-compatible VaultStore tests: session capabilities (AC8), SigV4 AWS test vectors (AC9),
+// account prefix isolation (AC3), conditional-write self-test (AC2), streaming (AC5), and
+// error/501 mapping.
+
+import * as Effect from "effect/Effect";
+import { describe, expect, it } from "vite-plus/test";
+
+import { Entropy } from "../src/application/ports.ts";
+import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
+import { signS3Request } from "../src/infrastructure/s3-client.ts";
+import { FakeS3 } from "./support/fake-s3.ts";
+import {
+  EMAIL,
+  get,
+  NOW,
+  oidcCookieHeader,
+  request,
+  S3_SESSION_FIELDS,
+  s3Env,
+  send,
+  setCookies,
+  streamOf,
+} from "./support/harness.ts";
+
+const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
+
+describe("S3 session and capabilities (AC8)", () => {
+  it("reports_s3_backend_and_snapshot_capabilities_for_oidc_session", async () => {
+    const s3 = new FakeS3();
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      name: "Owner",
+      rootFolderId: "root",
+      iat: NOW,
+      ep: 0,
+    });
+    const res = await send(get("/api/session", { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      email: EMAIL,
+      name: "Owner",
+      ...S3_SESSION_FIELDS,
+    });
+    expect(s3.calls).toEqual([]);
+  });
+});
+
+describe("SigV4 signing (AC9)", () => {
+  const awsConfig = {
+    endpoint: "https://s3.amazonaws.com",
+    region: "us-east-1",
+    bucket: "examplebucket",
+    prefix: "",
+    accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+    secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    forcePathStyle: false,
+  };
+  const emptySha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  const vectorTime = Date.UTC(2013, 4, 24, 0, 0, 0) / 1000; // 20130524T000000Z
+
+  it("reproduces_aws_sigv4_get_bucket_list_objects_vector", async () => {
+    const signed = await Effect.runPromise(
+      signS3Request(awsConfig, {
+        method: "GET",
+        key: "",
+        query: [
+          ["prefix", "J"],
+          ["max-keys", "2"],
+        ],
+        payloadHash: emptySha256,
+      }).pipe(
+        Effect.provideService(Entropy, {
+          nowSeconds: Effect.succeed(vectorTime),
+          random64: Effect.succeed(new Uint8Array(64)),
+        }),
+      ),
+    );
+    expect(signed.url).toBe("https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J");
+    expect(signed.headers["x-amz-date"]).toBe("20130524T000000Z");
+    expect(signed.headers["x-amz-content-sha256"]).toBe(emptySha256);
+    expect(signed.headers["authorization"]).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7",
+    );
+  });
+
+  it("reproduces_aws_sigv4_get_bucket_lifecycle_vector", async () => {
+    const signed = await Effect.runPromise(
+      signS3Request(awsConfig, {
+        method: "GET",
+        key: "",
+        query: [["lifecycle", ""]],
+        payloadHash: emptySha256,
+      }).pipe(
+        Effect.provideService(Entropy, {
+          nowSeconds: Effect.succeed(vectorTime),
+          random64: Effect.succeed(new Uint8Array(64)),
+        }),
+      ),
+    );
+    expect(signed.url).toBe("https://examplebucket.s3.amazonaws.com/?lifecycle=");
+    expect(signed.headers["authorization"]).toContain(
+      "Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543",
+    );
+  });
+
+  it("signs_runtime_requests_with_unsigned_payload", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`vaults/${EMAIL}/note.md`, "# hi");
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+
+    const res = await send(get(`/api/files/${pathId("note.md")}/content`, { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(res.status).toBe(200);
+    expect(s3.calls.length).toBeGreaterThanOrEqual(2);
+    for (const call of s3.calls) {
+      expect(call.headers.get("x-amz-content-sha256")).toBe("UNSIGNED-PAYLOAD");
+      expect(call.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
+    }
+  });
+});
+
+describe("S3 account prefix isolation (AC3)", () => {
+  it("rejects_traversal_and_malformed_ids_with_404_and_zero_upstream_calls", async () => {
+    const s3 = new FakeS3();
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    const badIds = [
+      pathId("../other@example.com/secret.md"),
+      pathId("/leading.md"),
+      pathId("a//b.md"),
+      pathId("./note.md"),
+      pathId("a/./b.md"),
+      pathId("bad\u0000name.md"),
+      pathId(".markyard/conditional-write-probe"),
+    ];
+
+    for (const badId of badIds) {
+      const res = await send(get(`/api/files/${badId}/content`, { cookie }), {
+        env: s3Env(),
+        upstream: s3,
+      });
+      expect(res.status, badId).toBe(404);
+    }
+    expect(s3.calls).toEqual([]);
+  });
+
+  it("confines_each_account_to_its_own_lowercased_prefix", async () => {
+    const s3 = new FakeS3();
+    const env = s3Env({ ALLOWED_EMAILS: "alice@example.com,bob@example.com" });
+    const aliceCookie = await oidcCookieHeader({
+      email: "Alice@Example.COM",
+      rootFolderId: "root",
+      iat: NOW,
+      ep: 0,
+    });
+    const bobCookie = await oidcCookieHeader({
+      email: "bob@example.com",
+      rootFolderId: "root",
+      iat: NOW,
+      ep: 0,
+    });
+
+    const created = await send(
+      request("POST", "/api/folders/root/files", {
+        cookie: aliceCookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "private.md", content: "alice secret" }),
+      }),
+      { env, upstream: s3 },
+    );
+    expect(created.status).toBe(201);
+    const createdNode = (await created.json()) as { id: string };
+    expect(s3.objects.has("vaults/alice@example.com/private.md")).toBe(true);
+
+    // Every call issued by Alice stayed inside vaults/alice@example.com/.
+    for (const call of s3.calls) {
+      expect(call.bucket).toBe("notes-bucket");
+      if (call.key !== "") {
+        expect(call.key.startsWith("vaults/alice@example.com/")).toBe(true);
+      } else {
+        const prefixParam = new URL(call.url).searchParams.get("prefix") ?? "";
+        expect(prefixParam.startsWith("vaults/alice@example.com/")).toBe(true);
+      }
+    }
+
+    // Bob cannot read Alice's note ID or write to it.
+    const bobRead = await send(get(`/api/files/${createdNode.id}/content`, { cookie: bobCookie }), {
+      env,
+      upstream: s3,
+    });
+    expect(bobRead.status).toBe(404);
+
+    const bobList = await send(get("/api/folders/root/children", { cookie: bobCookie }), {
+      env,
+      upstream: s3,
+    });
+    expect(bobList.status).toBe(200);
+    expect(await bobList.json()).toEqual({ nodes: [] });
+  });
+
+  it("fails_closed_with_zero_upstream_calls_for_unsafe_email_segment", async () => {
+    const s3 = new FakeS3();
+    const env = s3Env({ ALLOWED_EMAILS: "*" });
+    for (const badEmail of ["../victim@example.com", "a/b@example.com", "..", "bad\u0007@x"]) {
+      const cookie = await oidcCookieHeader({
+        email: badEmail,
+        rootFolderId: "root",
+        iat: NOW,
+        ep: 0,
+      });
+      const res = await send(get("/api/folders/root/children", { cookie }), {
+        env,
+        upstream: s3,
+      });
+      expect(res.status, badEmail).toBe(502);
+    }
+    expect(s3.calls).toEqual([]);
+  });
+
+  it("hides_markyard_internal_prefix_from_listings", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`vaults/${EMAIL}/.markyard/conditional-write-probe`, "probe");
+    await s3.seed(`vaults/${EMAIL}/notes.md`, "# visible");
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+
+    const res = await send(get("/api/folders/root/children", { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { nodes: Array<{ name: string }> };
+    expect(body.nodes.map((n) => n.name)).toEqual(["notes.md"]);
+  });
+});
+
+describe("S3 conditional-write self-test (AC2)", () => {
+  it("accepts_vault_root_when_backend_enforces_if_match_with_412", async () => {
+    const s3 = new FakeS3({ conditional: "enforce" });
+    await s3.seed(`vaults/${EMAIL}/Vault/`, "");
+    const cookie = await oidcCookieHeader({ email: EMAIL, iat: NOW, ep: 0 });
+    const vaultId = pathId("Vault");
+
+    const res = await send(
+      request("PUT", "/api/vault/root", {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ folderId: vaultId }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()) as { root: { id: string; name: string } }).toMatchObject({
+      root: { id: vaultId, name: "Vault" },
+    });
+    const probePuts = s3.calls.filter(
+      (c) => c.method === "PUT" && c.key === `vaults/${EMAIL}/.markyard/conditional-write-probe`,
+    );
+    expect(probePuts).toHaveLength(2);
+    expect(probePuts[0]!.headers.get("if-match")).toBeNull();
+    expect(probePuts[1]!.headers.get("if-match")).not.toBeNull();
+  });
+
+  it("refuses_backend_that_ignores_if_match_or_answers_501", async () => {
+    for (const mode of ["ignore", "reject501"] as const) {
+      const s3 = new FakeS3({ conditional: mode });
+      await s3.seed(`vaults/${EMAIL}/Vault/`, "");
+      const cookie = await oidcCookieHeader({ email: EMAIL, iat: NOW, ep: 0 });
+
+      const res = await send(
+        request("PUT", "/api/vault/root", {
+          cookie,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ folderId: pathId("Vault") }),
+        }),
+        { env: s3Env(), upstream: s3 },
+      );
+      expect(res.status, mode).toBe(502);
+      const body = (await res.json()) as { code: string; message: string };
+      expect(body.code, mode).toBe("backend_unsupported");
+      expect(body.message, mode).toMatch(/conditional writes/i);
+      expect(body.message, mode).toContain("AWS S3");
+      expect(body.message, mode).toContain("Cloudflare R2");
+      expect(body.message, mode).toContain("MinIO");
+    }
+  });
+});
+
+describe("S3 streaming and error mapping (AC5)", () => {
+  it("streams_save_with_exact_content_length_and_downloads_unread_stream", async () => {
+    const s3 = new FakeS3();
+    const initial = await s3.seed(`vaults/${EMAIL}/stream.md`, "initial");
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    const id = pathId("stream.md");
+    const payload = utf8("line\n".repeat(20_000)); // 100 KB across multiple chunks
+
+    const saveRes = await send(
+      request("PUT", `/api/files/${id}/content`, {
+        cookie,
+        headers: {
+          "if-match": initial.etag,
+          "content-length": String(payload.byteLength),
+        },
+        body: streamOf(payload, 8192),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(saveRes.status).toBe(204);
+    const newEtag = saveRes.headers.get("etag");
+    expect(newEtag).not.toBeNull();
+    expect(newEtag).not.toBe(initial.etag);
+
+    const putCall = s3.calls.find((c) => c.method === "PUT");
+    expect(putCall?.headers.get("content-length")).toBe(String(payload.byteLength));
+    expect(putCall?.body).toEqual(payload);
+
+    const getRes = await send(get(`/api/files/${id}/content`, { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get("etag")).toBe(newEtag);
+    expect(new Uint8Array(await getRes.arrayBuffer())).toEqual(payload);
+  });
+
+  it("maps_s3_401_and_403_to_502_without_clearing_user_session", async () => {
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    for (const status of [401, 403]) {
+      const s3 = new FakeS3({
+        failNext: { status, body: "<Error><Code>AccessDenied</Code></Error>" },
+      });
+      const res = await send(get(`/api/files/${pathId("note.md")}/content`, { cookie }), {
+        env: s3Env(),
+        upstream: s3,
+      });
+      expect(res.status, String(status)).toBe(502);
+      expect((await res.json()) as { code: string }).toMatchObject({ code: "upstream_error" });
+      expect(setCookies(res)).toEqual([]);
+    }
+  });
+
+  it("answers_501_for_unimplemented_s3_operations", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`vaults/${EMAIL}/note.md`, "# hi");
+    await s3.seed(`vaults/${EMAIL}/Sub/`, "");
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+
+    const delFile = await send(request("DELETE", `/api/files/${pathId("note.md")}`, { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(delFile.status).toBe(501);
+
+    const renameFolder = await send(
+      request("PATCH", `/api/folders/${pathId("Sub")}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Renamed" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(renameFolder.status).toBe(501);
+
+    const startToken = await send(get("/api/changes/start-token", { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(startToken.status).toBe(501);
+  });
+});

@@ -6,16 +6,20 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { changesSince, startToken } from "../../application/changes.ts";
 import { Api } from "../api.ts";
-import { accessToken, webRequest } from "../request.ts";
+import { signedInSession, webRequest, withVault } from "../request.ts";
 
 export const ChangesLive = HttpApiBuilder.group(Api, "changes", (handlers) =>
   handlers
-    .handle("startToken", () => Effect.flatMap(accessToken, startToken))
+    .handle("startToken", () =>
+      Effect.flatMap(signedInSession, (session) => startToken.pipe(withVault(session))),
+    )
     .handle("changes", () =>
       Effect.gen(function* () {
-        const token = yield* accessToken;
+        const session = yield* signedInSession;
         const request = yield* webRequest;
-        return yield* changesSince(token, new URL(request.url).searchParams.get("pageToken"));
+        return yield* changesSince(new URL(request.url).searchParams.get("pageToken")).pipe(
+          withVault(session),
+        );
       }),
     ),
 );

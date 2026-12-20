@@ -40,7 +40,7 @@ function readOnline(): boolean {
 
 /**
  * The sandbox page is an opaque-origin navigation the service worker never serves, so it
- * cannot load offline (ADR 0007). Offline, a plugin that is not already running shows
+ * cannot load offline (ADR 0009). Offline, a plugin that is not already running shows
  * its code block with a note instead of waiting for the ready timeout.
  */
 function useOnline(): boolean {

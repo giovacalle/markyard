@@ -3,6 +3,28 @@ import { useCallback, useSyncExternalStore } from "react";
 const OPEN_EVENT = "markyard:open";
 const LAST_OPEN_STORAGE_KEY = "markyard:last-open-file";
 
+export interface OpenDocumentHandle {
+  getText: () => string;
+  applyRewrite: (nextText: string, overrideRevision?: string) => void;
+}
+
+const openDocumentHandles = new Map<string, OpenDocumentHandle>();
+
+/** Registers the mounted `DocumentView` for `fileId` so post-move rewrites update it in place. */
+export function registerOpenDocument(fileId: string, handle: OpenDocumentHandle): () => void {
+  openDocumentHandles.set(fileId, handle);
+  return () => {
+    if (openDocumentHandles.get(fileId) === handle) {
+      openDocumentHandles.delete(fileId);
+    }
+  };
+}
+
+/** Returns the active `DocumentView` handle for `fileId`, if that note is currently open. */
+export function getOpenDocument(fileId: string): OpenDocumentHandle | undefined {
+  return openDocumentHandles.get(fileId);
+}
+
 /** The note reopened from storage on this page load, until it is confirmed or found missing. */
 let restoredFileId: string | null = null;
 

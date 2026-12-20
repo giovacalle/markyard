@@ -17,8 +17,9 @@ import {
   isUnauthenticated,
   updateAttachmentTags,
 } from "../api";
-import { attachmentThumbUrl } from "../attachmentRefs";
+import { attachmentPreviewUrl } from "../attachmentRefs";
 import { addAttachmentTags, isValidAttachmentTag, removeAttachmentTag } from "../attachmentTags";
+import { useCapabilities } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
 import { ATTACHMENTS_QUERY_KEY, AttachmentThumb } from "./AttachmentDialogs";
 import { CloseIcon, CopyIcon, ImageIcon } from "./icons";
@@ -539,6 +540,7 @@ export function AttachmentInfoDialog({
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
+  const capabilities = useCapabilities();
   const item = query.data ?? cachedItem;
   const title = item?.name ?? fallbackLabel;
   const blobUrl = item?.url ?? `/api/files/${encodeURIComponent(attachmentId)}/blob`;
@@ -605,7 +607,7 @@ export function AttachmentInfoDialog({
             }
           >
             <AttachmentThumb
-              src={attachmentThumbUrl(attachmentId, MODAL_THUMB_PX)}
+              src={attachmentPreviewUrl(attachmentId, MODAL_THUMB_PX, capabilities.thumbnails)}
               alt={title}
               fit="contain"
               className="aspect-video w-full"
@@ -656,27 +658,29 @@ export function AttachmentInfoDialog({
             )}
           </div>
 
-          <section aria-label="Tags" className="space-y-1.5">
-            <h3 className="text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
-              Tags
-            </h3>
-            {item === undefined && query.isLoading ? (
-              <p className="text-xs text-neutral-400 dark:text-neutral-500">Loading tags…</p>
-            ) : item === undefined && query.isError ? (
-              <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-                Unable to load image metadata.
-              </p>
-            ) : (
-              <AttachmentTagsEditor
-                attachmentId={attachmentId}
-                tags={item?.tags ?? []}
-                noteTags={noteTags}
-                suggestions={suggestions}
-                disabled={tagsDisabled}
-                disabledHint={disabledHint}
-              />
-            )}
-          </section>
+          {capabilities.tags && (
+            <section aria-label="Tags" className="space-y-1.5">
+              <h3 className="text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
+                Tags
+              </h3>
+              {item === undefined && query.isLoading ? (
+                <p className="text-xs text-neutral-400 dark:text-neutral-500">Loading tags…</p>
+              ) : item === undefined && query.isError ? (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  Unable to load image metadata.
+                </p>
+              ) : (
+                <AttachmentTagsEditor
+                  attachmentId={attachmentId}
+                  tags={item?.tags ?? []}
+                  noteTags={noteTags}
+                  suggestions={suggestions}
+                  disabled={tagsDisabled}
+                  disabledHint={disabledHint}
+                />
+              )}
+            </section>
+          )}
 
           {details.length > 0 && (
             <section aria-label="Details" className="space-y-1.5">

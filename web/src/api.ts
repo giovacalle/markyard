@@ -1,3 +1,4 @@
+import type { VaultBackend, VaultCapabilities } from "./capabilities";
 import { forgetCachedImage } from "./imageCache";
 import { markSelfWrite } from "./selfWrites";
 
@@ -11,6 +12,12 @@ export interface Session {
   cloudSync?: boolean;
   /** `true` when this account has no vault folder yet: the app shows the folder picker. */
   needsVaultSetup?: boolean;
+  /** `true` only when the BFF supports revoking sessions on all devices (`/api/auth/logout-everywhere`). */
+  signOutEverywhere?: boolean;
+  /** Active storage backend reported by the BFF. */
+  backend?: VaultBackend;
+  /** Optional capabilities reported by the active storage backend. */
+  capabilities?: VaultCapabilities;
 }
 
 /** UI preferences synced across devices through `/api/state`. */
@@ -78,10 +85,15 @@ export interface VaultEntry {
   modifiedTime: string;
 }
 
+export interface VaultImageEntry extends VaultEntry {
+  createdTime?: string;
+}
+
 export interface VaultIndex {
   rootId: string;
   folders: VaultEntry[];
   files: VaultEntry[];
+  images?: VaultImageEntry[];
   truncated: boolean;
 }
 
@@ -410,6 +422,17 @@ export async function fetchAttachment(id: string, signal?: AbortSignal): Promise
   return (await response.json()) as AttachmentItem;
 }
 
+/** Renames an attachment on the backend (disambiguating duplicate siblings); answers the updated metadata. */
+export async function renameAttachment(id: string, name: string): Promise<AttachmentItem> {
+  const response = await request(`/api/attachments/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  markSelfWrite(id);
+  return (await response.json()) as AttachmentItem;
+}
+
 /** Replaces the direct `appProperties` tags on one attachment; answers the updated metadata. */
 export async function updateAttachmentTags(
   id: string,
@@ -592,6 +615,10 @@ export function isNameExists(error: unknown): boolean {
 
 export async function signOut(): Promise<void> {
   await request("/api/auth/logout", { method: "POST" });
+}
+
+export async function signOutEverywhere(): Promise<void> {
+  await request("/api/auth/logout-everywhere", { method: "POST" });
 }
 
 export function isUnauthenticated(error: unknown): boolean {

@@ -7,7 +7,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { trashFile, updateFile } from "../../application/files.ts";
 import { Api } from "../api.ts";
-import { accessToken, bodyBytes, pathId, vaultAccess } from "../request.ts";
+import { bodyBytes, pathId, signedInSession, vaultAccess, withVault } from "../request.ts";
 
 const PREFIX = "/api/files/";
 
@@ -15,14 +15,16 @@ export const FilesLive = HttpApiBuilder.group(Api, "files", (handlers) =>
   handlers
     .handleRaw("updateFile", () =>
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
-        return yield* updateFile(token, rootFolderId, yield* pathId(PREFIX), yield* bodyBytes);
+        const { session, rootFolderId } = yield* vaultAccess;
+        return yield* updateFile(rootFolderId, yield* pathId(PREFIX), yield* bodyBytes).pipe(
+          withVault(session),
+        );
       }),
     )
     .handle("deleteFile", () =>
       Effect.gen(function* () {
-        const token = yield* accessToken;
-        yield* trashFile(token, yield* pathId(PREFIX));
+        const session = yield* signedInSession;
+        yield* trashFile(yield* pathId(PREFIX)).pipe(withVault(session));
       }),
     ),
 );

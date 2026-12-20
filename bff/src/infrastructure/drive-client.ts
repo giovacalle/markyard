@@ -58,7 +58,10 @@ import {
   type Revision,
   type RevisionMeta,
 } from "../domain/revisions.ts";
+import type { NodeWithEtag, UploadBody } from "../domain/vault.ts";
 import { fixedLengthInit, framed } from "./streams.ts";
+
+export type { NodeWithEtag, UploadBody } from "../domain/vault.ts";
 
 /** Seconds to wait when Drive rate-limits without saying for how long. */
 export const DEFAULT_RETRY_AFTER = 5;
@@ -393,11 +396,6 @@ export const updateFolder = (
     ).pipe(Effect.map(toNode)),
   );
 
-export interface NodeWithEtag {
-  readonly node: Node;
-  readonly etag: string;
-}
-
 /**
  * Drive v2 `files.patch` to rename and/or move a Markdown file; returns the updated node and its
  * new v2 etag. Renaming or moving changes the v2 etag even when the bytes are unchanged, so the
@@ -470,7 +468,7 @@ const listAll = (
         ["pageSize", "1000"],
       ];
       if (orderBy !== undefined) fields.push(["orderBy", orderBy]);
-      fields.push(["fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"]);
+      fields.push(["fields", "nextPageToken,files(id,name,mimeType,modifiedTime,createdTime)"]);
       if (pageToken !== undefined) fields.push(["pageToken", pageToken]);
       const query = new URLSearchParams(fields).toString();
       const page = yield* call(
@@ -580,11 +578,6 @@ export const listChanges = (
     const page = decodeChangePage(res.json);
     return page === undefined ? yield* Effect.fail(driveUnreachable()) : page;
   });
-
-/** An upload body: bytes in memory, or a raw Web stream of a known length. */
-export type UploadBody =
-  | Uint8Array
-  | { readonly stream: ReadableStream<Uint8Array>; readonly length: number };
 
 /**
  * Conditional Drive v2 media upload; returns the new etag. A stream body is sent with an exact

@@ -253,7 +253,9 @@ describe("GET /api/folders/{id}/children", () => {
     const first = queryOf(lists[0]![0]);
     expect(param(first, "q")).toBe("'folder-1' in parents and trashed=false");
     expect(param(first, "pageSize")).toBe("1000");
-    expect(param(first, "fields")).toBe("nextPageToken,files(id,name,mimeType,modifiedTime)");
+    expect(param(first, "fields")).toBe(
+      "nextPageToken,files(id,name,mimeType,modifiedTime,createdTime)",
+    );
     expect(param(first, "pageToken")).toBeUndefined();
     expect(param(first, "supportsAllDrives")).toBeUndefined();
     expect(param(first, "includeItemsFromAllDrives")).toBeUndefined();

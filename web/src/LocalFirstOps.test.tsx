@@ -10,6 +10,7 @@ import { preloadEditor, preloadPreview } from "./components/DocumentView";
 import {
   clearLocalCache,
   enqueueOrCoalesceOp,
+  readAllCachedFolders,
   readAllPendingOps,
   readCachedFile,
   readPendingWrite,
@@ -139,15 +140,88 @@ function mockNetworkOffline() {
   );
 }
 
-describe("local-first structural vault operations (App integration)", () => {
-  it("creates and edits a note offline, survives cold reload, and remaps localId -> realId on reconnect without unmounting CodeMirror", async () => {
-    const posts: { parentId: string; name: string; content: string }[] = [];
-    const puts: { id: string; text: string }[] = [];
-    const revisionCalls: string[] = [];
+const OFFLINE_DRAFT_TEXT = "# Offline draft\n\nBody text";
+const OFFLINE_DRAFT_OP_SHAPE = {
+  kind: "create_file",
+  parentId: "root-id",
+  name: "Untitled.md",
+  targetName: "Untitled.md",
+  initialContent: "",
+  autoSuffixOnConflict: true,
+} as const;
 
+async function seedOfflineDraft(localId = "local:offline-draft-1"): Promise<string> {
+  const now = Date.now();
+  await writeCachedSession("owner@example.com");
+  await writeCachedRoot(node("root-id", "Notes", "folder"));
+  await writeCachedFolder("root-id", [
+    node("doc-1", "existing.md", "markdown"),
+    node(localId, OFFLINE_DRAFT_OP_SHAPE.name, "markdown"),
+  ]);
+  await writeCachedFile(localId, OFFLINE_DRAFT_TEXT, "");
+  await upsertPendingWrite(localId, OFFLINE_DRAFT_TEXT, "");
+  await enqueueOrCoalesceOp({
+    ...OFFLINE_DRAFT_OP_SHAPE,
+    opId: "op-offline-draft-1",
+    targetId: localId,
+    createdAt: now,
+    updatedAt: now,
+  });
+  localStorage.setItem("markyard:last-open-file", localId);
+  history.replaceState(null, "", `/?file=${localId}`);
+  return localId;
+}
+
+const OFFLINE_FIFO_OPS = [
+  {
+    kind: "rename_file",
+    targetId: "doc-1",
+    targetName: "renamed.md",
+    name: "renamed.md",
+    previousName: "alpha.md",
+  },
+  {
+    kind: "move_file",
+    targetId: "doc-1",
+    targetName: "renamed.md",
+    parentId: "dir-work",
+    previousParentId: "root-id",
+  },
+  {
+    kind: "delete_file",
+    targetId: "doc-2",
+    targetName: "trash-me.md",
+    previousParentId: "root-id",
+  },
+] as const;
+
+async function seedOfflineFifoOps(): Promise<void> {
+  const now = Date.now();
+  await writeCachedSession("owner@example.com");
+  await writeCachedRoot(node("root-id", "Notes", "folder"));
+  await writeCachedFolder("root-id", [node("dir-work", "Work", "folder")]);
+  await writeCachedFolder("dir-work", [node("doc-1", "renamed.md", "markdown")]);
+  await writeCachedFile("doc-1", "# Alpha", '"etag-a1"');
+  for (const [index, shape] of OFFLINE_FIFO_OPS.entries()) {
+    await enqueueOrCoalesceOp({
+      ...shape,
+      opId: `op-fifo-${index + 1}`,
+      createdAt: now + index,
+      updatedAt: now + index,
+      ...(shape.kind === "delete_file"
+        ? { previousNode: node("doc-2", "trash-me.md", "markdown") }
+        : {}),
+    });
+  }
+  localStorage.setItem("markyard:last-open-file", "doc-1");
+  history.replaceState(null, "", "/?file=doc-1");
+}
+
+describe("local-first structural vault operations (App integration)", () => {
+  it("creates and edits a note offline and persists it as a local create with a pending write", async () => {
     mockSignedInVault([node("doc-1", "existing.md", "markdown")]);
 
-    const first = render(<App />);
+    render(<App />);
     await screen.findByText("existing.md");
 
     // Go offline and create a new note via empty workspace CTA.
@@ -167,7 +241,7 @@ describe("local-first structural vault operations (App integration)", () => {
     // Type content and save locally (single deduplicated count in banner).
     const view1 = await getEditorView(editor);
     act(() => {
-      view1.dispatch({ changes: { from: 0, to: 0, insert: "# Offline draft\n\nBody text" } });
+      view1.dispatch({ changes: { from: 0, to: 0, insert: OFFLINE_DRAFT_TEXT } });
     });
     pressSave();
     expect(await within(editor).findByText("Saved locally")).toBeInTheDocument();
@@ -175,9 +249,41 @@ describe("local-first structural vault operations (App integration)", () => {
       await screen.findByText("Offline — 1 change saved locally, will sync when online"),
     ).toBeInTheDocument();
 
-    // Cold reload while still offline: note opens cleanly from local cache with no network calls.
-    first.unmount();
+    // Verify the exact persisted Dexie and localStorage contract that the reload/remap phases seed.
+    await vi.waitFor(async () => {
+      expect(await readPendingWrite(localFileId!)).toMatchObject({
+        fileId: localFileId!,
+        text: OFFLINE_DRAFT_TEXT,
+        baseRevision: "",
+      });
+    });
+    const ops = await readAllPendingOps();
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ ...OFFLINE_DRAFT_OP_SHAPE, targetId: localFileId! });
+    expect(await readCachedFile(localFileId!)).toEqual({
+      text: OFFLINE_DRAFT_TEXT,
+      revision: "",
+    });
+    const cachedRoot = (await readAllCachedFolders()).find((f) => f.folderId === "root-id");
+    expect(cachedRoot?.nodes.map((n) => ({ id: n.id, name: n.name, kind: n.kind }))).toEqual([
+      { id: "doc-1", name: "existing.md", kind: "markdown" },
+      { id: localFileId!, name: OFFLINE_DRAFT_OP_SHAPE.name, kind: "markdown" },
+    ]);
+    expect(localStorage.getItem("markyard:last-open-file")).toBe(localFileId!);
+  });
+
+  it("opens an offline-created note from the local cache on a cold offline reload; Version history waits for sync", async () => {
+    const revisionCalls: string[] = [];
+    await seedOfflineDraft();
+    setOnline(false);
     mockNetworkOffline();
+    server.use(
+      http.get("/api/files/:id/revisions", ({ params }) => {
+        revisionCalls.push(String(params.id));
+        return HttpResponse.json({ revisions: [] });
+      }),
+    );
+
     render(<App />);
 
     const reloadedPreview = await screen.findByRole("region", { name: "Preview" });
@@ -186,20 +292,12 @@ describe("local-first structural vault operations (App integration)", () => {
     ).toBeInTheDocument();
     expect(await within(reloadedPreview).findByText("Saved locally")).toBeInTheDocument();
 
-    // Enter Edit mode before reconnecting so we can verify CodeMirror continuity across remap!
+    // Enter Edit mode and verify VersionHistoryDialog on a local: note shows the friendly message
+    // without fetching and preserves the mounted CodeMirror editor when closed.
     const reloadedEditor = await enterEditor();
-    const viewBeforeRemap = await getEditorView(reloadedEditor);
-    await vi.waitFor(() =>
-      expect(viewBeforeRemap.state.doc.toString()).toBe("# Offline draft\n\nBody text"),
-    );
+    const viewBeforeDialog = await getEditorView(reloadedEditor);
+    await vi.waitFor(() => expect(viewBeforeDialog.state.doc.toString()).toBe(OFFLINE_DRAFT_TEXT));
 
-    // Also verify VersionHistoryDialog on a local: note shows the friendly message without fetching.
-    server.use(
-      http.get("/api/files/:id/revisions", ({ params }) => {
-        revisionCalls.push(String(params.id));
-        return HttpResponse.json({ revisions: [] });
-      }),
-    );
     pressCmdK();
     const palette = await screen.findByRole("dialog", { name: "Command palette" });
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">version" } });
@@ -213,9 +311,22 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(revisionCalls).toHaveLength(0);
     fireEvent.click(within(vhDialog).getByRole("button", { name: "Close" }));
 
-    // Closing the modal dialog preserves the active editor; place cursor at end.
     const activeEditor = screen.getByRole("region", { name: "Editor" });
-    const cmView = await getEditorView(activeEditor);
+    expect(await getEditorView(activeEditor)).toBe(viewBeforeDialog);
+  });
+
+  it("remaps localId -> realId on reconnect without unmounting CodeMirror and saves the mid-flight edit", async () => {
+    const posts: { parentId: string; name: string; content: string }[] = [];
+    const puts: { id: string; text: string }[] = [];
+
+    await seedOfflineDraft();
+    setOnline(false);
+    mockNetworkOffline();
+    render(<App />);
+
+    const reloadedEditor = await enterEditor();
+    const cmView = await getEditorView(reloadedEditor);
+    await vi.waitFor(() => expect(cmView.state.doc.toString()).toBe(OFFLINE_DRAFT_TEXT));
     act(() => {
       cmView.dispatch({ selection: { anchor: cmView.state.doc.length } });
     });
@@ -246,7 +357,7 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(posts[0]).toEqual({
       parentId: "root-id",
       name: "Untitled.md",
-      content: "# Offline draft\n\nBody text",
+      content: OFFLINE_DRAFT_TEXT,
     });
 
     // Type additional text WHILE the POST is in flight; remap must NOT unmount CodeMirror or drop it!
@@ -269,18 +380,18 @@ describe("local-first structural vault operations (App integration)", () => {
     });
     const cmAfterRemap = await getEditorView(screen.getByRole("region", { name: "Editor" }));
     expect(cmAfterRemap).toBe(cmView);
-    expect(cmAfterRemap.state.doc.toString()).toBe("# Offline draft\n\nBody text + mid-flight");
+    expect(cmAfterRemap.state.doc.toString()).toBe(`${OFFLINE_DRAFT_TEXT} + mid-flight`);
 
     // Pressing Cmd+S after remap saves the mid-flight edit to real-1 with If-Match '"etag-1"'.
     pressSave();
     await vi.waitFor(() =>
-      expect(puts).toEqual([{ id: "real-1", text: "# Offline draft\n\nBody text + mid-flight" }]),
+      expect(puts).toEqual([{ id: "real-1", text: `${OFFLINE_DRAFT_TEXT} + mid-flight` }]),
     );
     await vi.waitFor(async () => {
       expect(await readAllPendingOps()).toHaveLength(0);
       expect(await readPendingWrite("real-1")).toBeUndefined();
       expect(await readCachedFile("real-1")).toEqual({
-        text: "# Offline draft\n\nBody text + mid-flight",
+        text: `${OFFLINE_DRAFT_TEXT} + mid-flight`,
         revision: '"etag-2"',
       });
     });
@@ -288,39 +399,15 @@ describe("local-first structural vault operations (App integration)", () => {
 
   it("cancels offline create folder -> create note -> rename -> move -> delete with 0 network calls on reconnect", async () => {
     const mutations: string[] = [];
-    mockSignedInVault([node("target-dir", "Archive", "folder")]);
-    server.use(
-      http.get("/api/folders/target-dir/children", () => HttpResponse.json({ nodes: [] })),
-      http.post("/api/folders/:id/folders", () => {
-        mutations.push("POST folder");
-        return HttpResponse.json(node("x", "x", "folder"), { status: 201 });
-      }),
-      http.post("/api/folders/:id/files", () => {
-        mutations.push("POST file");
-        return HttpResponse.json(node("x", "x.md", "markdown"), { status: 201 });
-      }),
-      http.patch("/api/folders/:id", () => {
-        mutations.push("PATCH folder");
-        return HttpResponse.json(node("x", "x", "folder"));
-      }),
-      http.patch("/api/files/:id", () => {
-        mutations.push("PATCH file");
-        return HttpResponse.json(node("x", "x.md", "markdown"));
-      }),
-      http.delete("/api/folders/:id", () => {
-        mutations.push("DELETE folder");
-        return new HttpResponse(null, { status: 204 });
-      }),
-      http.delete("/api/files/:id", () => {
-        mutations.push("DELETE file");
-        return new HttpResponse(null, { status: 204 });
-      }),
-    );
-
-    render(<App />);
-    await screen.findByText("Archive");
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await writeCachedFolder("root-id", [node("target-dir", "Archive", "folder")]);
+    await writeCachedFolder("target-dir", []);
 
     setOnline(false);
+    mockNetworkOffline();
+    render(<App />);
+    await screen.findByText("Archive");
 
     // 1. Create folder "Scratch" offline.
     fireEvent.click(screen.getByRole("button", { name: "New folder" }));
@@ -372,6 +459,34 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(screen.getByRole("heading", { name: "No note selected" })).toBeInTheDocument();
 
     // Reconnect: 0 structural mutation requests fire!
+    mockSignedInVault([node("target-dir", "Archive", "folder")]);
+    server.use(
+      http.get("/api/folders/target-dir/children", () => HttpResponse.json({ nodes: [] })),
+      http.post("/api/folders/:id/folders", () => {
+        mutations.push("POST folder");
+        return HttpResponse.json(node("x", "x", "folder"), { status: 201 });
+      }),
+      http.post("/api/folders/:id/files", () => {
+        mutations.push("POST file");
+        return HttpResponse.json(node("x", "x.md", "markdown"), { status: 201 });
+      }),
+      http.patch("/api/folders/:id", () => {
+        mutations.push("PATCH folder");
+        return HttpResponse.json(node("x", "x", "folder"));
+      }),
+      http.patch("/api/files/:id", () => {
+        mutations.push("PATCH file");
+        return HttpResponse.json(node("x", "x.md", "markdown"));
+      }),
+      http.delete("/api/folders/:id", () => {
+        mutations.push("DELETE folder");
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.delete("/api/files/:id", () => {
+        mutations.push("DELETE file");
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
     setOnline(true);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
@@ -379,28 +494,24 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(mutations).toHaveLength(0);
   });
 
-  it("replays offline rename, move, and delete of existing Drive items in strict FIFO order after reload", async () => {
-    const calls: string[] = [];
-    mockSignedInVault([
+  it("queues offline rename, move, and delete of existing Drive items and disables Clear local cache", async () => {
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Notes", "folder"));
+    await writeCachedFolder("root-id", [
       node("dir-work", "Work", "folder"),
       node("doc-1", "alpha.md", "markdown"),
       node("doc-2", "trash-me.md", "markdown"),
     ]);
-    server.use(
-      http.get("/api/folders/dir-work/children", () => HttpResponse.json({ nodes: [] })),
-      http.get("/api/files/doc-1/content", () => contentResponse("# Alpha", '"etag-a1"')),
-      http.get("/api/files/doc-2/content", () => contentResponse("# Bye", '"etag-b1"')),
-    );
-
-    const first = render(<App />);
-    await screen.findByText("alpha.md");
-
-    // Open alpha.md so we can rename it offline.
-    fireEvent.click(screen.getByText("alpha.md"));
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
+    await writeCachedFolder("dir-work", []);
+    await writeCachedFile("doc-1", "# Alpha", '"etag-a1"');
+    await writeCachedFile("doc-2", "# Bye", '"etag-b1"');
+    history.replaceState(null, "", "/?file=doc-1");
 
     setOnline(false);
+    mockNetworkOffline();
+    render(<App />);
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
 
     // Op 1: Rename alpha.md -> renamed.md.
     fireEvent.click(within(preview).getByRole("button", { name: "alpha.md" }));
@@ -442,9 +553,27 @@ describe("local-first structural vault operations (App integration)", () => {
     ).toBeDisabled();
     fireEvent.click(within(settingsDialog).getByRole("button", { name: "Close settings" }));
 
-    // Cold reload offline: all 3 ops persist in Dexie and UI shows optimistic state.
-    first.unmount();
+    // Verify the persisted Dexie contract that the replay phase seeds.
+    const ops = await readAllPendingOps();
+    expect(ops).toHaveLength(OFFLINE_FIFO_OPS.length);
+    for (const [index, expected] of OFFLINE_FIFO_OPS.entries()) {
+      expect(ops[index]).toMatchObject(expected);
+    }
+    const folders = await readAllCachedFolders();
+    expect(folders.find((f) => f.folderId === "root-id")?.nodes.map((n) => n.id)).toEqual([
+      "dir-work",
+    ]);
+    expect(
+      folders.find((f) => f.folderId === "dir-work")?.nodes.map((n) => [n.id, n.name]),
+    ).toEqual([["doc-1", "renamed.md"]]);
+  });
+
+  it("replays offline rename, move, and delete of existing Drive items in strict FIFO order after reload", async () => {
+    const calls: string[] = [];
+    await seedOfflineFifoOps();
+    setOnline(false);
     mockNetworkOffline();
+
     render(<App />);
     expect(await screen.findByRole("region", { name: "Preview" })).toBeInTheDocument();
     expect(screen.queryByText("trash-me.md")).not.toBeInTheDocument();
@@ -478,6 +607,11 @@ describe("local-first structural vault operations (App integration)", () => {
     );
 
     setOnline(true);
+    // Await each replay step in turn: rename, then move, then delete.
+    await vi.waitFor(() => expect(calls.slice(0, 1)).toEqual(["rename:doc-1:renamed.md"]));
+    await vi.waitFor(() =>
+      expect(calls.slice(0, 2)).toEqual(["rename:doc-1:renamed.md", "move:doc-1:dir-work"]),
+    );
     await vi.waitFor(() => {
       expect(calls).toEqual(["rename:doc-1:renamed.md", "move:doc-1:dir-work", "delete:doc-2"]);
     });
@@ -546,10 +680,12 @@ describe("local-first structural vault operations (App integration)", () => {
 
     await vi.waitFor(() => {
       expect(createdFolders).toEqual([{ parentId: "root-id", name: "Daily" }]);
-      expect(createdFiles).toHaveLength(1);
-      expect(createdFiles[0].parentId).toBe("daily-real");
-      expect(createdFiles[0].name).toBe(expectedTodayName);
     });
+    await vi.waitFor(() => {
+      expect(createdFiles).toHaveLength(1);
+    });
+    expect(createdFiles[0].parentId).toBe("daily-real");
+    expect(createdFiles[0].name).toBe(expectedTodayName);
     await vi.waitFor(() => {
       expect(new URLSearchParams(window.location.search).get("file")).toBe("today-real");
     });
@@ -623,14 +759,19 @@ describe("local-first structural vault operations (App integration)", () => {
     setOnline(true);
 
     await vi.waitFor(() => {
+      expect(createdFolders[0]).toEqual({ parentId: "root-id", name: "Journal" });
+    });
+    await vi.waitFor(() => {
       expect(createdFolders).toEqual([
         { parentId: "root-id", name: "Journal" },
         { parentId: "journal-real", name: "Daily" },
       ]);
-      expect(createdFiles).toHaveLength(1);
-      expect(createdFiles[0].parentId).toBe("daily-real");
-      expect(createdFiles[0].name).toBe(expectedTodayName);
     });
+    await vi.waitFor(() => {
+      expect(createdFiles).toHaveLength(1);
+    });
+    expect(createdFiles[0].parentId).toBe("daily-real");
+    expect(createdFiles[0].name).toBe(expectedTodayName);
     await vi.waitFor(() => {
       expect(new URLSearchParams(window.location.search).get("file")).toBe("today-real");
     });
@@ -747,6 +888,9 @@ describe("local-first structural vault operations (App integration)", () => {
     const input = within(region).getByRole("textbox", { name: "File name" });
     fireEvent.change(input, { target: { value: "resolved" } });
     fireEvent.keyDown(input, { key: "Enter" });
+    expect(
+      await within(region).findByRole("heading", { level: 2, name: "resolved.md" }),
+    ).toBeInTheDocument();
 
     await vi.waitFor(() => {
       expect(posts).toEqual([
@@ -947,5 +1091,141 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(unexpectedMutations).toHaveLength(0);
     expect(await readAllPendingOps()).toHaveLength(0);
     expect(await readPendingWrite("doc-a")).toBeUndefined();
+  });
+
+  it("remaps an S3 note ID when renaming a note with unsaved offline edits", async () => {
+    const serverFiles = new Map<string, { name: string; text: string; etag: string }>([
+      ["doc-1", { name: "draft.md", text: "# Original", etag: '"etag-1"' }],
+    ]);
+    const events: string[] = [];
+
+    const registerS3Handlers = () => {
+      server.use(
+        http.get("/api/session", () =>
+          HttpResponse.json({
+            email: "owner@example.com",
+            backend: "s3",
+            capabilities: {
+              revisions: false,
+              thumbnails: false,
+              fullTextSearch: false,
+              tags: false,
+              trash: false,
+              changes: "snapshot",
+            },
+          }),
+        ),
+        http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+        http.get("/api/folders/root-id/children", () =>
+          HttpResponse.json({
+            nodes: Array.from(serverFiles.entries(), ([id, file]) =>
+              node(id, file.name, "markdown"),
+            ),
+          }),
+        ),
+        http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "t1" })),
+        http.get("/api/changes", () =>
+          HttpResponse.json({ nextPageToken: "t1", hasMore: false, changes: [] }),
+        ),
+        http.get("/api/files/:id/content", ({ params }) => {
+          const file = serverFiles.get(String(params.id));
+          if (file === undefined) {
+            return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+          }
+          return contentResponse(file.text, file.etag);
+        }),
+        http.patch("/api/files/:id", async ({ params, request }) => {
+          const oldId = String(params.id);
+          const existing = serverFiles.get(oldId);
+          if (existing === undefined) {
+            return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+          }
+          const body = (await request.json()) as { name?: string };
+          const nextName = body.name ?? existing.name;
+          const nextId = oldId === "doc-1" ? "doc-2" : oldId;
+          events.push(`PATCH ${oldId}->${nextId}`);
+          serverFiles.delete(oldId);
+          serverFiles.set(nextId, { ...existing, name: nextName });
+          return HttpResponse.json(node(nextId, nextName, "markdown"), {
+            status: 200,
+            headers: { ETag: existing.etag },
+          });
+        }),
+        http.put("/api/files/:id/content", async ({ params, request }) => {
+          const id = String(params.id);
+          events.push(`PUT ${id}`);
+          const existing = serverFiles.get(id);
+          if (existing === undefined) {
+            return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+          }
+          if (request.headers.get("if-match") !== existing.etag) {
+            return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+          }
+          const nextText = await request.text();
+          const nextEtag = '"etag-2"';
+          serverFiles.set(id, { ...existing, text: nextText, etag: nextEtag });
+          return new HttpResponse(null, { status: 204, headers: { ETag: nextEtag } });
+        }),
+      );
+    };
+
+    registerS3Handlers();
+    history.replaceState(null, "", "/?file=doc-1");
+    render(<App />);
+
+    const editorRegion = await enterEditor();
+    const view = await getEditorView(editorRegion);
+    expect(view.state.doc.toString()).toBe("# Original");
+
+    // Go offline, edit the note, and rename it before reconnecting.
+    setOnline(false);
+    mockNetworkOffline();
+
+    act(() => {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "# Edited offline" },
+      });
+    });
+    pressSave();
+
+    await vi.waitFor(async () => {
+      const pending = await readPendingWrite("doc-1");
+      expect(pending?.text).toBe("# Edited offline");
+    });
+
+    fireEvent.click(within(editorRegion).getByRole("button", { name: "draft.md" }));
+    const renameInput = within(editorRegion).getByRole("textbox");
+    fireEvent.change(renameInput, { target: { value: "renamed" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+
+    await vi.waitFor(async () => {
+      const ops = await readAllPendingOps();
+      expect(ops.some((op) => op.kind === "rename_file" && op.targetId === "doc-1")).toBe(true);
+    });
+
+    // Re-enter the editor while still offline so the active editor session stays mounted across
+    // the reconnect ID remap (clicking the header title exits edit mode by design).
+    await enterEditor();
+
+    // Reconnect: PATCH moves doc-1 -> doc-2, then the pending edit flushes to doc-2.
+    registerS3Handlers();
+    setOnline(true);
+
+    await vi.waitFor(() => {
+      expect(serverFiles.get("doc-2")?.text).toBe("# Edited offline");
+    });
+    expect(serverFiles.has("doc-1")).toBe(false);
+    expect(events).toEqual(["PATCH doc-1->doc-2", "PUT doc-2"]);
+    expect(new URLSearchParams(window.location.search).get("file")).toBe("doc-2");
+
+    // Open tab stayed in the editor with the edited text intact.
+    const liveView = await getEditorView(screen.getByRole("region", { name: "Editor" }));
+    expect(liveView.state.doc.toString()).toBe("# Edited offline");
+
+    await vi.waitFor(async () => {
+      expect(await readPendingWrite("doc-1")).toBeUndefined();
+      expect(await readPendingWrite("doc-2")).toBeUndefined();
+      expect(await readAllPendingOps()).toHaveLength(0);
+    });
   });
 });

@@ -434,4 +434,99 @@ describe("SyncQueue unit tests", () => {
     expect(second).toEqual([{ id: "tpl-1", name: "Daily.md", text: "# {{date}}\n" }]);
     expect(fetches).toBe(1);
   });
+
+  describe("saveAndSettle", () => {
+    it("returns synced after a successful PUT and clears the outbox", async () => {
+      const { queue } = makeQueue();
+      const puts: { ifMatch: string | null; text: string }[] = [];
+
+      server.use(
+        http.put("/api/files/settle-ok/content", async ({ request }) => {
+          puts.push({ ifMatch: request.headers.get("If-Match"), text: await request.text() });
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+        }),
+      );
+
+      const state = await queue.saveAndSettle("settle-ok", "updated", '"etag-1"', "original");
+      expect(state).toEqual({ status: "synced" });
+      expect(puts).toEqual([{ ifMatch: '"etag-1"', text: "updated" }]);
+      expect(await readPendingWrite("settle-ok")).toBeUndefined();
+      queue.dispose();
+    });
+
+    it("returns a conflict error without overwriting when 412 has a changed remote", async () => {
+      const { queue } = makeQueue();
+      const puts: { ifMatch: string | null; text: string }[] = [];
+
+      server.use(
+        http.put("/api/files/settle-conflict/content", async ({ request }) => {
+          puts.push({ ifMatch: request.headers.get("If-Match"), text: await request.text() });
+          return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+        }),
+        http.get("/api/files/settle-conflict/content", () =>
+          contentResponse("edited elsewhere", '"etag-2"'),
+        ),
+      );
+
+      const state = await queue.saveAndSettle(
+        "settle-conflict",
+        "local rewrite",
+        '"etag-1"',
+        "original",
+      );
+      expect(state.status).toBe("error");
+      if (state.status === "error") {
+        expect(state.error).toBeInstanceOf(ApiError);
+        expect((state.error as ApiError).status).toBe(412);
+      }
+      expect(puts).toEqual([{ ifMatch: '"etag-1"', text: "local rewrite" }]);
+      queue.dispose();
+    });
+
+    it("rebases and returns synced when 412 remote still matches baseText", async () => {
+      const { queue } = makeQueue();
+      const puts: { ifMatch: string | null; text: string }[] = [];
+
+      server.use(
+        http.put("/api/files/settle-rebase/content", async ({ request }) => {
+          puts.push({ ifMatch: request.headers.get("If-Match"), text: await request.text() });
+          if (puts.length === 1) {
+            return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+          }
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-3"' } });
+        }),
+        http.get("/api/files/settle-rebase/content", () => contentResponse("original", '"etag-2"')),
+      );
+
+      const state = await queue.saveAndSettle("settle-rebase", "rewritten", '"etag-1"', "original");
+      expect(state).toEqual({ status: "synced" });
+      expect(puts).toEqual([
+        { ifMatch: '"etag-1"', text: "rewritten" },
+        { ifMatch: '"etag-2"', text: "rewritten" },
+      ]);
+      expect(await readPendingWrite("settle-rebase")).toBeUndefined();
+      queue.dispose();
+    });
+
+    it("settles with pending when offline and error (keeping outbox) on server failure", async () => {
+      const { queue } = makeQueue();
+
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      const offlineState = await queue.saveAndSettle("settle-off", "next", '"etag-1"', "orig");
+      expect(offlineState).toEqual({ status: "pending" });
+      expect(queue.hasPendingForFile("settle-off")).toBe(true);
+
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      server.use(
+        http.put("/api/files/settle-500/content", () =>
+          HttpResponse.json({ code: "upstream", message: "Boom" }, { status: 500 }),
+        ),
+      );
+      const errState = await queue.saveAndSettle("settle-500", "next", '"etag-1"', "orig");
+      expect(errState.status).toBe("error");
+      expect(queue.hasPendingForFile("settle-500")).toBe(true);
+      expect(await readPendingWrite("settle-500")).toMatchObject({ text: "next" });
+      queue.dispose();
+    });
+  });
 });

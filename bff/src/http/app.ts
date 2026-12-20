@@ -16,11 +16,14 @@ import {
   productionGoogleUrls,
   type Config,
   type GoogleUrls,
+  type IdentityMode,
 } from "../application/config.ts";
+import { makeOidcCache } from "../application/oidc.ts";
 import {
   AppConfig,
   CookieSealer,
   Entropy,
+  OidcCache,
   ResponseSink,
   StateStore,
   Upstream,
@@ -181,6 +184,8 @@ export interface Deps {
   readonly fetch: FetchFn;
   readonly entropy: Entropy["Service"];
   readonly google?: GoogleUrls;
+  /** Test seam overriding the derived identity mode for OIDC route tests. */
+  readonly identity?: IdentityMode;
 }
 
 type Env = Readonly<Record<string, unknown>>;
@@ -202,6 +207,7 @@ export const makeFetch = (deps: Deps) => {
   const cache = new WeakMap<Env, Prepared>();
   const upstream = fetchUpstream(deps.fetch);
   const google = deps.google ?? productionGoogleUrls;
+  const oidcCache = makeOidcCache();
 
   const prepare = (env: Env): Prepared => {
     const cached = cache.get(env);
@@ -213,7 +219,10 @@ export const makeFetch = (deps: Deps) => {
     const prepared: Prepared = parsed.ok
       ? {
           ok: true,
-          config: parsed.config,
+          config:
+            deps.identity === undefined
+              ? parsed.config
+              : { ...parsed.config, identity: deps.identity },
           sealer: importKeyring(parsed.config.keys).then(makeCookieSealer),
           stateStore: stateStoreFromEnv(env),
         }
@@ -242,6 +251,7 @@ export const makeFetch = (deps: Deps) => {
       Context.add(CookieSealer, await prepared.sealer),
       Context.add(ResponseSink, makeSink(recorded)),
       Context.add(StateStore, prepared.stateStore),
+      Context.add(OidcCache, oidcCache),
     );
     const response = await app.handler(request, context);
     return withSecurityHeaders(applySink(response, recorded));

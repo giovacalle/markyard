@@ -39,7 +39,8 @@ Architecture Decision Records live in [`docs/adr/`](docs/adr/):
 - [ADR 0003](docs/adr/0003-bff-on-cloudflare-workers-with-effect-v4.md) — TypeScript + Effect v4 BFF on Cloudflare Workers
 - [ADR 0005](docs/adr/0005-second-host-node-24-in-docker.md) — A second host: Node 24 in Docker
 - [ADR 0006](docs/adr/0006-fence-plugins-and-user-plugin-sandbox.md) — Fence plugins from an internal registry; user plugins only in a sandboxed iframe
-- [ADR 0007](docs/adr/0007-user-plugins-sandbox-and-approvals.md) — User fence plugins: opaque-origin sandbox, CSP, and hash-pinned approvals
+- [ADR 0007](docs/adr/0007-vault-storage-behind-a-vaultstore-port.md) — Vault storage behind a `VaultStore` port; separate identity and mandatory conditional writes
+- [ADR 0009](docs/adr/0009-user-plugins-sandbox-and-approvals.md) — User fence plugins: opaque-origin sandbox, CSP, and hash-pinned approvals
 
 User guides (writing, wikilinks, queries, templates, Custom CSS, shortcuts, sync) live at [markyard.giova.dev/docs](https://markyard.giova.dev/docs).
 
@@ -133,7 +134,7 @@ Exactly two setups can sign in:
 
 ### Optional state sync
 
-Set `STATE_DB_FILE=/data/markyard.db` in `.env.docker` and run `docker compose up -d`. The file lives in the `markyard-data` volume, so it survives restarts and upgrades; **Settings** then shows sync as *Active*. It stores UI preferences only, never note contents. `docker compose down -v` deletes the volume.
+Set `STATE_DB_FILE=/data/markyard.db` in `.env.docker` and run `docker compose up -d`. The file lives in the `markyard-data` volume, so it survives restarts and upgrades; **Settings** then shows sync as *Active*. It stores UI preferences and (for OpenID Connect sessions) the per-account session epoch, never note contents. `docker compose down -v` deletes the volume.
 
 ### Upgrade
 

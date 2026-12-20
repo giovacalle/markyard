@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
+import type { ComponentProps } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
@@ -87,7 +88,7 @@ function showSection(dialog: HTMLElement, name: string) {
   fireEvent.click(within(dialog).getByRole("tab", { name }));
 }
 
-function renderSettings() {
+function renderSettings(overrides: Partial<ComponentProps<typeof SettingsDialog>> = {}) {
   render(
     <SettingsDialog
       open
@@ -101,14 +102,17 @@ function renderSettings() {
       onPinVaultChange={vi.fn()}
       pendingSyncCount={0}
       onClearCache={vi.fn(async () => {})}
+      {...overrides}
     />,
   );
   return screen.getByRole("dialog", { name: "Settings" });
 }
 
 /** The dialog moves focus into itself after opening; wait for that before steering focus. */
-async function renderSettledSettings() {
-  const dialog = renderSettings();
+async function renderSettledSettings(
+  overrides: Partial<ComponentProps<typeof SettingsDialog>> = {},
+) {
+  const dialog = renderSettings(overrides);
   await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body));
   return dialog;
 }
@@ -577,6 +581,78 @@ describe("Settings dialog", () => {
     await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(listings).toBe(2);
+  });
+
+  it("moves focus into the Clear local cache confirm and restores it to the trigger", async () => {
+    let resolveClear!: () => void;
+    const onClearCache = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClear = resolve;
+        }),
+    );
+    const dialog = await renderSettledSettings({ onClearCache });
+    showSection(dialog, "Sync & Storage");
+
+    // Opening confirm moves focus to Cancel instead of dropping to body.
+    const trigger = within(dialog).getByRole("button", { name: "Clear local cache" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const confirm = within(dialog).getByRole("group", {
+      name: "Confirm clearing the local cache",
+    });
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
+
+    // Cancelling returns focus to the trigger button.
+    fireEvent.click(cancel);
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Clear local cache" }),
+    );
+
+    // Confirming returns focus to the trigger button once onClearCache resolves.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", { name: "Confirm clearing the local cache" }),
+      ).getByRole("button", { name: "Clear cache" }),
+    );
+    act(() => {
+      resolveClear();
+    });
+    expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Clear local cache" }),
+    );
+  });
+
+  it("does not steal focus when focus moves outside Local cache while clearing", async () => {
+    let resolveClear!: () => void;
+    const onClearCache = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClear = resolve;
+        }),
+    );
+    const dialog = await renderSettledSettings({ onClearCache });
+    showSection(dialog, "Sync & Storage");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", { name: "Confirm clearing the local cache" }),
+      ).getByRole("button", { name: "Clear cache" }),
+    );
+
+    const offlineSwitch = within(dialog).getByRole("switch", { name: "Offline vault" });
+    offlineSwitch.focus();
+    expect(document.activeElement).toBe(offlineSwitch);
+
+    act(() => {
+      resolveClear();
+    });
+    expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
+    expect(document.activeElement).toBe(offlineSwitch);
   });
 
   it("controls custom CSS via the Appearance switch and Styles folder and shows all status states", async () => {
@@ -1106,6 +1182,214 @@ describe("folder picker", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Reset daily notes folder" }));
     expect(getSettings().dailyNotesFolder).toBe("");
     expect(daily).toHaveValue("");
+  });
+
+  it("exposes Convert legacy links and Repair links in Settings > Vault with confirm and aria-live summary", async () => {
+    const noteContents = new Map<string, { text: string; etag: string }>([
+      [
+        "a-id",
+        {
+          text: "# Notes\n\n![legacy](/api/files/img-1/blob)\n![fallback](pixel.png)\n",
+          etag: '"e1"',
+        },
+      ],
+    ]);
+    const puts: string[] = [];
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [node("att-id", "_attachments", "folder"), node("notes-id", "Docs", "folder")],
+        }),
+      ),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "att-id", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "notes-id", name: "Docs", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [{ id: "a-id", name: "Guide.md", parentId: "notes-id", modifiedTime: MODIFIED }],
+          images: [{ id: "img-1", name: "pixel.png", parentId: "att-id", modifiedTime: MODIFIED }],
+          truncated: false,
+        }),
+      ),
+      http.get("/api/files/a-id/content", () => {
+        const entry = noteContents.get("a-id")!;
+        return new HttpResponse(entry.text, {
+          headers: { "Content-Type": "application/octet-stream", ETag: entry.etag },
+        });
+      }),
+      http.put("/api/files/a-id/content", async ({ request }) => {
+        const text = await request.text();
+        puts.push(text);
+        const nextEtag = `"e${puts.length + 1}"`;
+        noteContents.set("a-id", { text, etag: nextEtag });
+        return new HttpResponse(null, { status: 204, headers: { ETag: nextEtag } });
+      }),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /Docs/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    // Inline confirm for Convert legacy links.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    const confirmConvert = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    fireEvent.click(within(confirmConvert).getByRole("button", { name: "Convert links" }));
+
+    const status = await within(dialog).findByTestId("link-maintenance-status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/Converted 1 link in 1 note/i);
+    });
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toContain("![legacy](../_attachments/pixel.png)");
+
+    // Second run changes nothing.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    const confirmAgain = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    fireEvent.click(within(confirmAgain).getByRole("button", { name: "Convert links" }));
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/No legacy links needed conversion/i);
+    });
+    expect(puts).toHaveLength(1);
+
+    // Inline confirm for Repair links.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Repair links" }));
+    const confirmRepair = within(dialog).getByRole("group", {
+      name: "Confirm repairing attachment links",
+    });
+    fireEvent.click(within(confirmRepair).getByRole("button", { name: "Repair now" }));
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/Repaired 1 link in 1 note/i);
+    });
+    expect(puts).toHaveLength(2);
+    expect(puts[1]).toContain("![fallback](../_attachments/pixel.png)");
+
+    // Going offline disables both actions.
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(within(dialog).getByRole("button", { name: "Convert legacy links" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Repair links" })).toBeDisabled();
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+  });
+
+  it("uses AA-contrast amber confirm buttons in LinkMaintenance", async () => {
+    vault();
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
+    );
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    const confirmConvert = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    const convertConfirm = within(confirmConvert).getByRole("button", { name: "Convert links" });
+    expect(convertConfirm).toHaveClass("bg-amber-700", "hover:bg-amber-800");
+    expect(convertConfirm).not.toHaveClass("bg-amber-600");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Repair links" }));
+    const confirmRepair = within(dialog).getByRole("group", {
+      name: "Confirm repairing attachment links",
+    });
+    const repairConfirm = within(confirmRepair).getByRole("button", { name: "Repair now" });
+    expect(repairConfirm).toHaveClass("bg-amber-700", "hover:bg-amber-800");
+    expect(repairConfirm).not.toHaveClass("bg-amber-600");
+  });
+
+  it("moves focus into LinkMaintenance confirm groups and restores it to the trigger", async () => {
+    vault();
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
+    );
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    // Convert: opening confirm moves focus to Cancel instead of dropping to body.
+    const convertTrigger = within(dialog).getByRole("button", { name: "Convert legacy links" });
+    convertTrigger.focus();
+    fireEvent.click(convertTrigger);
+    const confirmConvert = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    const convertCancel = within(confirmConvert).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(convertCancel);
+
+    // Cancelling returns focus to the trigger button.
+    fireEvent.click(convertCancel);
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Convert legacy links" }),
+    );
+
+    // Running convert returns focus to the trigger button once finished.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", {
+          name: "Confirm converting legacy attachment links",
+        }),
+      ).getByRole("button", { name: "Convert links" }),
+    );
+    const status = await within(dialog).findByTestId("link-maintenance-status");
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/No legacy links needed conversion/i);
+    });
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Convert legacy links" }),
+    );
+
+    // Repair: opening confirm moves focus to Cancel, cancel and completion restore Repair links.
+    const repairTrigger = within(dialog).getByRole("button", { name: "Repair links" });
+    repairTrigger.focus();
+    fireEvent.click(repairTrigger);
+    const confirmRepair = within(dialog).getByRole("group", {
+      name: "Confirm repairing attachment links",
+    });
+    const repairCancel = within(confirmRepair).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(repairCancel);
+
+    fireEvent.click(repairCancel);
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Repair links" }),
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Repair links" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", {
+          name: "Confirm repairing attachment links",
+        }),
+      ).getByRole("button", { name: "Repair now" }),
+    );
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/No fallback image links needed repair/i);
+    });
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Repair links" }),
+    );
   });
 });
 

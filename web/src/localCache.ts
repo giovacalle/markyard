@@ -1,11 +1,17 @@
 import type { QueryClient } from "@tanstack/react-query";
 import Dexie, { type EntityTable, type Table } from "dexie";
-import { isUnauthenticated, type DriveNode, type Session } from "./api";
+import {
+  isUnauthenticated,
+  type DriveNode,
+  type Session,
+  type VaultImageEntry,
+  type VaultIndex,
+} from "./api";
 import { clearCloudStateStamp } from "./cloudStateStamp";
 import { clearCachedImages } from "./imageCache";
 import { isLocalId, makeOpId } from "./localIds";
 import { resetSettings } from "./settings";
-import { childrenKey } from "./treeCache";
+import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 
 /**
  * Timestamp in the past used when seeding React Query from IndexedDB so cached data renders
@@ -57,9 +63,21 @@ export interface CachedCustomCss {
   updatedAt: number;
 }
 
-type MetaRow = CachedAccount | CachedChangesState | CachedVaultState | CachedCustomCss;
+/** Whole-vault index (folders, markdown notes, images) cached for offline attachment resolution. */
+export interface CachedVaultIndex {
+  key: "vaultIndex";
+  index: VaultIndex;
+  updatedAt: number;
+}
 
-const ACCOUNT_SCOPED_META_KEYS = ["changes", "vault", "customCss"] as const;
+type MetaRow =
+  | CachedAccount
+  | CachedChangesState
+  | CachedVaultState
+  | CachedCustomCss
+  | CachedVaultIndex;
+
+const ACCOUNT_SCOPED_META_KEYS = ["changes", "vault", "customCss", "vaultIndex"] as const;
 
 let customCssCacheGeneration = 0;
 
@@ -306,6 +324,68 @@ export function writeVaultState(state: Omit<CachedVaultState, "key" | "updatedAt
       await db.meta.put({ key: "vault", ...state, updatedAt: Date.now() });
     });
   }, undefined);
+}
+
+export function readCachedVaultIndex(): Promise<VaultIndex | undefined> {
+  return safe(async (db) => {
+    const row = (await db.meta.get("vaultIndex")) as CachedVaultIndex | undefined;
+    return row?.index;
+  }, undefined);
+}
+
+/** Persists the raw remote vault index; a no-op once the account row is gone. */
+export function writeCachedVaultIndex(index: VaultIndex): Promise<void> {
+  return safe(async (db) => {
+    await db.transaction("rw", db.meta, async () => {
+      if ((await db.meta.get("account")) === undefined) {
+        return;
+      }
+      await db.meta.put({ key: "vaultIndex", index, updatedAt: Date.now() });
+    });
+  }, undefined);
+}
+
+/** Updates the persisted vault index in place when one is cached for the active account. */
+export function updateCachedVaultIndex(update: (index: VaultIndex) => VaultIndex): Promise<void> {
+  return safe(async (db) => {
+    await db.transaction("rw", db.meta, async () => {
+      if ((await db.meta.get("account")) === undefined) {
+        return;
+      }
+      const row = (await db.meta.get("vaultIndex")) as CachedVaultIndex | undefined;
+      if (row === undefined) {
+        return;
+      }
+      const next = update(row.index);
+      if (next === row.index) {
+        return;
+      }
+      await db.meta.put({ key: "vaultIndex", index: next, updatedAt: Date.now() });
+    });
+  }, undefined);
+}
+
+/** Upserts an uploaded image entry in the persisted vault index when one is cached. */
+export function upsertCachedVaultIndexImage(entry: VaultImageEntry): Promise<void> {
+  return updateCachedVaultIndex((index) => {
+    const existing = index.images ?? [];
+    return {
+      ...index,
+      images: [...existing.filter((img) => img.id !== entry.id), entry],
+    };
+  });
+}
+
+/** Removes a deleted image entry from the persisted vault index when one is cached. */
+export function removeCachedVaultIndexImage(id: string): Promise<void> {
+  return updateCachedVaultIndex((index) =>
+    index.images === undefined
+      ? index
+      : {
+          ...index,
+          images: index.images.filter((img) => img.id !== id),
+        },
+  );
 }
 
 /** When each cached note was stored locally, by file id (no note text is loaded). */
@@ -1863,6 +1943,116 @@ export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLoc
   }, fallback);
 }
 
+export interface RemapItemIdResult {
+  hasOutbox: boolean;
+  hasFollowUpRename: boolean;
+  displayNode: DriveNode;
+  rewrittenOps: PendingOp[];
+}
+
+/**
+ * Atomically remaps an existing item's ID (for example after an S3 copy+delete rename or move)
+ * across `folders`, `files`, `outbox`, and `ops` in a single Dexie `rw` transaction.
+ * Any pending outbox entry is moved unchanged (preserving its text and base revision).
+ */
+export function remapItemIdInDb(
+  oldId: string,
+  node: DriveNode,
+  options?: { completedOpId?: string; revision?: string },
+): Promise<RemapItemIdResult> {
+  const fallback: RemapItemIdResult = {
+    hasOutbox: false,
+    hasFollowUpRename: false,
+    displayNode: node,
+    rewrittenOps: [],
+  };
+
+  return safe(async (db) => {
+    return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
+      const now = Date.now();
+      const completedOpId = options?.completedOpId;
+      const revision = options?.revision;
+
+      // 1. Delete completed op (if any) and rewrite remaining ops referencing `oldId`.
+      const allOps = await db.ops.orderBy("seq").toArray();
+      let latestFollowUpRename: string | undefined;
+      for (const op of allOps) {
+        if (completedOpId !== undefined && op.opId === completedOpId) {
+          if (op.seq !== undefined) {
+            await db.ops.delete(op.seq);
+          }
+          continue;
+        }
+        if (op.targetId === oldId && (op.kind === "rename_file" || op.kind === "rename_folder")) {
+          latestFollowUpRename = op.name;
+        }
+        const rewritten = rewriteOpIdReferences(op, oldId, node.id);
+        if (rewritten !== op) {
+          await db.ops.put(rewritten);
+        }
+      }
+
+      const hasFollowUpRename = latestFollowUpRename !== undefined;
+      const displayNode: DriveNode = hasFollowUpRename
+        ? { ...node, name: latestFollowUpRename! }
+        : node;
+
+      // 2. Rewrite `db.folders` listings referencing `oldId`.
+      const cachedFolders = await db.folders.toArray();
+      for (const folder of cachedFolders) {
+        if (folder.folderId === oldId) {
+          continue;
+        }
+        if (folder.nodes.some((n) => n.id === oldId)) {
+          const deduped: DriveNode[] = [];
+          let inserted = false;
+          for (const n of folder.nodes) {
+            if (n.id === oldId || n.id === node.id) {
+              if (!inserted) {
+                deduped.push(displayNode);
+                inserted = true;
+              }
+            } else {
+              deduped.push(n);
+            }
+          }
+          await db.folders.put({ folderId: folder.folderId, nodes: deduped, updatedAt: now });
+        }
+      }
+
+      // 3. Move `db.files[oldId]` -> `db.files[node.id]` and `db.outbox[oldId]` -> `db.outbox[node.id]`.
+      let hasOutbox = false;
+      if (node.kind !== "folder") {
+        const outbox = await db.outbox.get(oldId);
+        if (outbox !== undefined) {
+          hasOutbox = true;
+          await db.outbox.delete(oldId);
+          await db.outbox.put({ ...outbox, fileId: node.id });
+        }
+        const cachedFile = await db.files.get(oldId);
+        if (cachedFile !== undefined) {
+          await db.files.delete(oldId);
+          await db.files.put({
+            ...cachedFile,
+            fileId: node.id,
+            revision:
+              !hasOutbox && revision && revision.length > 0 ? revision : cachedFile.revision,
+            updatedAt: now,
+          });
+        }
+      }
+
+      const rewrittenOps = await db.ops.orderBy("seq").toArray();
+      return {
+        hasOutbox,
+        hasFollowUpRename,
+        displayNode,
+        rewrittenOps,
+      };
+    });
+  }, fallback);
+}
+
 /** Restores a locally deleted file back into IndexedDB (`folders` and `files`) on Discard. */
 export function restoreDeletedFileInDb(
   op: Extract<PendingOp, { kind: "delete_file" }>,
@@ -2168,9 +2358,10 @@ export async function hydrateQueryClient(
     seedIfEmpty(["root"], account.root);
   }
 
-  const [folders, file] = await Promise.all([
+  const [folders, file, vaultIndex] = await Promise.all([
     readAllCachedFolders(),
     openFileId !== null ? readCachedFile(openFileId) : Promise.resolve(undefined),
+    readCachedVaultIndex(),
   ]);
 
   if (options?.isStale?.() === true || isMismatched(account.email)) {
@@ -2182,6 +2373,9 @@ export async function hydrateQueryClient(
   }
   if (openFileId !== null && file !== undefined) {
     seedIfEmpty(["files", openFileId, "content"], file);
+  }
+  if (vaultIndex !== undefined) {
+    seedIfEmpty(VAULT_INDEX_KEY, vaultIndex);
   }
 
   return session;

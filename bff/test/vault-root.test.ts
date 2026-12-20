@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { FakeD1 } from "./support/fake-d1.ts";
 import {
+  DRIVE_SESSION_FIELDS,
   EMAIL,
   FakeGoogle,
   get,
@@ -68,13 +69,21 @@ const sealedOf = async (res: Response) => unsealWith(KEYS_1, sessionCookieOf(res
 describe("GET /api/session vault setup", () => {
   it("asks_for_vault_setup_without_a_session_root", async () => {
     const res = await send(get("/api/session", { cookie: await cookieFor() }));
-    expect(await res.json()).toEqual({ email: EMAIL, needsVaultSetup: true });
+    expect(await res.json()).toEqual({
+      email: EMAIL,
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
   });
 
   it("ignores_legacy_root_folder_id_env_var", async () => {
     const env = testEnv({ ROOT_FOLDER_ID: "legacy-root" });
     const sessionRes = await send(get("/api/session", { cookie: await cookieFor() }), { env });
-    expect(await sessionRes.json()).toEqual({ email: EMAIL, needsVaultSetup: true });
+    expect(await sessionRes.json()).toEqual({
+      email: EMAIL,
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
 
     const rootRes = await send(get("/api/root", { cookie: await cookieFor() }), { env });
     expect(rootRes.status).toBe(400);
@@ -86,7 +95,7 @@ describe("GET /api/session vault setup", () => {
 
   it("an_own_root_needs_no_setup_and_rewrites_no_cookie", async () => {
     const res = await send(get("/api/session", { cookie: await cookieFor("vault-1") }));
-    expect(await res.json()).toEqual({ email: EMAIL });
+    expect(await res.json()).toEqual({ email: EMAIL, ...DRIVE_SESSION_FIELDS });
     expect(sessionCookieOf(res)).toBeUndefined();
   });
 
@@ -96,7 +105,7 @@ describe("GET /api/session vault setup", () => {
     const res = await send(get("/api/session", { cookie: await cookieFor() }), {
       stateDb: db,
     });
-    expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true });
+    expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true, ...DRIVE_SESSION_FIELDS });
     expect(await sealedOf(res)).toEqual({
       ...storedSession(NOW + 3600),
       rootFolderId: "vault-2",
@@ -113,7 +122,7 @@ describe("GET /api/session vault setup", () => {
       const res = await send(get("/api/session", { cookie: await cookieFor(own) }), {
         stateDb: db,
       });
-      expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true });
+      expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true, ...DRIVE_SESSION_FIELDS });
       expect(sessionCookieOf(res)).toBeUndefined();
     }
   });
@@ -395,7 +404,12 @@ describe("account isolation", () => {
       env,
       stateDb: db,
     });
-    expect(await res.json()).toEqual({ email: OTHER, cloudSync: true, needsVaultSetup: true });
+    expect(await res.json()).toEqual({
+      email: OTHER,
+      cloudSync: true,
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
     expect(sessionCookieOf(res)).toBeUndefined();
   });
 });

@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS session_epoch (
+  email TEXT PRIMARY KEY,
+  epoch INTEGER NOT NULL
+);

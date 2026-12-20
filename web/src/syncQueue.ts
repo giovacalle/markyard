@@ -392,18 +392,12 @@ export class SyncQueue {
     }
   }
 
-  /**
-   * Saves a note locally in IndexedDB immediately and pushes it to Google Drive in the background.
-   */
-  enqueueSave(
+  private queueOutboxWrite(
     fileId: string,
     text: string,
     fallbackRevision: string,
     fallbackBaseText?: string,
-  ): void {
-    if (this.disposed || this.deletedFiles.has(fileId)) {
-      return;
-    }
+  ): { epoch: EpochToken; writePromise: Promise<PendingWrite | undefined> } {
     const synced = this.syncedRevisions.get(fileId);
     const syncedText = this.syncedTexts.get(fileId);
     // Only inherit `syncedRevisions` when the caller has no tag, already names that tag, is
@@ -433,6 +427,27 @@ export class SyncQueue {
       }
       return upsertPendingWrite(fileId, text, revision, baseText);
     });
+    return { epoch, writePromise };
+  }
+
+  /**
+   * Saves a note locally in IndexedDB immediately and pushes it to Google Drive in the background.
+   */
+  enqueueSave(
+    fileId: string,
+    text: string,
+    fallbackRevision: string,
+    fallbackBaseText?: string,
+  ): void {
+    if (this.disposed || this.deletedFiles.has(fileId)) {
+      return;
+    }
+    const { epoch, writePromise } = this.queueOutboxWrite(
+      fileId,
+      text,
+      fallbackRevision,
+      fallbackBaseText,
+    );
     void writePromise.then((written) => {
       if (written === undefined || !this.isCurrent(fileId, epoch)) {
         return;
@@ -450,6 +465,56 @@ export class SyncQueue {
         this.setFileState(fileId, { status: "pending" });
       }
     });
+  }
+
+  /**
+   * Enqueues a save through the normal outbox and awaits its flush cycle, returning the settled
+   * `FileSyncState`: `synced` on upload (including 412 rebase), `error` on conflict or first
+   * failed attempt (keeping any transient failure queued in the outbox), `pending` when offline
+   * or for `local:` files, or `idle` if cancelled/discarded concurrently.
+   */
+  async saveAndSettle(
+    fileId: string,
+    text: string,
+    fallbackRevision: string,
+    fallbackBaseText?: string,
+  ): Promise<FileSyncState> {
+    if (this.disposed || this.deletedFiles.has(fileId)) {
+      return this.getFileState(fileId);
+    }
+    const { epoch, writePromise } = this.queueOutboxWrite(
+      fileId,
+      text,
+      fallbackRevision,
+      fallbackBaseText,
+    );
+    const written = await writePromise;
+    if (written === undefined || !this.isCurrent(fileId, epoch)) {
+      return this.getFileState(fileId);
+    }
+    if (isLocalId(fileId)) {
+      this.setFileState(fileId, { status: "pending" });
+      if (isOnline()) {
+        this.onLocalFileFlush?.(fileId);
+      }
+      return this.getFileState(fileId);
+    }
+    if (!isOnline()) {
+      this.setFileState(fileId, { status: "pending" });
+      return this.getFileState(fileId);
+    }
+    while (this.isCurrent(fileId, epoch) && isOnline()) {
+      await this.flushFile(fileId, { force: true });
+      const state = this.getFileState(fileId);
+      if (state.status === "error" || state.status === "pending") {
+        return state;
+      }
+      const remaining = await readPendingWrite(fileId);
+      if (remaining === undefined) {
+        return this.getFileState(fileId);
+      }
+    }
+    return this.getFileState(fileId);
   }
 
   /**
@@ -513,7 +578,32 @@ export class SyncQueue {
 
       const epoch = this.captureEpoch(fileId);
       const result = await call();
-      if (this.isCurrent(fileId, epoch) && result.revision.length > 0) {
+      const nextId = result.node.id;
+      const idChanged = nextId !== fileId;
+
+      if (idChanged) {
+        this.transferFileId(fileId, nextId);
+        const state = this.states.get(nextId);
+        const hasQueued =
+          state?.status === "pending" || state?.status === "syncing" || state?.status === "error";
+        const prevContent = this.queryClient.getQueryData<{ text: string; revision: string }>([
+          "files",
+          fileId,
+          "content",
+        ]);
+        if (prevContent !== undefined) {
+          const nextRevision =
+            !hasQueued && result.revision.length > 0 ? result.revision : prevContent.revision;
+          this.queryClient.setQueryData(["files", nextId, "content"], {
+            ...prevContent,
+            revision: nextRevision,
+          });
+          this.queryClient.removeQueries({ queryKey: ["files", fileId, "content"], exact: true });
+        }
+        if (!hasQueued && result.revision.length > 0) {
+          this.setSynced(nextId, result.revision, undefined, false);
+        }
+      } else if (this.isCurrent(fileId, epoch) && result.revision.length > 0) {
         const state = this.states.get(fileId);
         const hasQueued =
           state?.status === "pending" || state?.status === "syncing" || state?.status === "error";
@@ -877,6 +967,65 @@ export class SyncQueue {
     if (hasChainedOutbox && isOnline()) {
       void this.flushFile(realId, { force: true });
     }
+  }
+
+  /**
+   * Transfers in-memory tracking from `oldId` to `newId` when a backend rename or move changes the
+   * file's ID, preserving status (a pending note stays pending to flush under `newId`). Idempotent.
+   */
+  transferFileId(oldId: string, newId: string): void {
+    if (this.disposed || oldId === newId) {
+      return;
+    }
+    this.bumpFileEpoch(oldId);
+    this.cancelRetry(oldId);
+    this.fileEpochs.delete(oldId);
+
+    if (this.generations.has(oldId)) {
+      const nextGen = Math.max(this.writeGeneration(oldId), this.writeGeneration(newId)) + 1;
+      this.generations.delete(oldId);
+      this.generations.set(newId, nextGen);
+    }
+
+    const discardVer = this.discardVersions.get(oldId);
+    if (discardVer !== undefined) {
+      this.discardVersions.delete(oldId);
+      this.discardVersions.set(newId, discardVer);
+    }
+
+    const attempts = this.retryAttempts.get(oldId);
+    if (attempts !== undefined) {
+      this.retryAttempts.delete(oldId);
+      this.retryAttempts.set(newId, attempts);
+    }
+
+    if (this.deletedFiles.delete(oldId)) {
+      this.deletedFiles.add(newId);
+    }
+
+    const syncedRev = this.syncedRevisions.get(oldId);
+    if (syncedRev !== undefined) {
+      this.syncedRevisions.delete(oldId);
+      this.syncedRevisions.set(newId, syncedRev);
+    }
+
+    const syncedText = this.syncedTexts.get(oldId);
+    if (syncedText !== undefined) {
+      this.syncedTexts.delete(oldId);
+      this.syncedTexts.set(newId, syncedText);
+    }
+
+    if (this.syncedBySelf.delete(oldId)) {
+      this.syncedBySelf.add(newId);
+    }
+
+    const prevState = this.states.get(oldId);
+    if (prevState !== undefined) {
+      this.states.delete(oldId);
+      this.states.set(newId, prevState);
+    }
+
+    this.emit();
   }
 
   resetAll(): void {

@@ -5,13 +5,15 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import { listFileRevisions } from "../../application/revisions.ts";
 import { Api } from "../api.ts";
-import { accessToken, pathId } from "../request.ts";
+import { pathId, signedInSession, withVault } from "../request.ts";
 
 export const RevisionsLive = HttpApiBuilder.group(Api, "revisions", (handlers) =>
   handlers.handle("listRevisions", () =>
     Effect.gen(function* () {
-      const token = yield* accessToken;
-      return yield* listFileRevisions(token, yield* pathId("/api/files/", "/revisions"));
+      const session = yield* signedInSession;
+      return yield* listFileRevisions(yield* pathId("/api/files/", "/revisions")).pipe(
+        withVault(session),
+      );
     }),
   ),
 );

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { findBacklinks, findHeading, planLinkRewrites } from "./linkIndex";
+import { relativeReference, formatDestination } from "./attachmentResolver";
+import { findBacklinks, findHeading, planLinkRewrites, planMoveLinkRewrites } from "./linkIndex";
+import { resolveNoteLink, rewriteIncomingNoteLinks, rewriteOutgoingNoteLinks } from "./noteLinks";
 import type { VaultDocument } from "./vaultDocuments";
+import type { VaultNote } from "./wikilinks";
 
 const doc = (id: string, name: string, path: string[], text: string): VaultDocument => ({
   id,
@@ -36,6 +39,239 @@ describe("planLinkRewrites", () => {
       ["a", "- see [[Work/Roadmap|the plan]]\n- [[Home/Plan]]\n"],
       ["b", "Intro\r\n  * [[Roadmap#Risks]] matters\r\n"],
     ]);
+  });
+
+  it("rewrites relative note links and combines wikilinks + relative links into a single edit", () => {
+    const docs = [
+      doc("target", "Plan.md", ["Work"], "# Plan\n"),
+      doc("other-plan", "Plan.md", ["Home"], "# Home plan\n"),
+      doc(
+        "only-md",
+        "Notes.md",
+        ["Home"],
+        [
+          '- [work](../Work/Plan.md#Risks "Important")',
+          "- [rooted](/Work/Plan.md)",
+          "- [home](Plan.md)",
+          "- `[code](../Work/Plan.md)`",
+          "```",
+          "[fenced](../Work/Plan.md)",
+          "```",
+        ].join("\n"),
+      ),
+      doc(
+        "both",
+        "Mixed.md",
+        [],
+        "See [[Work/Plan|the plan]] and [md link](Work/Plan.md#Intro).\r\n",
+      ),
+    ];
+
+    const edits = planLinkRewrites("target", "My Roadmap.md", docs, docs);
+    expect(edits.map((e) => [e.doc.id, e.text])).toEqual([
+      [
+        "only-md",
+        [
+          '- [work](<../Work/My Roadmap.md#Risks> "Important")',
+          "- [rooted](</Work/My Roadmap.md>)",
+          "- [home](Plan.md)",
+          "- `[code](../Work/Plan.md)`",
+          "```",
+          "[fenced](../Work/Plan.md)",
+          "```",
+        ].join("\n"),
+      ],
+      ["both", "See [[Work/My Roadmap|the plan]] and [md link](<Work/My Roadmap.md#Intro>).\r\n"],
+    ]);
+  });
+});
+
+describe("planMoveLinkRewrites", () => {
+  it("rewrites incoming relative and rooted note links when a note moves between folders", () => {
+    const docsBefore = [
+      doc("target", "Plan.md", ["Work"], "# Plan\n"),
+      doc("other-plan", "Plan.md", ["Home"], "# Home plan\n"),
+      doc(
+        "sibling",
+        "Sibling.md",
+        ["Work"],
+        "See [plan](Plan.md#Top) and [home](../Home/Plan.md).\n",
+      ),
+      doc("home", "Index.md", ["Home"], "See [work](../Work/Plan.md) and [root](/Work/Plan.md).\n"),
+      doc("code", "Code.md", ["Work"], "`[plan](Plan.md)`"),
+    ];
+    const notesAfter = docsBefore.map((d) =>
+      d.id === "target" ? { ...d, path: ["Archive", "2026"] } : d,
+    );
+
+    const edits = planMoveLinkRewrites("target", docsBefore, docsBefore, notesAfter);
+    expect(edits.map((e) => [e.doc.id, e.text])).toEqual([
+      ["sibling", "See [plan](../Archive/2026/Plan.md#Top) and [home](../Home/Plan.md).\n"],
+      ["home", "See [work](../Archive/2026/Plan.md) and [root](/Archive/2026/Plan.md).\n"],
+    ]);
+  });
+
+  it("property: every relative note link still resolves to the same note after any move or rename", () => {
+    const dirs: Array<readonly string[]> = [[], ["Alpha"], ["Alpha", "Deep"], ["Beta Notes"]];
+    const baseNotes: VaultNote[] = [
+      { id: "n-root", name: "Index.md", path: [] },
+      { id: "n-alpha", name: "Plan.md", path: ["Alpha"] },
+      { id: "n-beta", name: "Plan.md", path: ["Beta Notes"] },
+      { id: "n-spaced", name: "My Spec.md", path: ["Alpha", "Deep"] },
+      { id: "n-solo", name: "Solo.md", path: ["Beta Notes"] },
+    ];
+
+    const extractHref = (md: string): string => {
+      const m = /^\[[^\]]*\]\((<[^>]+>|(?:[^\s()]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)$/.exec(
+        md.trim(),
+      );
+      if (m === null) {
+        throw new Error(`Unexpected markdown link: ${md}`);
+      }
+      return m[1];
+    };
+
+    const buildCandidates = (fromDir: readonly string[], target: VaultNote): string[] => {
+      const segs = [...target.path, target.name];
+      const rel = relativeReference(fromDir, segs);
+      const rooted = `/${segs.join("/")}`;
+      const encodedRel = rel.split("/").map(encodeURIComponent).join("/");
+      return [
+        `[x](${formatDestination(rel)})`,
+        `[x](${formatDestination(`${rel}#Sec`)} "title")`,
+        `[x](${encodedRel})`,
+        `[x](${formatDestination(rooted)})`,
+        `[x](${formatDestination(target.name)})`,
+      ];
+    };
+
+    let checked = 0;
+
+    // 1. Outgoing links when `source` moves to any folder.
+    for (const source of baseNotes) {
+      for (const target of baseNotes) {
+        if (source.id === target.id) {
+          continue;
+        }
+        for (const md of buildCandidates(source.path, target)) {
+          const beforeHref = extractHref(md);
+          const before = resolveNoteLink(beforeHref, baseNotes, source.path);
+          if (before.status !== "resolved") {
+            continue;
+          }
+          for (const toDir of dirs) {
+            const collides = baseNotes.some(
+              (other) =>
+                other.id !== source.id &&
+                other.name.toLowerCase() === source.name.toLowerCase() &&
+                other.path.join("/").toLowerCase() === toDir.join("/").toLowerCase(),
+            );
+            if (collides) {
+              continue;
+            }
+            const notesAfter = baseNotes.map((n) =>
+              n.id === source.id ? { ...n, path: toDir } : n,
+            );
+            const rewritten = rewriteOutgoingNoteLinks(md, {
+              noteId: source.id,
+              fromDir: source.path,
+              toDir,
+              notes: notesAfter,
+            });
+            const after = resolveNoteLink(extractHref(rewritten.text), notesAfter, toDir);
+            expect(
+              after,
+              `outgoing move ${source.id} -> ${toDir.join("/")} md=${md} out=${rewritten.text}`,
+            ).toMatchObject({
+              status: "resolved",
+              note: { id: before.note.id },
+              heading: before.heading,
+            });
+            checked += 1;
+          }
+        }
+      }
+    }
+
+    // 2. Incoming links when `target` moves to any non-colliding folder.
+    for (const target of baseNotes) {
+      for (const toDir of dirs) {
+        const collides = baseNotes.some(
+          (other) =>
+            other.id !== target.id &&
+            other.name.toLowerCase() === target.name.toLowerCase() &&
+            other.path.join("/").toLowerCase() === toDir.join("/").toLowerCase(),
+        );
+        if (collides) {
+          continue;
+        }
+        const notesAfter = baseNotes.map((n) => (n.id === target.id ? { ...n, path: toDir } : n));
+        for (const source of baseNotes) {
+          if (source.id === target.id) {
+            continue;
+          }
+          for (const md of buildCandidates(source.path, target)) {
+            const before = resolveNoteLink(extractHref(md), baseNotes, source.path);
+            if (before.status !== "resolved" || before.note.id !== target.id) {
+              continue;
+            }
+            const rewritten = rewriteIncomingNoteLinks(md, {
+              targetId: target.id,
+              docDir: source.path,
+              notesBefore: baseNotes,
+              notesAfter,
+            });
+            const after = resolveNoteLink(extractHref(rewritten.text), notesAfter, source.path);
+            expect(
+              after,
+              `incoming move ${target.id} -> ${toDir.join("/")} from=${source.id} md=${md} out=${rewritten.text}`,
+            ).toMatchObject({
+              status: "resolved",
+              note: { id: target.id },
+              heading: before.heading,
+            });
+            checked += 1;
+          }
+        }
+      }
+    }
+
+    // 3. Incoming links when `target` is renamed.
+    const newNames = ["Renamed.md", "New Title (v2).md"];
+    for (const target of baseNotes) {
+      for (const newName of newNames) {
+        const notesAfter = baseNotes.map((n) => (n.id === target.id ? { ...n, name: newName } : n));
+        for (const source of baseNotes) {
+          if (source.id === target.id) {
+            continue;
+          }
+          for (const md of buildCandidates(source.path, target)) {
+            const before = resolveNoteLink(extractHref(md), baseNotes, source.path);
+            if (before.status !== "resolved" || before.note.id !== target.id) {
+              continue;
+            }
+            const rewritten = rewriteIncomingNoteLinks(md, {
+              targetId: target.id,
+              docDir: source.path,
+              notesBefore: baseNotes,
+              notesAfter,
+            });
+            const after = resolveNoteLink(extractHref(rewritten.text), notesAfter, source.path);
+            expect(
+              after,
+              `incoming rename ${target.id} -> ${newName} from=${source.id} md=${md} out=${rewritten.text}`,
+            ).toMatchObject({
+              status: "resolved",
+              note: { id: target.id },
+              heading: before.heading,
+            });
+            checked += 1;
+          }
+        }
+      }
+    }
+
+    expect(checked).toBeGreaterThan(400);
   });
 });
 

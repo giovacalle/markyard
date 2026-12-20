@@ -11,7 +11,7 @@ import {
 import { createMenuController, type MenuController } from "@ui-sdk/react/menu";
 import { createTooltipController, Tooltip, TooltipContent } from "@ui-sdk/react/tooltip";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { fetchChildren, fetchVaultIndex, type DriveNode } from "../api";
+import { fetchChildren, type DriveNode } from "../api";
 import { readAllCachedFolders, writeCachedFolder } from "../localCache";
 import { isLocalId } from "../localIds";
 import { type OpsQueue, useOptionalOpsQueue } from "../opsQueue";
@@ -25,8 +25,8 @@ import {
   knownAncestorIds,
   knownFolders,
   relativePath,
-  VAULT_INDEX_KEY,
 } from "../treeCache";
+import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { resolveAttachmentsFolderId } from "../vaultFolders";
 import {
   readExpandedFolders,
@@ -516,17 +516,7 @@ function RootTree({
       }
       if (!indexRequested && queryClient.getQueryData(childrenKey(rootFolderId)) !== undefined) {
         indexRequested = true;
-        queryClient
-          .fetchQuery({
-            queryKey: VAULT_INDEX_KEY,
-            queryFn: async ({ signal }) => {
-              const raw = await fetchVaultIndex(signal);
-              return opsQueue !== null ? opsQueue.overlayVaultIndex(raw) : raw;
-            },
-            staleTime: 60_000,
-            retry: false,
-          })
-          .catch(() => undefined);
+        queryClient.fetchQuery(vaultIndexQueryOptions(opsQueue)).catch(() => undefined);
       }
     };
     const unsubscribe = queryClient.getQueryCache().subscribe(check);

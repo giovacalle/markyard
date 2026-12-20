@@ -125,36 +125,36 @@ describe("User plugins documentation contract (#104)", () => {
     }
   });
 
-  it("documents ADR 0007 as accepted with CSP, approvals, protocol, risks, findings, and rejected options", () => {
-    const adr7 = readRepoDoc("docs/adr/0007-user-plugins-sandbox-and-approvals.md");
+  it("documents ADR 0009 as accepted with CSP, approvals, protocol, risks, findings, and rejected options", () => {
+    const adr9 = readRepoDoc("docs/adr/0009-user-plugins-sandbox-and-approvals.md");
     const sandboxCsp = extractSandboxCspFromHeaders(readRepoDoc("web/public/_headers"));
 
-    expect(adr7).toMatch(/^---\r?\nstatus:\s*accepted\r?\n---/);
-    expect(adr7).toContain(sandboxCsp);
-    expect(adr7).toMatch(/opaque origin/i);
-    expect(adr7).toContain("?noplugins=1");
-    expect(adr7).toContain("rev");
-    expect(adr7).toMatch(/freeze/i);
-    expect(adr7).toMatch(/WebRTC|channels CSP does not cover/i);
-    expect(adr7).toMatch(/location\.href|off-origin navigation/i);
-    expect(adr7).toMatch(/offline/i);
-    expect(adr7).toMatch(/declarative/i);
-    expect(adr7).toContain("markyard:plugin-approval-seen");
+    expect(adr9).toMatch(/^---\r?\nstatus:\s*accepted\r?\n---/);
+    expect(adr9).toContain(sandboxCsp);
+    expect(adr9).toMatch(/opaque origin/i);
+    expect(adr9).toContain("?noplugins=1");
+    expect(adr9).toContain("rev");
+    expect(adr9).toMatch(/freeze/i);
+    expect(adr9).toMatch(/WebRTC|channels CSP does not cover/i);
+    expect(adr9).toMatch(/location\.href|off-origin navigation/i);
+    expect(adr9).toMatch(/offline/i);
+    expect(adr9).toMatch(/declarative/i);
+    expect(adr9).toContain("markyard:plugin-approval-seen");
   });
 
-  it("links ADR 0007 from ADR 0006 under User plugins, later", () => {
+  it("links ADR 0009 from ADR 0006 under User plugins, later", () => {
     const adr6 = readRepoDoc("docs/adr/0006-fence-plugins-and-user-plugin-sandbox.md");
     const start = adr6.indexOf("## User plugins, later");
     expect(start).toBeGreaterThanOrEqual(0);
     const nextHeading = adr6.indexOf("\n## ", start + 1);
     const section = nextHeading === -1 ? adr6.slice(start) : adr6.slice(start, nextHeading);
-    expect(section).toContain("0007-user-plugins-sandbox-and-approvals.md");
+    expect(section).toContain("0009-user-plugins-sandbox-and-approvals.md");
   });
 
-  it("mentions user plugins and links docs/user-plugins.md and ADR 0007 from README.md", () => {
+  it("mentions user plugins and links docs/user-plugins.md and ADR 0009 from README.md", () => {
     const readme = readRepoDoc("README.md");
 
     expect(readme).toContain("docs/user-plugins.md");
-    expect(readme).toContain("docs/adr/0007-user-plugins-sandbox-and-approvals.md");
+    expect(readme).toContain("docs/adr/0009-user-plugins-sandbox-and-approvals.md");
   });
 });

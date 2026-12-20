@@ -29,6 +29,7 @@ import {
   type DriveNode,
   type Revision,
 } from "../api";
+import { useCapabilities } from "../capabilities";
 import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import {
   extractFrontmatterTags,
@@ -43,11 +44,14 @@ import {
   deleteCachedRemoteFile,
   readAllCachedFiles,
   readCachedFile,
+  remapItemIdInDb,
   renameCachedChild,
+  updateCachedVaultIndex,
   writeCachedFile,
   writeCachedRemoteFile,
 } from "../localCache";
 import { isLocalId } from "../localIds";
+import { registerOpenDocument, remapOpenFileId } from "../openDocument";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
 import {
@@ -56,8 +60,16 @@ import {
   useFileSyncState,
   useSyncQueue,
 } from "../syncQueue";
-import { renameChild, useNodeFolderPath, useNodeName } from "../treeCache";
-import type { HeadingItem } from "../commandSearch";
+import {
+  remapNodeId,
+  remappedInIndex,
+  renameChild,
+  useNodeFolderPath,
+  useNodeName,
+} from "../treeCache";
+import { useAttachmentRefs } from "../useAttachmentRefs";
+import type { ImageResolver } from "../attachmentResolver";
+import { remapRecentFile, type HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
 import { CopyRichTextButton } from "./CopyRichTextButton";
 import { IconTooltip } from "./IconTooltip";
@@ -599,6 +611,7 @@ function RenameableTitle({
   startRenameRef: RefObject<(() => void) | null>;
   onRenamed: (node: DriveNode, revision?: string, previousName?: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
   const syncQueue = useSyncQueue();
   const [editing, setEditing] = useState(false);
@@ -614,6 +627,13 @@ function RenameableTitle({
         return { node: res.node, revision: res.revision, previousName };
       }
       const res = await syncQueue.renameFile(fileId, name);
+      if (res.node.id !== fileId) {
+        await remapItemIdInDb(fileId, res.node, { revision: res.revision });
+        remapNodeId(queryClient, fileId, res.node);
+        await updateCachedVaultIndex((index) => remappedInIndex(index, fileId, res.node));
+        remapOpenFileId(fileId, res.node.id);
+        remapRecentFile(fileId, res.node.id);
+      }
       return { node: res.node, revision: res.revision, previousName };
     },
     onSuccess: ({ node, revision, previousName }) => {
@@ -859,6 +879,7 @@ function DocumentSession({
   const frontmatter = useMemo(() => parseFrontmatter(draft), [draft]);
   const editableFrontmatter = useMemo(() => parseFrontmatterEditable(draft), [draft]);
   const split = useMemo(() => splitFrontmatter(draft), [draft]);
+  const attachments = useAttachmentRefs(fileId, draft);
   const isPreview = mode === "preview";
   const editorActive = !isPreview && mergeRemote === null;
   const editorText = rawYamlMode ? draft : split.body;
@@ -1171,6 +1192,27 @@ function DocumentSession({
     [applyWholeNoteEdit],
   );
 
+  // Register this open note so post-move attachment rewrites preserve unsaved edits, update CM6 in
+  // place, and adopt the move's post-PATCH ETag when no earlier write is queued.
+  useEffect(
+    () =>
+      registerOpenDocument(fileId, {
+        getText: () => draftRef.current,
+        applyRewrite: (nextText, overrideRevision) => {
+          if (
+            overrideRevision !== undefined &&
+            overrideRevision.length > 0 &&
+            !syncQueue.hasPendingForFile(fileId)
+          ) {
+            baseRevisionRef.current = overrideRevision;
+            setBase((prev) => ({ ...prev, revision: overrideRevision }));
+          }
+          applyWholeNoteEdit(nextText, false);
+        },
+      }),
+    [fileId, syncQueue, applyWholeNoteEdit],
+  );
+
   const statusText =
     isSyncing || isOpSyncing
       ? "Saving…"
@@ -1194,6 +1236,7 @@ function DocumentSession({
   const hasLocalWork = hasUnflushedDraft || isPendingLocal || isSyncing || saveError !== null;
   const hasLocalWorkRef = useRef(hasLocalWork);
   hasLocalWorkRef.current = hasLocalWork;
+  const capabilities = useCapabilities();
   const [externalBanner, setExternalBanner] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // This note's own toast queue: its notices never outlive the note they are about.
@@ -1413,7 +1456,11 @@ function DocumentSession({
         startRenameRef.current?.();
       },
       jumpToHeading,
-      openVersionHistory: () => setHistoryOpen(true),
+      openVersionHistory: () => {
+        if (capabilities.revisions) {
+          setHistoryOpen(true);
+        }
+      },
     };
     documentRef.current = handle;
     return () => {
@@ -1421,7 +1468,7 @@ function DocumentSession({
         documentRef.current = null;
       }
     };
-  }, [documentRef, jumpToHeading]);
+  }, [capabilities.revisions, documentRef, jumpToHeading]);
 
   // Return to rendered Markdown on clicks/focus outside the editor canvas or Escape.
   // Intentionally ignores window.blur so Alt/Cmd+Tab or switching browser tabs keeps your cursor.
@@ -1575,30 +1622,32 @@ function DocumentSession({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <CopyRichTextButton getText={() => draftRef.current} />
-            <IconTooltip
-              label="Version history"
-              description={
-                offline
-                  ? "Needs a connection"
-                  : isLocalFile
-                    ? "Available after this note syncs to Drive"
-                    : "Compare and restore"
-              }
-              render={
-                <button
-                  type="button"
-                  aria-disabled={offline || undefined}
-                  onClick={() => {
-                    if (!offline) {
-                      setHistoryOpen(true);
-                    }
-                  }}
-                  className={`${HEADER_ICON_BUTTON_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
-                />
-              }
-            >
-              <HistoryIcon className="size-4" />
-            </IconTooltip>
+            {capabilities.revisions && (
+              <IconTooltip
+                label="Version history"
+                description={
+                  offline
+                    ? "Needs a connection"
+                    : isLocalFile
+                      ? "Available after this note syncs to Drive"
+                      : "Compare and restore"
+                }
+                render={
+                  <button
+                    type="button"
+                    aria-disabled={offline || undefined}
+                    onClick={() => {
+                      if (!offline) {
+                        setHistoryOpen(true);
+                      }
+                    }}
+                    className={`${HEADER_ICON_BUTTON_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
+                  />
+                }
+              >
+                <HistoryIcon className="size-4" />
+              </IconTooltip>
+            )}
             <IconTooltip
               label="Read-only mode"
               description={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
@@ -1715,7 +1764,11 @@ function DocumentSession({
                 />
               </Suspense>
             ) : isPreview ? (
-              <DocumentBody text={draft} onRewriteNote={readOnly ? undefined : handleRewriteNote} />
+              <DocumentBody
+                text={draft}
+                resolveImage={attachments.resolve}
+                onRewriteNote={readOnly ? undefined : handleRewriteNote}
+              />
             ) : null}
             {editorWarm && (
               // Kept mounted (hidden) after the first edit so later switches skip CodeMirror setup.
@@ -1743,6 +1796,7 @@ function DocumentSession({
                         : Math.max(0, initialCursor - split.bodyStart)
                   }
                   frontmatter={frontmatter}
+                  attachments={attachments}
                   aboveEditor={
                     <PropertiesEditor
                       text={draft}
@@ -1772,7 +1826,7 @@ function DocumentSession({
           </Toast>
         )}
       </ToastRegion>
-      {historyOpen && (
+      {capabilities.revisions && historyOpen && (
         <VersionHistoryDialog
           fileId={fileId}
           fileName={fileName}
@@ -1928,9 +1982,11 @@ function SaveError({
 
 function DocumentBody({
   text,
+  resolveImage,
   onRewriteNote,
 }: {
   text: string;
+  resolveImage?: ImageResolver;
   onRewriteNote?: (nextText: string) => void;
 }) {
   const exceedsPreviewCap = useMemo(
@@ -1960,7 +2016,7 @@ function DocumentBody({
     );
   }
 
-  return <PreviewSlot text={text} onRewriteNote={onRewriteNote} />;
+  return <PreviewSlot text={text} resolveImage={resolveImage} onRewriteNote={onRewriteNote} />;
 }
 
 function DocumentError({ error, onRetry }: { error: unknown; onRetry: () => void }) {

@@ -2,10 +2,35 @@ import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { writeCachedSession } from "./localCache";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";
+
+// App hydrates the query cache from Dexie once on mount. Tests can observe or pause the mount
+// hydration to cover sign-out racing with an in-flight IndexedDB read.
+const hydrationControl = vi.hoisted(() => ({
+  pending: [] as Promise<unknown>[],
+  gate: null as Promise<void> | null,
+}));
+vi.mock("./localCache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localCache")>();
+  return {
+    ...actual,
+    hydrateQueryClient: (...args: Parameters<typeof actual.hydrateQueryClient>) => {
+      const hydration = (async () => {
+        const result = await actual.hydrateQueryClient(...args);
+        if (hydrationControl.gate !== null) {
+          await hydrationControl.gate;
+        }
+        return result;
+      })();
+      hydrationControl.pending.push(hydration);
+      return hydration;
+    },
+  };
+});
 
 const server = setupServer(
   http.get("/api/root", () =>
@@ -26,6 +51,8 @@ beforeAll(() => {
 afterEach(() => {
   server.resetHandlers();
   focusManager.setFocused(undefined);
+  hydrationControl.pending.length = 0;
+  hydrationControl.gate = null;
 });
 
 afterAll(() => {
@@ -214,6 +241,70 @@ describe("App", () => {
     expect(getSettings()).toEqual(DEFAULT_SETTINGS);
   });
 
+  it("sign out does not show the session-ended banner if mount hydration finishes after logout", async () => {
+    let active = true;
+    let releaseHydration!: () => void;
+    hydrationControl.gate = new Promise<void>((resolve) => {
+      releaseHydration = resolve;
+    });
+    await writeCachedSession("owner@example.com");
+    server.use(
+      http.get("/api/session", () => (active ? signedIn() : signedOut())),
+      http.post("/api/auth/logout", () => {
+        active = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
+    await vi.waitFor(() => expect(hydrationControl.pending).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+
+    expect(await screen.findByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+    await act(async () => {
+      releaseHydration();
+      await hydrationControl.pending[0];
+    });
+    expect(screen.queryByText(ENDED_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it("hides Sign out everywhere by default and posts to /api/auth/logout-everywhere when enabled", async () => {
+    server.use(http.get("/api/session", () => signedIn()));
+    const { unmount } = render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
+    expect(await screen.findByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign out everywhere" })).not.toBeInTheDocument();
+    unmount();
+
+    let active = true;
+    let logoutEverywhereCalls = 0;
+    server.use(
+      http.get("/api/session", () =>
+        active
+          ? HttpResponse.json({ email: "owner@example.com", signOutEverywhere: true })
+          : signedOut(),
+      ),
+      http.post("/api/auth/logout-everywhere", () => {
+        logoutEverywhereCalls += 1;
+        active = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    writeExpandedFolders("root-id", ["folder-1"]);
+    updateSettings({ dailyNotesFolder: "Journal" });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out everywhere" }));
+
+    expect(await screen.findByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+    expect(logoutEverywhereCalls).toBe(1);
+    expect(localStorage.getItem("markyard:tree-expanded:root-id")).toBeNull();
+    expect(localStorage.getItem(SETTINGS_STORAGE_KEY)).toBeNull();
+  });
+
   it("a failed sign out keeps the signed-in view and says so", async () => {
     server.use(
       http.get("/api/session", () => signedIn()),
@@ -232,8 +323,15 @@ describe("App", () => {
 
   it("offers a Clear local data fallback when sign out fails offline", async () => {
     let online = true;
+    let offlineSessionCalls = 0;
     server.use(
-      http.get("/api/session", () => (online ? signedIn() : HttpResponse.error())),
+      http.get("/api/session", () => {
+        if (online) {
+          return signedIn();
+        }
+        offlineSessionCalls += 1;
+        return HttpResponse.error();
+      }),
       http.post("/api/auth/logout", () => HttpResponse.error()),
     );
     render(<App />);
@@ -244,8 +342,18 @@ describe("App", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Unable to sign out while offline.");
+    await vi.waitFor(() => expect(hydrationControl.pending).toHaveLength(1));
+    await act(async () => {
+      await hydrationControl.pending[0];
+    });
+    const sessionCallsBeforeClear = offlineSessionCalls;
     fireEvent.click(within(alert).getByRole("button", { name: "Clear local data" }));
 
+    // Clearing tears the workspace down, then refetches the session, which fails offline.
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Account: owner@example\.com/ })).toBeNull(),
+    );
+    await vi.waitFor(() => expect(offlineSessionCalls).toBeGreaterThan(sessionCallsBeforeClear));
     expect(await screen.findByText("Unable to reach the server.")).toBeInTheDocument();
     expect(screen.queryByText("owner@example.com")).not.toBeInTheDocument();
   });

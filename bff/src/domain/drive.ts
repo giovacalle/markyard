@@ -21,6 +21,7 @@ export interface DriveFile {
   readonly name: string;
   readonly mimeType: string;
   readonly modifiedTime: string;
+  readonly createdTime?: string;
   readonly trashed: boolean;
   readonly parents: ReadonlyArray<string>;
 }
@@ -53,13 +54,12 @@ export const toNode = (
 
 export const parentId = (file: DriveFile): string | undefined => file.parents[0];
 
-/** A folder that is not in the trash: the only kind of file whose children can be listed. */
-export const isLiveFolder = (file: DriveFile): boolean =>
-  file.mimeType === FOLDER_MIME && !file.trashed;
+/** Whether a Drive MIME type is a blob file (not a folder or Google Docs/Sheets/Slides). */
+export const isBlobMime = (mimeType: string): boolean =>
+  mimeType !== FOLDER_MIME && !mimeType.startsWith(GOOGLE_NATIVE_PREFIX);
 
 /** A non-trashed blob file (excludes folders, shortcuts, and Google Docs/Sheets/Slides). */
-export const isLiveFile = (file: DriveFile): boolean =>
-  !file.trashed && file.mimeType !== FOLDER_MIME && !file.mimeType.startsWith(GOOGLE_NATIVE_PREFIX);
+export const isLiveFile = (file: DriveFile): boolean => !file.trashed && isBlobMime(file.mimeType);
 
 /** A non-trashed blob file (excludes folders, shortcuts, and Google Docs/Sheets/Slides). */
 export const isReadableBlob = (rev: DriveRevision): boolean =>
@@ -132,13 +132,22 @@ const isStringArray = (u: unknown): u is Array<string> => Array.isArray(u) && u.
 
 export const decodeDriveFile = (json: unknown): DriveFile | undefined => {
   if (!isObject(json)) return undefined;
-  const { id, name, mimeType, modifiedTime } = json;
+  const { id, name, mimeType, modifiedTime, createdTime } = json;
   if (!isString(id) || !isString(name) || !isString(mimeType) || !isString(modifiedTime))
     return undefined;
+  if (createdTime !== undefined && createdTime !== null && !isString(createdTime)) return undefined;
   const trashed = withDefault(json, "trashed", isBool, false);
   const parents = withDefault(json, "parents", isStringArray, []);
   if (trashed === null || parents === null) return undefined;
-  return { id, name, mimeType, modifiedTime, trashed, parents };
+  return {
+    id,
+    name,
+    mimeType,
+    modifiedTime,
+    ...(isString(createdTime) ? { createdTime } : {}),
+    trashed,
+    parents,
+  };
 };
 
 export const decodeDriveRevision = (json: unknown): DriveRevision | undefined => {

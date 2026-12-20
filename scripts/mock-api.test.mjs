@@ -337,6 +337,43 @@ describe("loadFixture validation", () => {
     );
   });
 
+  it("accepts partial session.capabilities and rejects invalid capability values", () => {
+    const partial = loadFixture({
+      session: { email: "a@b.c", capabilities: { revisions: false, changes: "snapshot" } },
+      files: {},
+    });
+    assert.deepEqual(partial.session, {
+      email: "a@b.c",
+      backend: "drive",
+      capabilities: {
+        revisions: false,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "snapshot",
+      },
+    });
+
+    assert.throws(
+      () => loadFixture({ session: { email: "a@b.c", capabilities: "bad" }, files: {} }),
+      /capabilities/,
+    );
+    assert.throws(
+      () => loadFixture({ session: { email: "a@b.c", capabilities: { unknown: true } }, files: {} }),
+      /unknown/,
+    );
+    assert.throws(
+      () => loadFixture({ session: { email: "a@b.c", capabilities: { tags: "no" } }, files: {} }),
+      /tags/,
+    );
+    assert.throws(
+      () =>
+        loadFixture({ session: { email: "a@b.c", capabilities: { changes: "poll" } }, files: {} }),
+      /changes/,
+    );
+  });
+
   it("rejects empty, dot, and dot-dot path segments and file/folder collisions", () => {
     for (const badPath of ["", "/a.md", "a//b.md", "./a.md", "a/../b.md", "a/.", "a/"]) {
       assert.throws(() => loadFixture({ files: { [badPath]: "x" } }), /path/i, badPath);
@@ -371,7 +408,19 @@ describe("session, root, and folder children endpoints", () => {
     const res = await fetch(`${running.baseUrl}/api/session`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-security-policy"), null);
-    assert.deepEqual(await res.json(), { email: "alice@example.com", name: "Alice" });
+    assert.deepEqual(await res.json(), {
+      email: "alice@example.com",
+      name: "Alice",
+      backend: "drive",
+      capabilities: {
+        revisions: true,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "delta",
+      },
+    });
   });
 
   it("returns root folder node and sorted children with folders first", async () => {
@@ -643,6 +692,7 @@ describe("changes feed and vault index", () => {
     const index = await res.json();
     assert.equal(index.rootId, "fixture-root");
     assert.equal(index.truncated, false);
+    assert.deepEqual(index.images, []);
 
     const folderByName = new Map(index.folders.map((f) => [f.name, f]));
     assert.deepEqual(Array.from(folderByName.keys()).sort(), ["_styles", "notes", "sub"]);
@@ -655,6 +705,120 @@ describe("changes feed and vault index", () => {
     assert.equal(fileByName.get("Welcome.md").parentId, "fixture-root");
     assert.equal(fileByName.get("look.md").parentId, folderByName.get("_styles").id);
     assert.equal(fileByName.get("deep.md").parentId, folderByName.get("sub").id);
+  });
+});
+
+describe("binary image fixtures, vault index images, and blob/thumb routes", () => {
+  const { parent, dir: distDir } = makeTempDist();
+  const PNG_BASE64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const fixture = loadFixture({
+    files: {
+      "Notes/Images.md": "# Images\n\n![Pixel](../_attachments/pixel.png)\n",
+      "_attachments/pixel.png": { base64: PNG_BASE64 },
+      "_attachments/Photo.JPG": { base64: PNG_BASE64 },
+      "_attachments/vector.svg": "<svg></svg>",
+      "_attachments/readme.txt": "ignored",
+    },
+  });
+  let running;
+
+  after(async () => {
+    if (running) await running.close();
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  it("validates { base64 } binary fixture entries and rejects malformed objects", () => {
+    assert.throws(
+      () => loadFixture({ files: { "_attachments/bad.png": { base64: 123 } } }),
+      /base64/i,
+    );
+    assert.throws(
+      () => loadFixture({ files: { "_attachments/bad.png": { base64: PNG_BASE64, extra: true } } }),
+      /base64|content/i,
+    );
+  });
+
+  it("indexes allowlisted images in /api/vault/index and serves /blob and /thumb bytes", async () => {
+    running = await startServer({ distDir, fixture });
+    const indexRes = await fetch(`${running.baseUrl}/api/vault/index`);
+    assert.equal(indexRes.status, 200);
+    const index = await indexRes.json();
+
+    assert.deepEqual(
+      index.files.map((f) => f.name),
+      ["Images.md"],
+    );
+    assert.deepEqual(
+      index.images.map((img) => img.name).sort(),
+      ["Photo.JPG", "pixel.png"],
+    );
+
+    const pixel = index.images.find((img) => img.name === "pixel.png");
+    const photo = index.images.find((img) => img.name === "Photo.JPG");
+    assert.ok(pixel && photo);
+    assert.equal(typeof pixel.createdTime, "string");
+
+    const blobRes = await fetch(`${running.baseUrl}/api/files/${pixel.id}/blob`);
+    assert.equal(blobRes.status, 200);
+    assert.equal(blobRes.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await blobRes.arrayBuffer()), Buffer.from(PNG_BASE64, "base64"));
+
+    const thumbRes = await fetch(`${running.baseUrl}/api/files/${photo.id}/thumb?size=800`);
+    assert.equal(thumbRes.status, 200);
+    assert.equal(thumbRes.headers.get("content-type"), "image/jpeg");
+    assert.equal(thumbRes.headers.get("x-thumbnail-source"), "original");
+    assert.deepEqual(Buffer.from(await thumbRes.arrayBuffer()), Buffer.from(PNG_BASE64, "base64"));
+
+    const missingRes = await fetch(`${running.baseUrl}/api/files/does-not-exist/blob`);
+    assert.equal(missingRes.status, 404);
+  });
+
+  it("default fixture ships relative, spaced, /-rooted, legacy, and broken image refs with live fixture images", async () => {
+    const raw = JSON.parse(readFileSync(defaultFixtureFile, "utf8"));
+    const defaultVault = loadFixture(raw);
+    const defaultRunning = await startServer({ distDir, fixture: defaultVault });
+    try {
+      const index = await (await fetch(`${defaultRunning.baseUrl}/api/vault/index`)).json();
+      const imageNames = index.images.map((img) => img.name).sort();
+      assert.ok(imageNames.includes("pixel.png"), "default fixture must index pixel.png");
+      assert.ok(imageNames.includes("my shot.png"), "default fixture must index my shot.png");
+
+      const imagesNote = index.files.find((f) => f.name === "Images.md");
+      assert.ok(imagesNote, "default fixture must include Images.md");
+      const noteText = await (
+        await fetch(`${defaultRunning.baseUrl}/api/files/${imagesNote.id}/content`)
+      ).text();
+      assert.match(noteText, /\.\.\/_attachments\/pixel\.png/);
+      assert.match(noteText, /<\.\.\/_attachments\/my shot\.png>/);
+      assert.match(noteText, /\/_attachments\/pixel\.png/);
+      assert.match(noteText, /\/api\/files\/[^)\s]+\/blob/);
+      assert.match(noteText, /!\[\[pixel\.png\]\]/);
+      assert.match(noteText, /!\[\[pixel\.png\|300\]\]/);
+      assert.match(noteText, /!\[\[missing\.png\]\]/);
+      assert.match(noteText, /missing\.png/);
+      assert.match(noteText, /\[Welcome\]\(\.\.\/Welcome\.md\)/);
+      assert.match(noteText, /\[Missing Note\]\(\.\.\/Missing\.md\)/);
+
+      const embedsNote = index.files.find((f) => f.name === "Embeds.md");
+      assert.ok(embedsNote, "default fixture must include Embeds.md");
+      const embedsText = await (
+        await fetch(`${defaultRunning.baseUrl}/api/files/${embedsNote.id}/content`)
+      ).text();
+      assert.match(embedsText, /!\[\[pixel\.png\]\]/);
+      assert.match(embedsText, /!\[\[pixel\.png\|300\]\]/);
+      assert.match(embedsText, /!\[\[missing\.png\]\]/);
+      assert.doesNotMatch(embedsText, /!\[[^\]]*\]\(/);
+
+      // Legacy URL inside the fixture note must actually resolve to a live 200 image blob.
+      const legacyMatch = noteText.match(/\/api\/files\/([^)\s]+)\/blob/);
+      assert.ok(legacyMatch);
+      const legacyRes = await fetch(`${defaultRunning.baseUrl}${legacyMatch[0]}`);
+      assert.equal(legacyRes.status, 200);
+      assert.equal(legacyRes.headers.get("content-type"), "image/png");
+    } finally {
+      await defaultRunning.close();
+    }
   });
 });
 
@@ -810,7 +974,19 @@ describe("default fixture, 501 routes, CLI, and package.json", () => {
     try {
       const baseUrl = cli.firstLine.replace("mock-api listening on ", "");
       const session = await (await fetch(`${baseUrl}/api/session`)).json();
-      assert.deepEqual(session, { email: "seeded@example.com", name: "Seeded" });
+      assert.deepEqual(session, {
+        email: "seeded@example.com",
+        name: "Seeded",
+        backend: "drive",
+        capabilities: {
+          revisions: true,
+          thumbnails: true,
+          fullTextSearch: true,
+          tags: true,
+          trash: true,
+          changes: "delta",
+        },
+      });
 
       const index = await (await fetch(`${baseUrl}/api/vault/index`)).json();
       assert.deepEqual(

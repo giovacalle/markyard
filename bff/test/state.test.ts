@@ -10,6 +10,7 @@ import {
 } from "../src/domain/state.ts";
 import { FakeD1 } from "./support/fake-d1.ts";
 import {
+  DRIVE_SESSION_FIELDS,
   EMAIL,
   FakeGoogle,
   get,
@@ -65,7 +66,7 @@ describe("state without a session", () => {
 describe("state without STATE_DB", () => {
   it("session_omits_cloud_sync", async () => {
     const res = await send(get("/api/session", { cookie: await cookieFor() }));
-    expect(await res.json()).toEqual({ email: EMAIL });
+    expect(await res.json()).toEqual({ email: EMAIL, ...DRIVE_SESSION_FIELDS });
   });
 
   it("get_and_put_answer_disabled", async () => {
@@ -97,7 +98,7 @@ describe("state with STATE_DB", () => {
       google,
       stateDb: db,
     });
-    expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true });
+    expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true, ...DRIVE_SESSION_FIELDS });
     expect(google.calls).toEqual([]);
     // The synced vault root is looked up; nothing is written.
     expect(db.queries.every((q) => !q.startsWith("INSERT"))).toBe(true);
@@ -109,7 +110,7 @@ describe("state with STATE_DB", () => {
     db.failWith = "D1_ERROR: network";
     const res = await send(get("/api/session", { cookie: await cookieFor() }), { stateDb: db });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true });
+    expect(await res.json()).toEqual({ email: EMAIL, cloudSync: true, ...DRIVE_SESSION_FIELDS });
   });
 
   it("settings_fields_round_trip_trimmed", async () => {

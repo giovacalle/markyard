@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/react/menu";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type AttachmentItem, describeError, fetchAttachments, type UploadedRange } from "../api";
-import { attachmentThumbUrl, attachmentUsage } from "../attachmentRefs";
+import { attachmentPreviewUrl, attachmentUsage } from "../attachmentRefs";
 import { collectKnownTags, matchesAttachmentSearch } from "../attachmentTags";
+import { useCapabilities } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
 import { usePkm } from "../pkm";
 import { useSettings } from "../settings";
@@ -173,6 +174,7 @@ function AttachmentCard({
   onDelete: () => void;
   onFeedback: (message: string) => void;
 }) {
+  const capabilities = useCapabilities();
   return (
     <li
       aria-label={attachment.name}
@@ -192,7 +194,7 @@ function AttachmentCard({
             className="block w-full cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600"
           >
             <AttachmentThumb
-              src={attachmentThumbUrl(attachment.id, CARD_THUMB_PX)}
+              src={attachmentPreviewUrl(attachment.id, CARD_THUMB_PX, capabilities.thumbnails)}
               alt=""
               className="aspect-video w-full"
             />
@@ -205,7 +207,13 @@ function AttachmentCard({
           <CopyMenu attachment={attachment} onFeedback={onFeedback} />
           <IconTooltip
             label={`Delete ${attachment.name}`}
-            description={canDelete ? "Move to Drive Trash" : deleteHint}
+            description={
+              canDelete
+                ? capabilities.trash
+                  ? "Move to Drive Trash"
+                  : "Delete permanently"
+                : deleteHint
+            }
             side="top"
             render={
               <button
@@ -265,6 +273,7 @@ function AttachmentDetails({
   onOpenNote: (id: string) => void;
   onClose: () => void;
 }) {
+  const capabilities = useCapabilities();
   const details: [string, string | null][] = [
     ["Type", imageKind(attachment.mimeType)],
     ["Size", formatBytes(attachment.size)],
@@ -320,7 +329,7 @@ function AttachmentDetails({
               }
             >
               <AttachmentThumb
-                src={attachmentThumbUrl(attachment.id, INFO_THUMB_PX)}
+                src={attachmentPreviewUrl(attachment.id, INFO_THUMB_PX, capabilities.thumbnails)}
                 alt={attachment.name}
                 fit="contain"
                 className="aspect-video w-full"
@@ -345,17 +354,19 @@ function AttachmentDetails({
             </dl>
           </section>
 
-          <section aria-label="Tags" className="space-y-1.5">
-            <h3 className={SECTION_TITLE_CLASS}>Tags</h3>
-            <AttachmentTagsEditor
-              attachmentId={attachment.id}
-              tags={attachment.tags ?? []}
-              suggestions={tagSuggestions}
-              disabled={!canEditTags}
-              disabledHint={canEditTags ? undefined : editTagsHint}
-              onTagClick={onFilterTag}
-            />
-          </section>
+          {capabilities.tags && (
+            <section aria-label="Tags" className="space-y-1.5">
+              <h3 className={SECTION_TITLE_CLASS}>Tags</h3>
+              <AttachmentTagsEditor
+                attachmentId={attachment.id}
+                tags={attachment.tags ?? []}
+                suggestions={tagSuggestions}
+                disabled={!canEditTags}
+                disabledHint={canEditTags ? undefined : editTagsHint}
+                onTagClick={onFilterTag}
+              />
+            </section>
+          )}
 
           <section aria-label="Used in" className="space-y-1.5">
             <h3 className={SECTION_TITLE_CLASS}>
@@ -485,6 +496,7 @@ export function AttachmentsPanel({
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
+  const capabilities = useCapabilities();
   const usage = useMemo(() => attachmentUsage(docs ?? []), [docs]);
   const attachments = useMemo(
     () =>
@@ -493,8 +505,16 @@ export function AttachmentsPanel({
       ),
     [query.data],
   );
-  const tagSuggestions = useMemo(() => collectKnownTags(attachments, docs), [attachments, docs]);
-  const visible = attachments.filter((item) => matchesAttachmentSearch(item, search));
+  const tagSuggestions = useMemo(
+    () => (capabilities.tags ? collectKnownTags(attachments, docs) : []),
+    [capabilities.tags, attachments, docs],
+  );
+  const trimmedSearch = search.trim().toLowerCase();
+  const visible = attachments.filter((item) =>
+    capabilities.tags
+      ? matchesAttachmentSearch(item, search)
+      : trimmedSearch.length === 0 || item.name.toLowerCase().includes(trimmedSearch),
+  );
   // Nothing picked yet, or the pick left the list (trashed, outside the dates, filtered out by
   // name): the sidebar shows the first card instead.
   const selected = infoOpen
@@ -608,7 +628,7 @@ export function AttachmentsPanel({
           <input
             type="search"
             aria-label="Search attachments"
-            placeholder="Search by filename or tag…"
+            placeholder={capabilities.tags ? "Search by filename or tag…" : "Search by filename…"}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             className={`${controlClass} min-w-0 flex-1 basis-40`}
@@ -640,7 +660,13 @@ export function AttachmentsPanel({
           attachment={deleting}
           usedIn={usedNames(deleting.id)}
           onClose={() => setDeleting(null)}
-          onDeleted={() => setFeedback(`Moved “${deleting.name}” to Drive Trash.`)}
+          onDeleted={() =>
+            setFeedback(
+              capabilities.trash
+                ? `Moved “${deleting.name}” to Drive Trash.`
+                : `Deleted “${deleting.name}”.`,
+            )
+          }
         />
       )}
     </div>
