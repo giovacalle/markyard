@@ -27,7 +27,12 @@ import {
 } from "./localCache";
 import { isLocalId, makeLocalId, makeOpId } from "./localIds";
 import { getOpenFileId, readLastOpenFile, rememberLastOpenFile } from "./openDocument";
-import { countTotalPendingSync, OpsQueue, type IdRemapEvent } from "./opsQueue";
+import {
+  countTotalPendingSync,
+  FolderMutationBlockedError,
+  OpsQueue,
+  type IdRemapEvent,
+} from "./opsQueue";
 import { SyncQueue } from "./syncQueue";
 import { childrenKey, findNode, VAULT_INDEX_KEY } from "./treeCache";
 import {
@@ -1460,6 +1465,307 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
 
     expect(await readAllPendingOps()).toEqual([]);
     expect(seenCursors).toEqual([null, "c0", "c0", "c0", "c0", "c0", "c1"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("remaps the folder's own ID and all descendants across caches, Dexie, expanded state, open note, and recents on S3 folder rename and move", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const remappedEvents: IdRemapEvent[] = [];
+    const { queryClient, syncQueue, opsQueue } = makeHarness({
+      onIdRemapped: (ev) => remappedEvents.push(ev),
+    });
+    opsQueue.setBackend("s3");
+
+    const proj = makeNode("s3:proj", "Projects", "folder");
+    const dest = makeNode("s3:dest", "Dest", "folder");
+    const sub = makeNode("s3:proj/sub", "Sub", "folder");
+    const note = makeNode("s3:proj/sub/note.md", "note.md", "markdown");
+
+    const initialIndex: VaultIndex = {
+      rootId: "root",
+      truncated: false,
+      folders: [
+        { id: "s3:proj", name: "Projects", parentId: "root", modifiedTime: MODIFIED },
+        { id: "s3:dest", name: "Dest", parentId: "root", modifiedTime: MODIFIED },
+        { id: "s3:proj/sub", name: "Sub", parentId: "s3:proj", modifiedTime: MODIFIED },
+      ],
+      files: [
+        {
+          id: "s3:proj/sub/note.md",
+          name: "note.md",
+          parentId: "s3:proj/sub",
+          modifiedTime: MODIFIED,
+        },
+      ],
+    };
+
+    queryClient.setQueryData(childrenKey("root"), [proj, dest]);
+    queryClient.setQueryData(childrenKey("s3:proj"), [sub]);
+    queryClient.setQueryData(childrenKey("s3:proj/sub"), [note]);
+    queryClient.setQueryData(childrenKey("s3:dest"), []);
+    queryClient.setQueryData(["files", "s3:proj/sub/note.md", "content"], {
+      text: "# Body",
+      revision: "rev-1",
+    });
+    queryClient.setQueryData(VAULT_INDEX_KEY, initialIndex);
+
+    await writeCachedFolder("root", [proj, dest]);
+    await writeCachedFolder("s3:proj", [sub]);
+    await writeCachedFolder("s3:proj/sub", [note]);
+    await writeCachedFolder("s3:dest", []);
+    await writeCachedFile("s3:proj/sub/note.md", "# Body", "rev-1");
+    await writeCachedVaultIndex(initialIndex);
+
+    writeExpandedFolders("root", ["s3:proj", "s3:proj/sub"]);
+    window.history.replaceState(null, "", "/?file=s3%3Aproj%2Fsub%2Fnote.md");
+    rememberLastOpenFile("s3:proj/sub/note.md");
+    recordRecentFile("s3:proj/sub/note.md");
+
+    // 1. S3 folder rename returning a new folder ID and refreshed index.
+    const renamedIndex: VaultIndex = {
+      rootId: "root",
+      truncated: false,
+      folders: [
+        { id: "s3:archive", name: "Archive", parentId: "root", modifiedTime: MODIFIED },
+        { id: "s3:dest", name: "Dest", parentId: "root", modifiedTime: MODIFIED },
+        { id: "s3:archive/sub", name: "Sub", parentId: "s3:archive", modifiedTime: MODIFIED },
+      ],
+      files: [
+        {
+          id: "s3:archive/sub/note.md",
+          name: "note.md",
+          parentId: "s3:archive/sub",
+          modifiedTime: MODIFIED,
+        },
+      ],
+    };
+
+    let currentIndex = renamedIndex;
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", () =>
+        HttpResponse.json(makeNode("s3:archive", "Archive", "folder"), { status: 200 }),
+      ),
+      http.get("/api/vault/index", () => HttpResponse.json(currentIndex)),
+    );
+
+    const renameRes = await opsQueue.renameFolder("s3:proj", "Archive", "Projects");
+    expect(renameRes.status).toBe("synced");
+    expect(renameRes.node.id).toBe("s3:archive");
+
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root"))?.map((n) => n.id)).toEqual([
+      "s3:archive",
+      "s3:dest",
+    ]);
+    expect(queryClient.getQueryData(childrenKey("s3:proj"))).toBeUndefined();
+    expect(
+      queryClient.getQueryData<DriveNode[]>(childrenKey("s3:archive"))?.map((n) => n.id),
+    ).toEqual(["s3:archive/sub"]);
+    expect(
+      queryClient.getQueryData<DriveNode[]>(childrenKey("s3:archive/sub"))?.map((n) => n.id),
+    ).toEqual(["s3:archive/sub/note.md"]);
+    expect(queryClient.getQueryData(["files", "s3:archive/sub/note.md", "content"])).toEqual({
+      text: "# Body",
+      revision: "rev-1",
+    });
+    expect(readExpandedFolders("root")).toEqual(["s3:archive", "s3:archive/sub"]);
+    expect(getOpenFileId()).toBe("s3:archive/sub/note.md");
+    expect(readLastOpenFile()).toBe("s3:archive/sub/note.md");
+    expect(getRecentFileIds()).toContain("s3:archive/sub/note.md");
+    expect(getRecentFileIds()).not.toContain("s3:proj/sub/note.md");
+    expect((await readCachedFile("s3:archive/sub/note.md"))?.text).toBe("# Body");
+    expect(await readCachedFile("s3:proj/sub/note.md")).toBeUndefined();
+    const dbFoldersAfterRename = new Map(
+      (await readAllCachedFolders()).map((f) => [f.folderId, f.nodes]),
+    );
+    expect(dbFoldersAfterRename.has("s3:proj")).toBe(false);
+    expect(dbFoldersAfterRename.get("s3:archive")?.map((n) => n.id)).toEqual(["s3:archive/sub"]);
+    expect(dbFoldersAfterRename.get("s3:archive/sub")?.map((n) => n.id)).toEqual([
+      "s3:archive/sub/note.md",
+    ]);
+    expect(remappedEvents.map((e) => [e.localId, e.realId])).toEqual([
+      ["s3:proj", "s3:archive"],
+      ["s3:proj/sub", "s3:archive/sub"],
+      ["s3:proj/sub/note.md", "s3:archive/sub/note.md"],
+    ]);
+
+    // 2. S3 folder move into Dest returning new IDs.
+    const movedIndex: VaultIndex = {
+      rootId: "root",
+      truncated: false,
+      folders: [
+        { id: "s3:dest", name: "Dest", parentId: "root", modifiedTime: MODIFIED },
+        { id: "s3:dest/archive", name: "Archive", parentId: "s3:dest", modifiedTime: MODIFIED },
+        {
+          id: "s3:dest/archive/sub",
+          name: "Sub",
+          parentId: "s3:dest/archive",
+          modifiedTime: MODIFIED,
+        },
+      ],
+      files: [
+        {
+          id: "s3:dest/archive/sub/note.md",
+          name: "note.md",
+          parentId: "s3:dest/archive/sub",
+          modifiedTime: MODIFIED,
+        },
+      ],
+    };
+    currentIndex = movedIndex;
+    server.use(
+      http.patch("/api/folders/s3%3Aarchive", () =>
+        HttpResponse.json(makeNode("s3:dest/archive", "Archive", "folder"), { status: 200 }),
+      ),
+    );
+
+    const moveRes = await opsQueue.moveFolder("s3:archive", "s3:dest", "root");
+    expect(moveRes.status).toBe("synced");
+    expect(moveRes.node.id).toBe("s3:dest/archive");
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root"))?.map((n) => n.id)).toEqual([
+      "s3:dest",
+    ]);
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("s3:dest"))?.map((n) => n.id)).toEqual(
+      ["s3:dest/archive"],
+    );
+    expect(readExpandedFolders("root")).toEqual(["s3:dest/archive", "s3:dest/archive/sub"]);
+    expect(getOpenFileId()).toBe("s3:dest/archive/sub/note.md");
+    expect((await readCachedVaultIndex())?.files.map((f) => f.id)).toEqual([
+      "s3:dest/archive/sub/note.md",
+    ]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("refuses S3 folder rename/move when offline or when a descendant has pending local edits or ops", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    opsQueue.setBackend("s3");
+
+    const proj = makeNode("s3:proj", "Projects", "folder");
+    const dest = makeNode("s3:dest", "Dest", "folder");
+    const note = makeNode("s3:proj/note.md", "note.md", "markdown");
+    queryClient.setQueryData(childrenKey("root"), [proj, dest]);
+    queryClient.setQueryData(childrenKey("s3:proj"), [note]);
+
+    // Offline guard: refuses without queueing.
+    setOnline(false);
+    await expect(opsQueue.renameFolder("s3:proj", "Renamed", "Projects")).rejects.toThrow(
+      FolderMutationBlockedError,
+    );
+    await expect(opsQueue.moveFolder("s3:proj", "s3:dest", "root")).rejects.toThrow(
+      FolderMutationBlockedError,
+    );
+    expect(await readAllPendingOps()).toEqual([]);
+
+    // Online with pending descendant outbox edit: refuses without network call or queueing.
+    setOnline(true);
+    await upsertPendingWrite("s3:proj/note.md", "# Unsynced", "rev-1");
+    await expect(opsQueue.renameFolder("s3:proj", "Renamed", "Projects")).rejects.toThrow(
+      FolderMutationBlockedError,
+    );
+    await expect(opsQueue.moveFolder("s3:proj", "s3:dest", "root")).rejects.toThrow(
+      FolderMutationBlockedError,
+    );
+    expect(await readAllPendingOps()).toEqual([]);
+
+    // Online with pending descendant op: refuses without network call or queueing.
+    await clearVaultCache();
+    const now = Date.now();
+    await enqueueOrCoalesceOp({
+      opId: makeOpId(),
+      kind: "rename_file",
+      targetId: "s3:proj/note.md",
+      targetName: "renamed.md",
+      name: "renamed.md",
+      previousName: "note.md",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await opsQueue.hydrate(false);
+    await expect(opsQueue.renameFolder("s3:proj", "Renamed", "Projects")).rejects.toThrow(
+      FolderMutationBlockedError,
+    );
+    await expect(opsQueue.moveFolder("s3:proj", "s3:dest", "root")).rejects.toThrow(
+      FolderMutationBlockedError,
+    );
+    expect((await readAllPendingOps()).map((o) => o.kind)).toEqual(["rename_file"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("remaps folder and descendant IDs when a cursor-resumed S3 folder op finishes on replay", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    opsQueue.setBackend("s3");
+
+    const proj = makeNode("s3:proj", "Projects", "folder");
+    const note = makeNode("s3:proj/note.md", "note.md", "markdown");
+    const initialIndex: VaultIndex = {
+      rootId: "root",
+      truncated: false,
+      folders: [{ id: "s3:proj", name: "Projects", parentId: "root", modifiedTime: MODIFIED }],
+      files: [
+        { id: "s3:proj/note.md", name: "note.md", parentId: "s3:proj", modifiedTime: MODIFIED },
+      ],
+    };
+    queryClient.setQueryData(childrenKey("root"), [proj]);
+    queryClient.setQueryData(childrenKey("s3:proj"), [note]);
+    queryClient.setQueryData(VAULT_INDEX_KEY, initialIndex);
+    await writeCachedFolder("root", [proj]);
+    await writeCachedFolder("s3:proj", [note]);
+    await writeCachedVaultIndex(initialIndex);
+    writeExpandedFolders("root", ["s3:proj"]);
+    window.history.replaceState(null, "", "/?file=s3%3Aproj%2Fnote.md");
+
+    let failuresRemaining = 4;
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        if (cursor === null) {
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        if (failuresRemaining > 0) {
+          failuresRemaining -= 1;
+          return HttpResponse.json({ code: "upstream_error", message: "boom" }, { status: 502 });
+        }
+        return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+      }),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root",
+          folders: [
+            { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+          ],
+          files: [
+            {
+              id: "s3:renamed/note.md",
+              name: "note.md",
+              parentId: "s3:renamed",
+              modifiedTime: MODIFIED,
+            },
+          ],
+        }),
+      ),
+    );
+
+    const queued = await opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+    expect(queued.status).toBe("queued");
+
+    await opsQueue.flushAll({ force: true });
+
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root"))?.map((n) => n.id)).toEqual([
+      "s3:renamed",
+    ]);
+    expect(readExpandedFolders("root")).toEqual(["s3:renamed"]);
+    expect(getOpenFileId()).toBe("s3:renamed/note.md");
 
     opsQueue.dispose();
     syncQueue.dispose();

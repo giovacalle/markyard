@@ -20,6 +20,7 @@ import {
   sameSegments,
 } from "./attachmentResolver";
 import { remapRecentFile } from "./commandSearch";
+import { remapFolderSubtreeIds } from "./folderRemap";
 import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
 import {
   moveCachedChild,
@@ -30,7 +31,7 @@ import {
 } from "./localCache";
 import { hasRelativeNoteLink, rewriteOutgoingNoteLinks } from "./noteLinks";
 import { getOpenDocument, remapOpenFileId } from "./openDocument";
-import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
+import { FolderMutationBlockedError, type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
 import { getSettings } from "./settings";
 import { type SyncQueue, useSyncQueue } from "./syncQueue";
 import {
@@ -46,6 +47,9 @@ import {
 import { vaultIndexQueryOptions } from "./useAttachmentRefs";
 
 export function moveErrorMessage(error: unknown): string {
+  if (error instanceof FolderMutationBlockedError) {
+    return error.message;
+  }
   if (isNameExists(error)) {
     return "An item with this name already exists in that folder.";
   }
@@ -240,6 +244,14 @@ export function useMoveNode(options?: {
         moveRevision = result.revision;
       } else if (node.kind === "folder") {
         updated = await moveFolder(node.id, targetId);
+        if (updated.id !== node.id) {
+          await remapFolderSubtreeIds({
+            queryClient,
+            syncQueue,
+            oldFolderId: node.id,
+            updatedFolder: updated,
+          });
+        }
         moveChild(queryClient, updated, targetId);
         void moveCachedChild(updated, targetId);
         moveInVaultIndex(queryClient, updated.id, targetId);

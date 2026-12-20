@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
   DialogBackdrop,
@@ -21,7 +21,8 @@ import {
 } from "../api";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { normalizeFolderName } from "../fileName";
-import { useOptionalOpsQueue } from "../opsQueue";
+import { remapFolderSubtreeIds } from "../folderRemap";
+import { FolderMutationBlockedError, useOptionalOpsQueue } from "../opsQueue";
 import type { FolderTarget } from "./CommandPalette";
 
 export type FolderDialogState =
@@ -33,6 +34,9 @@ function folderMutationError(
   mode: "create" | "rename",
   driveWording: boolean,
 ): string {
+  if (error instanceof FolderMutationBlockedError) {
+    return error.message;
+  }
   if (isUnauthenticated(error)) {
     return "Your session has ended. Sign in again.";
   }
@@ -113,6 +117,7 @@ function OpenFolderNameDialog({
   onCreated: (parentId: string, folder: DriveNode) => void;
   onRenamed: (folder: DriveNode) => void;
 }) {
+  const queryClient = useQueryClient();
   const driveWording = usesDriveWording(useBackend());
   const opsQueue = useOptionalOpsQueue();
   const inputId = useId();
@@ -141,9 +146,18 @@ function OpenFolderNameDialog({
             : await opsQueue.renameFolder(state.folder.id, name, state.folder.name);
         return result.node;
       }
-      return state.mode === "create"
-        ? createFolder(state.parent.id, name)
-        : renameFolder(state.folder.id, name);
+      if (state.mode === "create") {
+        return createFolder(state.parent.id, name);
+      }
+      const updated = await renameFolder(state.folder.id, name);
+      if (updated.id !== state.folder.id) {
+        await remapFolderSubtreeIds({
+          queryClient,
+          oldFolderId: state.folder.id,
+          updatedFolder: updated,
+        });
+      }
+      return updated;
     },
     onMutate: () => setPending(true),
     onSettled: () => setPending(false),

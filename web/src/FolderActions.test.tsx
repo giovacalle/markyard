@@ -1,8 +1,16 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import type { DriveNode } from "./api";
+import { FolderNameDialog } from "./components/FolderDialogs";
+import { useMoveNode } from "./moveItem";
+import { getOpenFileId } from "./openDocument";
+import { SyncQueue, SyncQueueContext } from "./syncQueue";
+import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
+import { readExpandedFolders, writeExpandedFolders } from "./treeExpanded";
 
 const server = setupServer();
 
@@ -496,5 +504,101 @@ describe("folder actions popover and dialogs", () => {
       expect(screen.getByText("Archive")).toBeInTheDocument();
     });
     expect(cursors).toEqual([null, "c1", "c2"]);
+  });
+
+  it("remaps folder and descendant IDs on direct FolderNameDialog and useMoveNode fallback paths without OpsQueue", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const syncQueue = new SyncQueue(queryClient);
+
+    const proj = node("s3-old", "Projects", "folder");
+    const dest = node("s3-dest", "Dest", "folder");
+    const note = node("s3-old-note", "note.md", "markdown");
+    queryClient.setQueryData(childrenKey("root-id"), [proj, dest]);
+    queryClient.setQueryData(childrenKey("s3-old"), [note]);
+    queryClient.setQueryData(childrenKey("s3-dest"), []);
+    queryClient.setQueryData(VAULT_INDEX_KEY, {
+      rootId: "root-id",
+      folders: [
+        { id: "s3-old", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "s3-dest", name: "Dest", parentId: "root-id", modifiedTime: MODIFIED },
+      ],
+      files: [{ id: "s3-old-note", name: "note.md", parentId: "s3-old", modifiedTime: MODIFIED }],
+    });
+    writeExpandedFolders("root-id", ["s3-old"]);
+    history.replaceState(null, "", "/?file=s3-old-note");
+
+    let currentIndex = {
+      rootId: "root-id",
+      folders: [
+        { id: "s3-renamed", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "s3-dest", name: "Dest", parentId: "root-id", modifiedTime: MODIFIED },
+      ],
+      files: [
+        { id: "s3-renamed-note", name: "note.md", parentId: "s3-renamed", modifiedTime: MODIFIED },
+      ],
+    };
+
+    server.use(
+      http.patch("/api/folders/s3-old", () =>
+        HttpResponse.json(node("s3-renamed", "Archive", "folder"), { status: 200 }),
+      ),
+      http.patch("/api/folders/s3-renamed", () =>
+        HttpResponse.json(node("s3-moved", "Archive", "folder"), { status: 200 }),
+      ),
+      http.get("/api/vault/index", () => HttpResponse.json(currentIndex)),
+    );
+
+    const renamedNodes: DriveNode[] = [];
+    let moveFn!: (target: DriveNode, destId: string) => Promise<DriveNode>;
+    function MoveHarness() {
+      moveFn = useMoveNode();
+      return null;
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext value={syncQueue}>
+          <MoveHarness />
+          <FolderNameDialog
+            state={{ mode: "rename", folder: proj }}
+            onClose={() => undefined}
+            onCreated={() => undefined}
+            onRenamed={(updated) => renamedNodes.push(updated)}
+          />
+        </SyncQueueContext>
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Rename folder" });
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Archive" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => expect(renamedNodes).toHaveLength(1));
+    expect(renamedNodes[0]?.id).toBe("s3-renamed");
+    expect(readExpandedFolders("root-id")).toEqual(["s3-renamed"]);
+    expect(getOpenFileId()).toBe("s3-renamed-note");
+
+    currentIndex = {
+      rootId: "root-id",
+      folders: [
+        { id: "s3-dest", name: "Dest", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "s3-moved", name: "Archive", parentId: "s3-dest", modifiedTime: MODIFIED },
+      ],
+      files: [
+        { id: "s3-moved-note", name: "note.md", parentId: "s3-moved", modifiedTime: MODIFIED },
+      ],
+    };
+    const moved = await moveFn(renamedNodes[0]!, "s3-dest");
+    expect(moved.id).toBe("s3-moved");
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root-id"))?.map((n) => n.id)).toEqual(
+      ["s3-dest"],
+    );
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey("s3-dest"))?.map((n) => n.id)).toEqual(
+      ["s3-moved"],
+    );
+    expect(readExpandedFolders("root-id")).toEqual(["s3-moved"]);
+    expect(getOpenFileId()).toBe("s3-moved-note");
+
+    syncQueue.dispose();
   });
 });

@@ -742,6 +742,10 @@ function SessionContent({
     session !== undefined && session.needsVaultSetup !== true && !isUnauthenticated(error);
 
   useEffect(() => {
+    opsQueue.setBackend(session?.backend);
+  }, [opsQueue, session?.backend]);
+
+  useEffect(() => {
     if (rootEnabled) {
       void preloadPreview().catch(() => undefined);
     }

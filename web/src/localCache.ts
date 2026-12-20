@@ -2032,7 +2032,7 @@ export function remapItemIdInDb(
         ? { ...node, name: latestFollowUpRename! }
         : node;
 
-      // 2. Rewrite `db.folders` listings referencing `oldId`.
+      // 2. Rewrite `db.folders` listings referencing `oldId`, and move `db.folders[oldId]` if folder.
       const cachedFolders = await db.folders.toArray();
       for (const folder of cachedFolders) {
         if (folder.folderId === oldId) {
@@ -2052,6 +2052,35 @@ export function remapItemIdInDb(
             }
           }
           await db.folders.put({ folderId: folder.folderId, nodes: deduped, updatedAt: now });
+        }
+      }
+      if (node.kind === "folder") {
+        const oldFolder = await db.folders.get(oldId);
+        if (oldFolder !== undefined) {
+          await db.folders.delete(oldId);
+          const existingNew = await db.folders.get(node.id);
+          if (existingNew !== undefined) {
+            const byId = new Map<string, DriveNode>();
+            for (const n of existingNew.nodes) {
+              byId.set(n.id, n);
+            }
+            for (const n of oldFolder.nodes) {
+              if (!byId.has(n.id)) {
+                byId.set(n.id, n);
+              }
+            }
+            await db.folders.put({
+              folderId: node.id,
+              nodes: Array.from(byId.values()),
+              updatedAt: now,
+            });
+          } else {
+            await db.folders.put({
+              folderId: node.id,
+              nodes: oldFolder.nodes,
+              updatedAt: now,
+            });
+          }
         }
       }
 
