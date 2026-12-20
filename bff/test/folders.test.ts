@@ -489,8 +489,12 @@ const mutateReq = async (
   path: string,
   body: unknown,
   origin: string | undefined,
+  extraHeaders?: Record<string, string>,
 ): Promise<Request> => {
-  const headers: Record<string, string> = { "sec-fetch-site": "same-origin" };
+  const headers: Record<string, string> = {
+    "sec-fetch-site": "same-origin",
+    ...extraHeaders,
+  };
   if (origin !== undefined) headers["origin"] = origin;
   if (body !== undefined) headers["content-type"] = "application/json";
   return request(method, path, {
@@ -651,5 +655,25 @@ describe("folder mutations", () => {
       { google: fileGoogle },
     );
     expect(nonFolder.status).toBe(404);
+  });
+
+  it("release_claim_is_a_204_noop_on_drive_with_zero_google_calls_and_requires_idempotency_key", async () => {
+    const google = silent();
+    const ok = await send(
+      await mutateReq("POST", "/api/folders/folder-1/release-claim", { name: "B" }, ORIGIN, {
+        "idempotency-key": "op-key-drive-111",
+      }),
+      { google },
+    );
+    expect(ok.status).toBe(204);
+    expect(google.calls).toEqual([]);
+
+    const missingKey = await send(
+      await mutateReq("POST", "/api/folders/folder-1/release-claim", { name: "B" }, ORIGIN),
+      { google },
+    );
+    expect(missingKey.status).toBe(400);
+    expect(await codeOf(missingKey)).toBe("invalid_request");
+    expect(google.calls).toEqual([]);
   });
 });

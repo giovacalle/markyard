@@ -32,6 +32,12 @@ export class FoldersGroup extends HttpApiGroup.make("folders")
     }),
   )
   .add(
+    HttpApiEndpoint.post("releaseFolderClaim", "/api/folders/:id/release-claim", {
+      params: IdParams,
+      error: [...DriveWriteErrors],
+    }),
+  )
+  .add(
     HttpApiEndpoint.delete("deleteFolder", "/api/folders/:id", {
       params: IdParams,
       // The root folder cannot be deleted (or none is set): 400.
