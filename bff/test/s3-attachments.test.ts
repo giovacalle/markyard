@@ -398,3 +398,459 @@ describe("S3 attachment upload and serving (#117)", () => {
     expect(new Uint8Array(await blobRes.arrayBuffer())).toEqual(PNG);
   });
 });
+
+describe("S3 attachment sidecar, tags, listing and rename/move (#117)", () => {
+  const SIDECAR = ".markyard-attachments.json";
+  const sidecarKey = (folderRel: string): string =>
+    folderRel === "" ? `${PREFIX}/${SIDECAR}` : `${PREFIX}/${folderRel}/${SIDECAR}`;
+
+  const readSidecarJson = (s3: FakeS3, folderRel: string): Record<string, unknown> => {
+    const obj = s3.objects.get(sidecarKey(folderRel));
+    if (obj === undefined) throw new Error(`missing sidecar for ${folderRel}`);
+    return JSON.parse(new TextDecoder().decode(obj.bytes)) as Record<string, unknown>;
+  };
+
+  it("writes_tags_to_the_sidecar_with_if_none_match_then_if_match", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/`, "");
+    const shotObj = await s3.seed(`${PREFIX}/Vault/_attachments/shot.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-11-10T08:00:00.000Z",
+    });
+    await s3.seed(`${PREFIX}/Vault/_attachments/other.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-11-11T08:00:00.000Z",
+    });
+    const cookie = await vaultCookie();
+    const shotId = pathId("Vault/_attachments/shot.png");
+
+    // Sidecar does not exist yet: writes with If-None-Match: *.
+    const firstRes = await send(
+      request("PATCH", `/api/attachments/${shotId}/tags`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tags: ["Hero", "#ui"] }),
+      }),
+      s3Opts(s3),
+    );
+    expect(firstRes.status).toBe(200);
+    expect(await firstRes.json()).toEqual({
+      id: shotId,
+      name: "shot.png",
+      mimeType: "image/png",
+      size: PNG.length,
+      modifiedTime: shotObj.lastModified,
+      createdTime: shotObj.lastModified,
+      url: `/api/files/${shotId}/blob`,
+      tags: ["Hero", "ui"],
+    });
+
+    const firstPut = s3.calls.find(
+      (c) => c.method === "PUT" && c.key === sidecarKey("Vault/_attachments"),
+    );
+    expect(firstPut?.headers.get("if-none-match")).toBe("*");
+    expect(firstPut?.headers.get("if-match")).toBeNull();
+    expect(readSidecarJson(s3, "Vault/_attachments")).toEqual({
+      "shot.png": { tags: ["Hero", "ui"], createdTime: shotObj.lastModified },
+    });
+
+    // Add another file's entry and unknown keys at both top level and entry level.
+    const seededSidecar = await s3.seed(
+      sidecarKey("Vault/_attachments"),
+      JSON.stringify({
+        _meta: "external-tool-v1",
+        "other.png": { tags: ["keep"], createdTime: "2026-10-01T00:00:00.000Z" },
+        "shot.png": {
+          tags: ["Hero", "ui"],
+          createdTime: shotObj.lastModified,
+          caption: "preserve-me",
+        },
+      }),
+      { contentType: "application/json" },
+    );
+
+    const beforeSecond = s3.calls.length;
+    const secondRes = await send(
+      request("PATCH", `/api/attachments/${shotId}/tags`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tags: ["updated"] }),
+      }),
+      s3Opts(s3),
+    );
+    expect(secondRes.status).toBe(200);
+    expect(await secondRes.json()).toMatchObject({ id: shotId, tags: ["updated"] });
+
+    const secondPut = s3.calls
+      .slice(beforeSecond)
+      .find((c) => c.method === "PUT" && c.key === sidecarKey("Vault/_attachments"));
+    expect(secondPut?.headers.get("if-match")).toBe(seededSidecar.etag);
+    expect(secondPut?.headers.get("if-none-match")).toBeNull();
+    expect(readSidecarJson(s3, "Vault/_attachments")).toEqual({
+      _meta: "external-tool-v1",
+      "other.png": { tags: ["keep"], createdTime: "2026-10-01T00:00:00.000Z" },
+      "shot.png": {
+        tags: ["updated"],
+        createdTime: shotObj.lastModified,
+        caption: "preserve-me",
+      },
+    });
+
+    // GET /api/attachments/:id and GET /api/attachments both return the stored tags.
+    const getOne = await send(get(`/api/attachments/${shotId}`, { cookie }), s3Opts(s3));
+    expect(getOne.status).toBe(200);
+    expect(await getOne.json()).toMatchObject({ id: shotId, tags: ["updated"] });
+
+    const listRes = await send(get("/api/attachments", { cookie }), s3Opts(s3));
+    expect(listRes.status).toBe(200);
+    const listed = (await listRes.json()) as {
+      attachments: Array<{ name: string; tags?: Array<string> }>;
+    };
+    expect(listed.attachments.map((a) => [a.name, a.tags])).toEqual([
+      ["other.png", ["keep"]],
+      ["shot.png", ["updated"]],
+    ]);
+
+    // Malformed sidecar: reads treat it as empty, writes fail 502 without overwriting.
+    await s3.seed(sidecarKey("Vault/_attachments"), "{not-valid-json", {
+      contentType: "application/json",
+    });
+    const readMalformed = await send(get(`/api/attachments/${shotId}`, { cookie }), s3Opts(s3));
+    expect(readMalformed.status).toBe(200);
+    expect((await readMalformed.json()) as { tags?: unknown }).not.toHaveProperty("tags");
+
+    const writeMalformed = await send(
+      request("PATCH", `/api/attachments/${shotId}/tags`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tags: ["x"] }),
+      }),
+      s3Opts(s3),
+    );
+    expect(writeMalformed.status).toBe(502);
+    expect(new TextDecoder().decode(s3.objects.get(sidecarKey("Vault/_attachments"))?.bytes)).toBe(
+      "{not-valid-json",
+    );
+  });
+
+  it("retries_a_412_sidecar_conflict_and_keeps_both_writers_entries", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/a.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-11-10T08:00:00.000Z",
+    });
+    await s3.seed(`${PREFIX}/Vault/_attachments/b.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-11-11T08:00:00.000Z",
+    });
+    await s3.seed(
+      sidecarKey("Vault/_attachments"),
+      JSON.stringify({
+        "a.png": { tags: ["old"], createdTime: "2026-11-10T08:00:00.000Z" },
+      }),
+      { contentType: "application/json" },
+    );
+    const cookie = await vaultCookie();
+    const aId = pathId("Vault/_attachments/a.png");
+
+    // Inject a concurrent writer before the first sidecar PUT so it receives 412.
+    let injected = false;
+    const racingOnce = {
+      fetch: async (req: Request): Promise<Response> => {
+        if (!injected && req.method === "PUT" && decodeURIComponent(req.url).endsWith(SIDECAR)) {
+          injected = true;
+          await s3.seed(
+            sidecarKey("Vault/_attachments"),
+            JSON.stringify({
+              "a.png": { tags: ["old"], createdTime: "2026-11-10T08:00:00.000Z" },
+              "b.png": { tags: ["from-other-device"], createdTime: "2026-11-11T08:00:00.000Z" },
+            }),
+            { contentType: "application/json" },
+          );
+        }
+        return s3.fetch(req);
+      },
+    };
+
+    const res = await send(
+      request("PATCH", `/api/attachments/${aId}/tags`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tags: ["mine"] }),
+      }),
+      s3Opts(racingOnce),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ id: aId, tags: ["mine"] });
+    expect(
+      s3.calls.filter((c) => c.method === "PUT" && c.key === sidecarKey("Vault/_attachments")),
+    ).toHaveLength(2);
+    expect(readSidecarJson(s3, "Vault/_attachments")).toEqual({
+      "a.png": { tags: ["mine"], createdTime: "2026-11-10T08:00:00.000Z" },
+      "b.png": { tags: ["from-other-device"], createdTime: "2026-11-11T08:00:00.000Z" },
+    });
+
+    // After 3 consecutive 412s, answer 502 and leave the sidecar intact.
+    const beforeContended = s3.calls.length;
+    let bump = 0;
+    const alwaysContended = {
+      fetch: async (req: Request): Promise<Response> => {
+        if (req.method === "PUT" && decodeURIComponent(req.url).endsWith(SIDECAR)) {
+          bump++;
+          await s3.seed(
+            sidecarKey("Vault/_attachments"),
+            JSON.stringify({
+              "a.png": { tags: ["mine"], createdTime: "2026-11-10T08:00:00.000Z" },
+              "b.png": { tags: ["from-other-device"], createdTime: "2026-11-11T08:00:00.000Z" },
+              _bump: bump,
+            }),
+            { contentType: "application/json" },
+          );
+        }
+        return s3.fetch(req);
+      },
+    };
+
+    const failed = await send(
+      request("PATCH", `/api/attachments/${aId}/tags`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tags: ["never-lands"] }),
+      }),
+      s3Opts(alwaysContended),
+    );
+    expect(failed.status).toBe(502);
+    expect((await failed.json()) as { code: string }).toMatchObject({ code: "upstream_error" });
+    expect(
+      s3.calls
+        .slice(beforeContended)
+        .filter((c) => c.method === "PUT" && c.key === sidecarKey("Vault/_attachments")),
+    ).toHaveLength(3);
+    expect(readSidecarJson(s3, "Vault/_attachments")["a.png"]).toEqual({
+      tags: ["mine"],
+      createdTime: "2026-11-10T08:00:00.000Z",
+    });
+  });
+
+  it("lists_by_date_range_from_sidecar_created_time_or_last_modified", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/jan.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-11-20T10:00:00.000Z",
+    });
+    await s3.seed(`${PREFIX}/Vault/_attachments/jun.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-06-10T09:00:00.000Z",
+    });
+    await s3.seed(`${PREFIX}/Vault/_attachments/dec.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-12-05T18:00:00.000Z",
+    });
+    await s3.seed(`${PREFIX}/Vault/_attachments/notes.md`, "# ignore", {
+      contentType: "text/markdown",
+    });
+    await s3.seed(`${PREFIX}/Vault/_attachments/icon.svg`, "<svg/>", {
+      contentType: "image/svg+xml",
+    });
+    await s3.seed(
+      sidecarKey("Vault/_attachments"),
+      JSON.stringify({
+        "jan.png": { tags: ["winter"], createdTime: "2026-01-15T12:00:00.000Z" },
+        "orphan.png": { tags: ["ghost"], createdTime: "2026-06-15T00:00:00.000Z" },
+      }),
+      { contentType: "application/json" },
+    );
+    const cookie = await vaultCookie();
+
+    const allRes = await send(get("/api/attachments", { cookie }), s3Opts(s3));
+    expect(allRes.status).toBe(200);
+    const all = (await allRes.json()) as {
+      folderId: string;
+      attachments: Array<{
+        id: string;
+        name: string;
+        size?: number;
+        createdTime?: string;
+        tags?: Array<string>;
+      }>;
+    };
+    expect(all.folderId).toBe(pathId("Vault/_attachments"));
+    expect(all.attachments.map((a) => a.name)).toEqual(["dec.png", "jan.png", "jun.png"]);
+    expect(all.attachments[0]).toMatchObject({
+      name: "dec.png",
+      size: PNG.length,
+      createdTime: "2026-12-05T18:00:00.000Z",
+    });
+    expect(all.attachments[0]).not.toHaveProperty("tags");
+    expect(all.attachments[1]).toMatchObject({
+      name: "jan.png",
+      createdTime: "2026-01-15T12:00:00.000Z",
+      tags: ["winter"],
+    });
+    expect(all.attachments[2]).toMatchObject({
+      name: "jun.png",
+      createdTime: "2026-06-10T09:00:00.000Z",
+    });
+    expect(all.attachments[2]).not.toHaveProperty("tags");
+
+    // Date range filters on sidecar createdTime (else LastModified) with half-open [from, before).
+    const rangedRes = await send(
+      get(
+        "/api/attachments?uploadedFrom=2026-01-01T00:00:00.000Z&uploadedBefore=2026-07-01T00:00:00.000Z",
+        { cookie },
+      ),
+      s3Opts(s3),
+    );
+    expect(rangedRes.status).toBe(200);
+    const ranged = (await rangedRes.json()) as { attachments: Array<{ name: string }> };
+    expect(ranged.attachments.map((a) => a.name)).toEqual(["jan.png", "jun.png"]);
+
+    const exclusiveBeforeRes = await send(
+      get("/api/attachments?uploadedBefore=2026-06-10T09:00:00.000Z", { cookie }),
+      s3Opts(s3),
+    );
+    expect(exclusiveBeforeRes.status).toBe(200);
+    const exclusiveBefore = (await exclusiveBeforeRes.json()) as {
+      attachments: Array<{ name: string }>;
+    };
+    expect(exclusiveBefore.attachments.map((a) => a.name)).toEqual(["jan.png"]);
+
+    // Sidecar is absent from vault index files and images.
+    const idxRes = await send(get("/api/vault/index", { cookie }), s3Opts(s3));
+    expect(idxRes.status).toBe(200);
+    const idx = (await idxRes.json()) as {
+      files: Array<{ name: string }>;
+      images: Array<{ name: string }>;
+    };
+    expect(idx.files.map((f) => f.name)).not.toContain(SIDECAR);
+    expect(idx.images.map((i) => i.name)).not.toContain(SIDECAR);
+
+    // Upload records a sidecar entry with createdTime = now.
+    const upRes = await send(
+      request("POST", "/api/attachments", {
+        cookie,
+        headers: {
+          "content-type": "image/png",
+          "content-length": String(PNG.length),
+          "x-filename": "fresh.png",
+        },
+        body: PNG,
+      }),
+      s3Opts(s3),
+    );
+    expect(upRes.status).toBe(201);
+    expect(readSidecarJson(s3, "Vault/_attachments")["fresh.png"]).toEqual({
+      tags: [],
+      createdTime: new Date(NOW * 1000).toISOString(),
+    });
+  });
+
+  it("moves_sidecar_entries_on_rename_and_cross_folder_move", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/`, "");
+    await s3.seed(`${PREFIX}/Vault/Archive/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/old.png`, PNG, {
+      contentType: "image/png",
+      lastModified: "2026-11-10T08:00:00.000Z",
+    });
+    const untrackedCreated = "2026-03-04T05:06:07.000Z";
+    await s3.seed(`${PREFIX}/Vault/_attachments/untracked.png`, PNG, {
+      contentType: "image/png",
+      lastModified: untrackedCreated,
+    });
+    await s3.seed(
+      sidecarKey("Vault/_attachments"),
+      JSON.stringify({
+        "old.png": { tags: ["kept"], createdTime: "2026-02-01T00:00:00.000Z", note: "meta" },
+      }),
+      { contentType: "application/json" },
+    );
+    const cookie = await vaultCookie();
+
+    // 1. Rename via PATCH /api/attachments/:id -> new ID returned, old ID 404, sidecar updated.
+    const oldId = pathId("Vault/_attachments/old.png");
+    const renamedId = pathId("Vault/_attachments/renamed.png");
+    const renameRes = await send(
+      request("PATCH", `/api/attachments/${oldId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "renamed.png" }),
+      }),
+      s3Opts(s3),
+    );
+    expect(renameRes.status).toBe(200);
+    expect(await renameRes.json()).toMatchObject({
+      id: renamedId,
+      name: "renamed.png",
+      url: `/api/files/${renamedId}/blob`,
+      createdTime: "2026-02-01T00:00:00.000Z",
+      tags: ["kept"],
+    });
+
+    const newBlob = await send(get(`/api/files/${renamedId}/blob`, { cookie }), s3Opts(s3));
+    expect(newBlob.status).toBe(200);
+    expect(new Uint8Array(await newBlob.arrayBuffer())).toEqual(PNG);
+    const oldBlob = await send(get(`/api/files/${oldId}/blob`, { cookie }), s3Opts(s3));
+    expect(oldBlob.status).toBe(404);
+
+    const afterRename = readSidecarJson(s3, "Vault/_attachments");
+    expect(afterRename).not.toHaveProperty("old.png");
+    expect(afterRename["renamed.png"]).toEqual({
+      tags: ["kept"],
+      createdTime: "2026-02-01T00:00:00.000Z",
+      note: "meta",
+    });
+
+    // 2. Cross-folder move via PATCH /api/files/:id removes from old sidecar and adds to new.
+    const archiveId = pathId("Vault/Archive");
+    const movedId = pathId("Vault/Archive/renamed.png");
+    const moveRes = await send(
+      request("PATCH", `/api/files/${renamedId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ parentId: archiveId }),
+      }),
+      s3Opts(s3),
+    );
+    expect(moveRes.status).toBe(200);
+    expect(await moveRes.json()).toMatchObject({ id: movedId, name: "renamed.png" });
+    expect(readSidecarJson(s3, "Vault/_attachments")).not.toHaveProperty("renamed.png");
+    expect(readSidecarJson(s3, "Vault/Archive")["renamed.png"]).toEqual({
+      tags: ["kept"],
+      createdTime: "2026-02-01T00:00:00.000Z",
+      note: "meta",
+    });
+
+    // 3. Moving an image with no sidecar entry records source LastModified so it survives CopyObject.
+    const untrackedId = pathId("Vault/_attachments/untracked.png");
+    const movedUntrackedId = pathId("Vault/Archive/untracked.png");
+    const moveUntracked = await send(
+      request("PATCH", `/api/files/${untrackedId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ parentId: archiveId }),
+      }),
+      s3Opts(s3),
+    );
+    expect(moveUntracked.status).toBe(200);
+    expect(readSidecarJson(s3, "Vault/Archive")["untracked.png"]).toEqual({
+      tags: [],
+      createdTime: untrackedCreated,
+    });
+    const getMovedUntracked = await send(
+      get(`/api/attachments/${movedUntrackedId}`, { cookie }),
+      s3Opts(s3),
+    );
+    expect(getMovedUntracked.status).toBe(200);
+    expect(await getMovedUntracked.json()).toMatchObject({
+      id: movedUntrackedId,
+      createdTime: untrackedCreated,
+    });
+  });
+});

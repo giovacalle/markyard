@@ -627,3 +627,149 @@ export const newestAttachmentsFirst = (
       (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
+
+// ---------------------------------------------------------------------------
+// Per-folder attachment sidecar (`.markyard-attachments.json`) for path backends
+// ---------------------------------------------------------------------------
+
+/** Sidecar JSON file stored in each attachments folder on path-based backends (ADR 0007). */
+export const ATTACHMENT_SIDECAR_NAME = ".markyard-attachments.json";
+
+export interface SidecarEntry {
+  readonly tags: ReadonlyArray<string>;
+  readonly createdTime?: string;
+}
+
+/**
+ * Decoded `.markyard-attachments.json` sidecar: `entries` holds the parsed markyard fields per
+ * file name while `raw` preserves the full JSON object so updates keep other files' entries and
+ * any unknown keys written by other tools.
+ */
+export interface AttachmentSidecar {
+  readonly entries: Readonly<Record<string, SidecarEntry>>;
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+
+export const EMPTY_SIDECAR: AttachmentSidecar = { entries: {}, raw: {} };
+
+const decodeSidecarTags = (raw: unknown): Array<string> => {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, string>();
+  for (const item of raw) {
+    if (!isString(item) || hasDisallowedTagChar(item)) continue;
+    const cleaned = normalizeAttachmentTag(item);
+    if (cleaned === "") continue;
+    const canonical = attachmentTagKey(cleaned);
+    if (!byKey.has(canonical)) byKey.set(canonical, cleaned);
+  }
+  return [...byKey.values()].sort(compareTags);
+};
+
+const ISO_PREFIX = /^\d{4}-\d{2}-\d{2}T/;
+
+const decodeSidecarCreatedTime = (raw: unknown): string | undefined => {
+  if (!isString(raw)) return undefined;
+  const exact = utcInstant(raw);
+  if (exact !== undefined) return exact;
+  if (!ISO_PREFIX.test(raw)) return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+};
+
+/**
+ * Parses a `.markyard-attachments.json` payload. Returns `undefined` when the payload is not
+ * valid JSON or not a top-level JSON object (callers must never overwrite a malformed file).
+ */
+export const decodeAttachmentSidecar = (text: string): AttachmentSidecar | undefined => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(parsed)) return undefined;
+  const entries: Record<string, SidecarEntry> = {};
+  for (const [fileName, value] of Object.entries(parsed)) {
+    if (!isObject(value)) continue;
+    const tags = decodeSidecarTags(value["tags"]);
+    const createdTime = decodeSidecarCreatedTime(value["createdTime"]);
+    entries[fileName] = createdTime === undefined ? { tags } : { tags, createdTime };
+  }
+  return { entries, raw: parsed };
+};
+
+/**
+ * Sets `fileName`'s entry in `sidecar`, preserving unknown keys from the existing entry (or
+ * `preservedRaw` when moving across folders) and every other file's entry.
+ */
+export const withSidecarEntry = (
+  sidecar: AttachmentSidecar,
+  fileName: string,
+  entry: SidecarEntry,
+  preservedRaw?: Readonly<Record<string, unknown>>,
+): AttachmentSidecar => {
+  const existingRaw = preservedRaw ?? sidecar.raw[fileName];
+  const base: Record<string, unknown> = isObject(existingRaw) ? { ...existingRaw } : {};
+  base["tags"] = [...entry.tags];
+  if (entry.createdTime !== undefined) base["createdTime"] = entry.createdTime;
+  else delete base["createdTime"];
+  return {
+    entries: { ...sidecar.entries, [fileName]: entry },
+    raw: { ...sidecar.raw, [fileName]: base },
+  };
+};
+
+/** Replaces `fileName`'s entry cleanly (used on fresh upload so stale orphan keys are dropped). */
+export const replaceSidecarEntry = (
+  sidecar: AttachmentSidecar,
+  fileName: string,
+  entry: SidecarEntry,
+): AttachmentSidecar => {
+  const nextRaw: Record<string, unknown> = { tags: [...entry.tags] };
+  if (entry.createdTime !== undefined) nextRaw["createdTime"] = entry.createdTime;
+  return {
+    entries: { ...sidecar.entries, [fileName]: entry },
+    raw: { ...sidecar.raw, [fileName]: nextRaw },
+  };
+};
+
+/** Removes `fileName` from `sidecar`, returning the removed entry and raw object if present. */
+export const withoutSidecarEntry = (
+  sidecar: AttachmentSidecar,
+  fileName: string,
+): {
+  readonly next: AttachmentSidecar | undefined;
+  readonly removedEntry: SidecarEntry | undefined;
+  readonly removedRaw: Readonly<Record<string, unknown>> | undefined;
+} => {
+  if (!(fileName in sidecar.raw) && !(fileName in sidecar.entries)) {
+    return { next: undefined, removedEntry: undefined, removedRaw: undefined };
+  }
+  const removedEntry = sidecar.entries[fileName];
+  const rawVal = sidecar.raw[fileName];
+  const removedRaw = isObject(rawVal) ? rawVal : undefined;
+  const entries = { ...sidecar.entries };
+  delete entries[fileName];
+  const raw = { ...sidecar.raw };
+  delete raw[fileName];
+  return { next: { entries, raw }, removedEntry, removedRaw };
+};
+
+/** Moves `oldName` to `newName` within the same sidecar, preserving tags, createdTime and unknown keys. */
+export const moveSidecarEntry = (
+  sidecar: AttachmentSidecar,
+  oldName: string,
+  newName: string,
+  fallbackCreatedTime: string,
+): AttachmentSidecar => {
+  const { next, removedEntry, removedRaw } = withoutSidecarEntry(sidecar, oldName);
+  const base = next ?? sidecar;
+  const entry: SidecarEntry = {
+    tags: removedEntry?.tags ?? [],
+    createdTime: removedEntry?.createdTime ?? fallbackCreatedTime,
+  };
+  return withSidecarEntry(base, newName, entry, removedRaw);
+};
+
+export const encodeAttachmentSidecar = (sidecar: AttachmentSidecar): Uint8Array =>
+  utf8(`${JSON.stringify(sidecar.raw, null, 2)}\n`);

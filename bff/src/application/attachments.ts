@@ -365,7 +365,12 @@ export const renameAttachment = (
     if (finalName === record.name) return toAttachmentItem(record, mimeType);
     const updated = yield* store.updateNote(record.id, { name: finalName });
     return toAttachmentItem(
-      { ...record, name: updated.node.name, modifiedTime: updated.node.modifiedTime },
+      {
+        ...record,
+        id: updated.node.id,
+        name: updated.node.name,
+        modifiedTime: updated.node.modifiedTime,
+      },
       mimeType,
     );
   });

@@ -13,10 +13,31 @@ import {
   type StoreFailure,
   type VaultStoreService,
 } from "../application/ports.ts";
-import { imageMimeOf, imageMimeOfName, uniqueAttachmentName } from "../domain/attachments.ts";
+import {
+  ATTACHMENT_SIDECAR_NAME,
+  blobUrl,
+  decodeAttachmentSidecar,
+  EMPTY_SIDECAR,
+  encodeAttachmentSidecar,
+  imageMimeOf,
+  imageMimeOfName,
+  isAllowlistedImageName,
+  moveSidecarEntry,
+  newestAttachmentsFirst,
+  replaceSidecarEntry,
+  uniqueAttachmentName,
+  withoutSidecarEntry,
+  withSidecarEntry,
+  type AttachmentItem,
+  type AttachmentSidecar,
+  type ImageMime,
+  type SidecarEntry,
+} from "../domain/attachments.ts";
 import { kindOf } from "../domain/drive.ts";
 import {
   conditionalWritesUnsupported,
+  Conflict,
+  NameExists,
   NotFound,
   notFound,
   notImplemented,
@@ -34,11 +55,14 @@ import {
   parentIdOfRelPath,
   parentRelPath,
 } from "../domain/vault-paths.ts";
-import type { VaultCapabilities, VaultItem } from "../domain/vault.ts";
+import type { AttachmentRecord, VaultCapabilities, VaultItem } from "../domain/vault.ts";
 import * as S3 from "./s3-client.ts";
 
 const NON_NATIVE_FILE_MIME = "application/octet-stream";
 const MARKDOWN_MIME = "text/markdown; charset=utf-8";
+const JSON_MIME = "application/json; charset=utf-8";
+const MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
+const MAX_SIDECAR_ATTEMPTS = 3;
 const PROBE_NAME = "conditional-write-probe";
 const PROBE_WRONG_ETAG_A = '"00000000000000000000000000000000"';
 const PROBE_WRONG_ETAG_B = '"11111111111111111111111111111111"';
@@ -48,7 +72,7 @@ export const S3_CAPABILITIES: VaultCapabilities = {
   revisions: false,
   thumbnails: false,
   fullTextSearch: false,
-  tags: false,
+  tags: true,
   trash: false,
   changes: "snapshot",
 };
@@ -172,6 +196,108 @@ export const s3VaultStore = (
           return [...byItemName.values()].sort(byName);
         }),
       );
+
+    const sidecarKey = (acctPrefix: string, folderRel: string): string =>
+      folderRel === ""
+        ? `${acctPrefix}${ATTACHMENT_SIDECAR_NAME}`
+        : `${acctPrefix}${folderRel}/${ATTACHMENT_SIDECAR_NAME}`;
+
+    const readSidecarLenient = (
+      acctPrefix: string,
+      folderRel: string,
+    ): Effect.Effect<AttachmentSidecar, StoreFailure, S3.S3R> =>
+      S3.getObjectTextWithEtag(config, sidecarKey(acctPrefix, folderRel), MAX_SIDECAR_BYTES).pipe(
+        Effect.map((found) =>
+          found === undefined
+            ? EMPTY_SIDECAR
+            : (decodeAttachmentSidecar(found.text) ?? EMPTY_SIDECAR),
+        ),
+      );
+
+    /**
+     * Compare-and-swap sidecar update: uses `initial` on attempt 1 when provided, else reads the
+     * sidecar, applies `mutate`, and writes with `If-None-Match: *` (when absent) or `If-Match`
+     * (when present). Retries up to 3 attempts on 412; never overwrites a malformed file.
+     */
+    const updateSidecar = <A>(
+      acctPrefix: string,
+      folderRel: string,
+      mutate: (sidecar: AttachmentSidecar) => {
+        readonly next: AttachmentSidecar | undefined;
+        readonly result: A;
+      },
+      initial?: { readonly fetched: S3.ObjectTextWithEtag | undefined },
+    ): Effect.Effect<A, StoreFailure, S3.S3R> =>
+      Effect.gen(function* () {
+        const key = sidecarKey(acctPrefix, folderRel);
+        for (let attempt = 1; attempt <= MAX_SIDECAR_ATTEMPTS; attempt++) {
+          const existing =
+            attempt === 1 && initial !== undefined
+              ? initial.fetched
+              : yield* S3.getObjectTextWithEtag(config, key, MAX_SIDECAR_BYTES);
+          let current: AttachmentSidecar;
+          if (existing === undefined) {
+            current = EMPTY_SIDECAR;
+          } else {
+            const decoded = decodeAttachmentSidecar(existing.text);
+            if (decoded === undefined) {
+              return yield* Effect.fail(s3Unreachable());
+            }
+            current = decoded;
+          }
+          const { next, result } = mutate(current);
+          if (next === undefined) return result;
+          const bytes = encodeAttachmentSidecar(next);
+          const status =
+            existing === undefined
+              ? yield* S3.putObjectIfNoneMatch(
+                  config,
+                  key,
+                  bytes,
+                  JSON_MIME,
+                  "Sidecar created concurrently.",
+                ).pipe(
+                  Effect.as("ok" as const),
+                  Effect.catch((err) =>
+                    err instanceof NameExists
+                      ? Effect.succeed("conflict" as const)
+                      : Effect.fail(err),
+                  ),
+                )
+              : yield* S3.putObjectIfMatch(config, key, existing.etag, bytes, JSON_MIME).pipe(
+                  Effect.as("ok" as const),
+                  Effect.catch((err) =>
+                    err instanceof Conflict
+                      ? Effect.succeed("conflict" as const)
+                      : Effect.fail(err),
+                  ),
+                );
+          if (status === "ok") return result;
+        }
+        return yield* Effect.fail(s3Unreachable());
+      });
+
+    const buildAttachmentRecord = (
+      id: string,
+      relPath: string,
+      head: S3.HeadResult,
+      sidecar: AttachmentSidecar,
+    ): AttachmentRecord => {
+      const name = baseNameOfRelPath(relPath);
+      const entry = sidecar.entries[name];
+      return {
+        id,
+        name,
+        mimeType: resolvedBlobMime(name, head.contentType),
+        size: head.contentLength,
+        modifiedTime: head.lastModified,
+        createdTime: entry?.createdTime ?? head.lastModified,
+        parents: [parentIdOfRelPath(relPath)],
+        live: true,
+        blob: true,
+        tags: entry?.tags ?? [],
+      };
+    };
 
     const selfTestImpl: Effect.Effect<void, StoreFailure> = run(
       Effect.gen(function* () {
@@ -400,6 +526,39 @@ export const s3VaultStore = (
             const newKey = `${acctPrefix}${newRel}`;
             const copied = yield* S3.copyObject(config, oldKey, newKey, sourceHead.etag);
             yield* S3.deleteObject(config, oldKey);
+
+            const oldName = baseNameOfRelPath(oldRel);
+            if (isAllowlistedImageName(oldName) || isAllowlistedImageName(newName)) {
+              const oldFolderRel = parentRelPath(oldRel);
+              const newFolderRel = parentRelPath(newRel);
+              if (oldFolderRel === newFolderRel) {
+                yield* updateSidecar(acctPrefix, oldFolderRel, (sidecar) => ({
+                  next: moveSidecarEntry(sidecar, oldName, newName, sourceHead.lastModified),
+                  result: undefined,
+                })).pipe(Effect.catch(() => Effect.void));
+              } else {
+                const removed = yield* updateSidecar<{
+                  readonly removedEntry: SidecarEntry | undefined;
+                  readonly removedRaw: Readonly<Record<string, unknown>> | undefined;
+                }>(acctPrefix, oldFolderRel, (sidecar) => {
+                  const { next, removedEntry, removedRaw } = withoutSidecarEntry(sidecar, oldName);
+                  return { next, result: { removedEntry, removedRaw } };
+                }).pipe(
+                  Effect.catch(() =>
+                    Effect.succeed({ removedEntry: undefined, removedRaw: undefined }),
+                  ),
+                );
+                const destEntry: SidecarEntry = {
+                  tags: removed.removedEntry?.tags ?? [],
+                  createdTime: removed.removedEntry?.createdTime ?? sourceHead.lastModified,
+                };
+                yield* updateSidecar(acctPrefix, newFolderRel, (sidecar) => ({
+                  next: withSidecarEntry(sidecar, newName, destEntry, removed.removedRaw),
+                  result: undefined,
+                })).pipe(Effect.catch(() => Effect.void));
+              }
+            }
+
             return {
               node: {
                 id: encodeVaultPath(newRel),
@@ -453,11 +612,140 @@ export const s3VaultStore = (
               "An attachment with this name already exists in this folder.",
             );
             const size = body instanceof Uint8Array ? body.byteLength : body.length;
+            const createdTime = yield* nowIso;
+            yield* updateSidecar(acctPrefix, folderRel, (sidecar) => ({
+              next: replaceSidecarEntry(sidecar, finalName, { tags: [], createdTime }),
+              result: undefined,
+            })).pipe(Effect.catch(() => Effect.void));
             return { id: encodeVaultPath(childRel), name: finalName, size };
           }),
         ),
 
-      listAttachments: () => unimplemented,
-      attachment: () => unimplemented,
+      listAttachments: (folderId, range = {}) =>
+        run(
+          Effect.gen(function* () {
+            const { prefix: acctPrefix, relPath } = yield* resolveAny(folderId);
+            const listPrefix = relPath === "" ? acctPrefix : `${acctPrefix}${relPath}/`;
+            const directImages: Array<{
+              readonly name: string;
+              readonly mimeType: ImageMime;
+              readonly size: number;
+              readonly lastModified: string;
+            }> = [];
+            let continuationToken: string | undefined = undefined;
+
+            for (;;) {
+              const page: S3.ListObjectsPage = yield* S3.listObjectsV2(config, listPrefix, {
+                delimiter: "/",
+                maxKeys: 1000,
+                continuationToken,
+              });
+              for (const obj of page.contents) {
+                if (obj.key === listPrefix || !obj.key.startsWith(listPrefix)) continue;
+                const name = obj.key.slice(listPrefix.length);
+                if (name === "" || name === HIDDEN_DIR_NAME || name.includes("/")) continue;
+                const mimeType = imageMimeOfName(name);
+                if (mimeType === undefined) continue;
+                directImages.push({
+                  name,
+                  mimeType,
+                  size: obj.size,
+                  lastModified: obj.lastModified,
+                });
+              }
+              if (!page.isTruncated || page.nextContinuationToken === undefined) break;
+              continuationToken = page.nextContinuationToken;
+            }
+
+            if (directImages.length === 0) return [];
+            const sidecar = yield* readSidecarLenient(acctPrefix, relPath);
+            const fromMs = range.from === undefined ? undefined : Date.parse(range.from);
+            const beforeMs = range.before === undefined ? undefined : Date.parse(range.before);
+            const items: Array<AttachmentItem> = [];
+            for (const image of directImages) {
+              const entry = sidecar.entries[image.name];
+              const createdTime = entry?.createdTime ?? image.lastModified;
+              const createdMs = Date.parse(createdTime);
+              if (fromMs !== undefined && !(createdMs >= fromMs)) continue;
+              if (beforeMs !== undefined && !(createdMs < beforeMs)) continue;
+              const childRel = relPath === "" ? image.name : `${relPath}/${image.name}`;
+              const id = encodeVaultPath(childRel);
+              const tags = entry?.tags ?? [];
+              items.push({
+                id,
+                name: image.name,
+                mimeType: image.mimeType,
+                size: image.size,
+                modifiedTime: image.lastModified,
+                createdTime,
+                url: blobUrl(id),
+                ...(tags.length === 0 ? {} : { tags }),
+              });
+            }
+            return newestAttachmentsFirst(items);
+          }),
+        ),
+
+      attachment: (id) =>
+        run(
+          Effect.gen(function* () {
+            const { prefix: acctPrefix, relPath } = yield* resolveNonRoot(id);
+            const head = yield* S3.headObject(config, `${acctPrefix}${relPath}`);
+            const name = baseNameOfRelPath(relPath);
+            const mimeType = resolvedBlobMime(name, head.contentType);
+            const sidecar =
+              imageMimeOf(mimeType) === undefined
+                ? EMPTY_SIDECAR
+                : yield* readSidecarLenient(acctPrefix, parentRelPath(relPath));
+            return buildAttachmentRecord(id, relPath, head, sidecar);
+          }),
+        ),
+
+      tags: {
+        edit: (id) =>
+          run(
+            Effect.gen(function* () {
+              const { prefix: acctPrefix, relPath } = yield* resolveNonRoot(id);
+              const head = yield* S3.headObject(config, `${acctPrefix}${relPath}`);
+              const name = baseNameOfRelPath(relPath);
+              const folderRel = parentRelPath(relPath);
+              const mimeType = resolvedBlobMime(name, head.contentType);
+              const fetchedSidecar =
+                imageMimeOf(mimeType) === undefined
+                  ? undefined
+                  : yield* S3.getObjectTextWithEtag(
+                      config,
+                      sidecarKey(acctPrefix, folderRel),
+                      MAX_SIDECAR_BYTES,
+                    );
+              const initialSidecar =
+                fetchedSidecar === undefined
+                  ? EMPTY_SIDECAR
+                  : (decodeAttachmentSidecar(fetchedSidecar.text) ?? EMPTY_SIDECAR);
+              const record = buildAttachmentRecord(id, relPath, head, initialSidecar);
+              return {
+                record,
+                replace: (nextTags) =>
+                  run(
+                    updateSidecar(
+                      acctPrefix,
+                      folderRel,
+                      (sidecar) => {
+                        const existing = sidecar.entries[name];
+                        const createdTime = existing?.createdTime ?? head.lastModified;
+                        const entry: SidecarEntry = { tags: nextTags, createdTime };
+                        const next = withSidecarEntry(sidecar, name, entry);
+                        return {
+                          next,
+                          result: buildAttachmentRecord(id, relPath, head, next),
+                        };
+                      },
+                      { fetched: fetchedSidecar },
+                    ),
+                  ),
+              };
+            }),
+          ),
+      },
     };
   });
