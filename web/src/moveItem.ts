@@ -21,6 +21,7 @@ import {
 } from "./attachmentResolver";
 import { remapRecentFile } from "./commandSearch";
 import { useBackend } from "./capabilities";
+import { showMoveQueued } from "./components/MoveAttachmentsDialog";
 import { remapFolderSubtreeIds } from "./folderRemap";
 import { makeOpId } from "./localIds";
 import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
@@ -247,6 +248,9 @@ export function useMoveNode(options?: {
         });
         updated = result.node;
         moveRevision = result.revision;
+        if (result.status === "queued") {
+          showMoveQueued(opsQueue, result.opId, updated.name);
+        }
       } else if (node.kind === "folder") {
         updated = await moveFolder(
           node.id,

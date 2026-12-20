@@ -13,6 +13,7 @@
     "dev": "node scripts/dev.mjs",
     "preview:mock": "node scripts/mock-api.mjs",
     "smoke": "node scripts/smoke.mjs",
+    "smoke:csp": "node --test scripts/csp-e2e.test.mjs",
     "build": "pnpm --dir web build && pnpm --dir bff check",
     "check:web": "node scripts/check-csp-source.mjs && node scripts/check-test-timeouts.mjs && pnpm --dir web check",
     "test:web": "pnpm --dir web test",
@@ -24,6 +25,7 @@
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "@effect/platform-node": "4.1.4",
     "alchemy": "2.0.0-beta.87",
-    "effect": "4.1.4"
+    "effect": "4.1.4",
+    "playwright": "1.66.1"
   }
 }

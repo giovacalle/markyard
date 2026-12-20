@@ -79,16 +79,28 @@ export const trashRelPath = (itemRelPath: string, rootRelPath: string): string =
   return `${TRASH_DIR_NAME}/${itemRelPath}`;
 };
 
+const FNV1A_64_OFFSET = 0xcbf29ce484222325n;
+const FNV1A_64_PRIME = 0x100000001b3n;
+
 /**
- * Picks a free folder name in `taken` for `.trash/`: `name` if unused, else `<name> 1`,
- * `<name> 2`, …
+ * Formats a derived `.trash/` collision slot `<baseName> <n>` from a hash, mapping the low 48 bits
+ * to `n in [1, 2^48]` so `n` is a positive safe integer with no leading zero.
  */
-export const uniqueFolderTrashName = (name: string, taken: ReadonlySet<string>): string => {
-  if (!taken.has(name)) return name;
-  for (let n = 1; ; n++) {
-    const candidate = `${name} ${n}`;
-    if (!taken.has(candidate)) return candidate;
+export const trashSlotNameFromHash = (baseName: string, hash: bigint): string => {
+  const n = BigInt.asUintN(48, hash) + 1n;
+  return `${baseName} ${n}`;
+};
+
+/**
+ * Deterministically derives a `.trash/` collision slot `<baseName> <n>` from the full folder
+ * claim using 64-bit FNV-1a over UTF-8 bytes.
+ */
+export const claimedTrashFolderName = (baseName: string, claim: string): string => {
+  let hash = FNV1A_64_OFFSET;
+  for (const byte of utf8(claim)) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * FNV1A_64_PRIME);
   }
+  return trashSlotNameFromHash(baseName, hash);
 };
 
 /** Whether `candidate` is `baseName` or `<baseName> <positive integer>`. */

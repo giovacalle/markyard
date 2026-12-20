@@ -31,6 +31,7 @@ Prerequisites: Node 24, `pnpm`.
 - Script tests: `pnpm test:scripts`
 - A web test fails only under load: reproduce it as in `docs/agents/testing.md`.
 - Whole-app smoke check: `pnpm smoke`
+- CSP end-to-end check against the built app (requires `pnpm build` first): `pnpm smoke:csp`
 - Local-only Worker run (no Cloudflare state writes, port 8788):
   `ALCHEMY_LOCAL_STATE=1 BFF_DEV_PORT=8788 pnpm exec alchemy dev --stage local`
 - Signed-in UI checks without OAuth: `pnpm build && pnpm preview:mock` (serves `web/dist` with the production CSP and a fixture `/api`; `GET /__mock/csp-reports` lists CSP violations seen).

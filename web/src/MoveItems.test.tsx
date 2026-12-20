@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor, preloadPreview } from "./components/DocumentView";
+import { dismissAttachmentsMoveNotices } from "./components/MoveAttachmentsDialog";
 import {
   readCachedVaultIndex,
   writeCachedRemoteFile,
@@ -25,6 +26,8 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  dismissAttachmentsMoveNotices();
+  vi.restoreAllMocks();
   server.resetHandlers();
   localStorage.clear();
   history.replaceState(null, "", "/");
@@ -873,5 +876,110 @@ describe("moving notes and folders", () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
     expect(puts).toHaveLength(1);
+  });
+
+  it("shows a queued notice after a 503 move and clears it once the op syncs", async () => {
+    let failMove = true;
+    const patches = vault((patch) =>
+      failMove && patch.kind === "files" && patch.id === "note-a"
+        ? HttpResponse.json(
+            { code: "s3_unreachable", message: "Service unavailable" },
+            { status: 503 },
+          )
+        : undefined,
+    );
+
+    render(<App />);
+    await screen.findByText("a.md");
+    const dialog = await openMovePicker("a.md");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Projects" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(
+      await screen.findByText("“a.md” will move once the server responds"),
+    ).toBeInTheDocument();
+    expect(patches).toHaveLength(1);
+
+    failMove = false;
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+
+    await vi.waitFor(() => expect(patches).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByText("“a.md” will move once the server responds"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("clears the queued move notice when the queued op is discarded", async () => {
+    vault((patch) =>
+      patch.kind === "files" && patch.id === "note-a"
+        ? HttpResponse.json(
+            { code: "s3_unreachable", message: "Service unavailable" },
+            { status: 503 },
+          )
+        : undefined,
+    );
+
+    render(<App />);
+    await screen.findByText("a.md");
+    const dialog = await openMovePicker("a.md");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Projects" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(
+      await screen.findByText("“a.md” will move once the server responds"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^Sync status:/ })[0]);
+    const inspector = await screen.findByRole("dialog", { name: "Sync & offline" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(within(inspector).getByRole("button", { name: "Discard Move a.md" }));
+
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByText("“a.md” will move once the server responds"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("clears the queued move notice if a retried move hits a terminal error", async () => {
+    let attempt = 0;
+    vault((patch) => {
+      if (patch.kind !== "files" || patch.id !== "note-a") {
+        return undefined;
+      }
+      attempt += 1;
+      if (attempt === 1) {
+        return HttpResponse.json(
+          { code: "s3_unreachable", message: "Service unavailable" },
+          { status: 503 },
+        );
+      }
+      return HttpResponse.json({ code: "name_exists", message: "Already exists" }, { status: 409 });
+    });
+
+    render(<App />);
+    await screen.findByText("a.md");
+    const dialog = await openMovePicker("a.md");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Projects" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(
+      await screen.findByText("“a.md” will move once the server responds"),
+    ).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+
+    await vi.waitFor(() => expect(attempt).toBe(2));
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByText("“a.md” will move once the server responds"),
+      ).not.toBeInTheDocument(),
+    );
   });
 });

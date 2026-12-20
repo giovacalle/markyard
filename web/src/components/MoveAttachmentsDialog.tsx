@@ -114,7 +114,63 @@ export function MoveAttachmentsDialog({
 
 /** App-wide queue for move notices: a move outlives the Settings dialog that started it. */
 const notices = createToaster({ duration: 6000 });
+const queuedMoveCleanups = new Map<string, () => void>();
 let runs = 0;
+
+function isQueuedMoveActive(opsQueue: OpsQueue, opId: string): boolean {
+  const entry = opsQueue.getSnapshot().ops.find((item) => item.op.opId === opId);
+  if (entry === undefined) {
+    return false;
+  }
+  return entry.state.status !== "error" || entry.state.retry !== undefined;
+}
+
+/**
+ * Shows a non-blocking notice for a queued move and clears it automatically once `opId` syncs,
+ * is discarded, or enters a terminal error state.
+ */
+export function showMoveQueued(
+  opsQueue: OpsQueue,
+  opId: string | undefined,
+  name: string,
+  toPath?: string,
+): void {
+  const dest = toPath !== undefined ? ` to ${toPath}` : "";
+  const offline = typeof navigator !== "undefined" && !navigator.onLine;
+  const title = offline
+    ? `“${name}” will move${dest} when you are back online`
+    : `“${name}” will move${dest} once the server responds`;
+
+  if (opId === undefined) {
+    notices.info(title, { duration: 6000 });
+    return;
+  }
+
+  const id = `move-queued-${opId}`;
+  queuedMoveCleanups.get(id)?.();
+  queuedMoveCleanups.delete(id);
+
+  if (!isQueuedMoveActive(opsQueue, opId)) {
+    return;
+  }
+
+  notices.info(title, { id, duration: Infinity });
+
+  const cleanup = () => {
+    unsubscribe();
+    queuedMoveCleanups.delete(id);
+  };
+  const syncNotice = () => {
+    if (!isQueuedMoveActive(opsQueue, opId)) {
+      cleanup();
+      notices.dismiss(id);
+    }
+  };
+  const unsubscribe = opsQueue.subscribe(syncNotice);
+  queuedMoveCleanups.set(id, cleanup);
+  // Check once after subscribing in case the op drained before the listener attached.
+  syncNotice();
+}
 
 /** Reports that a queued trash of the old attachments folder stood down: Drive still lists items in it. */
 export function showAttachmentsFolderKept(folderName: string): void {
@@ -123,6 +179,10 @@ export function showAttachmentsFolderKept(folderName: string): void {
 
 /** Closes every move notice, e.g. when they no longer describe the current vault. */
 export function dismissAttachmentsMoveNotices(): void {
+  for (const cleanup of queuedMoveCleanups.values()) {
+    cleanup();
+  }
+  queuedMoveCleanups.clear();
   notices.dismiss();
 }
 

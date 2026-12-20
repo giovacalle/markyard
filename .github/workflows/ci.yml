@@ -23,6 +23,12 @@ jobs:
       - run: pnpm check:web
       - run: pnpm test:web
       - run: pnpm build
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm smoke:csp
       - run: pnpm check:bff
       - run: pnpm test:bff
 
