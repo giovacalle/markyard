@@ -49,7 +49,7 @@ function markdown(text: string, etag: string) {
 }
 
 function vault(
-  session: { cloudSync?: boolean } = {},
+  session: { cloudSync?: boolean; backend?: "drive" | "s3" } = {},
   rootNodes = [node("a-id", "a.md", "markdown")],
 ) {
   server.use(
@@ -1720,5 +1720,103 @@ describe("Settings Plugins section", () => {
         "false",
       );
     });
+  });
+});
+
+describe("Settings backend-aware wording", () => {
+  it("uses neutral storage wording when backend is s3", () => {
+    const dialog = renderSettings({ backend: "s3", pendingSyncCount: 0 });
+    showSection(dialog, "Sync & Storage");
+    expect(
+      within(dialog).getByText("Cached folders and notes on this device; reloaded from storage."),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
+    expect(
+      within(dialog).getByText("Clear the cache and reload the vault from storage?"),
+    ).toBeInTheDocument();
+    expect(dialog.textContent).not.toMatch(/Drive/i);
+  });
+
+  it("uses neutral pending-sync wording when backend is s3", () => {
+    const dialog = renderSettings({ backend: "s3", pendingSyncCount: 1 });
+    showSection(dialog, "Sync & Storage");
+    expect(
+      within(dialog).getByText("Wait until every note is saved to storage before clearing."),
+    ).toBeInTheDocument();
+    showSection(dialog, "Vault");
+    expect(within(dialog).getByRole("button", { name: "Change vault…" })).toHaveAttribute(
+      "title",
+      "Wait until every note is saved to storage before changing vault.",
+    );
+  });
+
+  it("keeps Drive wording when backend is drive or omitted", () => {
+    for (const backend of [undefined, "drive"] as const) {
+      const { unmount } = render(
+        <SettingsDialog
+          open
+          onClose={vi.fn()}
+          vaultName="Notes"
+          onChangeVault={vi.fn()}
+          theme="system"
+          onThemeChange={vi.fn()}
+          cloudSync={false}
+          vaultPinned={false}
+          onPinVaultChange={vi.fn()}
+          pendingSyncCount={0}
+          onClearCache={vi.fn(async () => {})}
+          backend={backend}
+        />,
+      );
+      const dialog = screen.getByRole("dialog", { name: "Settings" });
+      showSection(dialog, "Sync & Storage");
+      expect(
+        within(dialog).getByText("Cached folders and notes on this device; reloaded from Drive."),
+      ).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
+      expect(
+        within(dialog).getByText("Clear the cache and reload the vault from Drive?"),
+      ).toBeInTheDocument();
+      unmount();
+
+      const pending = render(
+        <SettingsDialog
+          open
+          onClose={vi.fn()}
+          vaultName="Notes"
+          onChangeVault={vi.fn()}
+          theme="system"
+          onThemeChange={vi.fn()}
+          cloudSync={false}
+          vaultPinned={false}
+          onPinVaultChange={vi.fn()}
+          pendingSyncCount={1}
+          onClearCache={vi.fn(async () => {})}
+          backend={backend}
+        />,
+      );
+      const pendingDialog = screen.getByRole("dialog", { name: "Settings" });
+      showSection(pendingDialog, "Sync & Storage");
+      expect(
+        within(pendingDialog).getByText("Wait until every note is saved to Drive before clearing."),
+      ).toBeInTheDocument();
+      showSection(pendingDialog, "Vault");
+      expect(within(pendingDialog).getByRole("button", { name: "Change vault…" })).toHaveAttribute(
+        "title",
+        "Wait until every note is saved to Drive before changing vault.",
+      );
+      pending.unmount();
+    }
+  });
+
+  it("passes session.backend from App to SettingsDialog", async () => {
+    vault({ backend: "s3" });
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Sync & Storage");
+    expect(
+      within(dialog).getByText("Cached folders and notes on this device; reloaded from storage."),
+    ).toBeInTheDocument();
   });
 });

@@ -17,6 +17,7 @@ export class Forbidden extends Schema.Error<Forbidden>("Forbidden")(fields) {}
 export class NotFound extends Schema.Error<NotFound>("NotFound")(fields) {}
 export class NameExists extends Schema.Error<NameExists>("NameExists")(fields) {}
 export class Conflict extends Schema.Error<Conflict>("Conflict")(fields) {}
+export class LengthRequired extends Schema.Error<LengthRequired>("LengthRequired")(fields) {}
 export class TooLarge extends Schema.Error<TooLarge>("TooLarge")(fields) {}
 export class PreconditionRequired extends Schema.Error<PreconditionRequired>(
   "PreconditionRequired",
@@ -33,6 +34,7 @@ export type ApiError =
   | NotFound
   | NameExists
   | Conflict
+  | LengthRequired
   | TooLarge
   | PreconditionRequired
   | TokenExpired
@@ -73,6 +75,12 @@ export const conflict = (): Conflict =>
 /** The body of a Drive rate limit. Its `Retry-After` header is set by the caller. */
 export const rateLimitedError = (): RateLimited =>
   new RateLimited({ code: "rate_limited", message: "Google Drive is busy. Try again shortly." });
+
+export const lengthRequired = (): LengthRequired =>
+  new LengthRequired({
+    code: "length_required",
+    message: "Content-Length header is required for uploads.",
+  });
 
 export const tooLarge = (): TooLarge =>
   new TooLarge({ code: "too_large", message: "File is larger than 10 MB" });
@@ -121,10 +129,12 @@ export const stateStoreUnreachable = (): UpstreamError =>
   });
 
 /** The account has no vault folder of its own and the instance configures none. */
-export const vaultNotConfigured = (): InvalidRequest =>
+export const vaultNotConfigured = (drive = true): InvalidRequest =>
   new InvalidRequest({
     code: "vault_not_configured",
-    message: "No Google Drive vault folder is selected yet.",
+    message: drive
+      ? "No Google Drive vault folder is selected yet."
+      : "No vault folder is selected yet.",
   });
 
 /** An S3 call failed in a way the web app can only retry (including credential errors). */

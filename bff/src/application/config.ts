@@ -1,6 +1,8 @@
 // Worker bindings parsed into the BFF configuration (port of Rust `Config::from_bindings`).
 // Error messages name the binding and never echo its value.
 
+import { hasControlChar } from "../domain/vault-paths.ts";
+
 export interface GoogleUrls {
   readonly auth: string;
   readonly token: string;
@@ -121,14 +123,6 @@ const parseVaultBackend = (raw: string | undefined): VaultBackend => {
   if (trimmed === undefined || trimmed === "" || trimmed === "drive") return "drive";
   if (trimmed === "s3") return "s3";
   throw new BindingError("invalid VAULT_BACKEND");
-};
-
-const hasControlChar = (s: string): boolean => {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
-  }
-  return false;
 };
 
 const parseS3Endpoint = (raw: string): string => {

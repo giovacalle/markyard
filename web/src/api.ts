@@ -4,6 +4,14 @@ import { markSelfWrite } from "./selfWrites";
 
 import { parseFolderPath } from "./folderPath";
 
+/** Marks both old and new IDs when a rename or move changes the node ID (e.g. on path backends). */
+function markSelfWriteIdChange(previousId: string, nextId: string): void {
+  markSelfWrite(previousId);
+  if (nextId !== previousId) {
+    markSelfWrite(nextId);
+  }
+}
+
 export interface Session {
   email: string;
   /** Google display name, when the account has one. */
@@ -369,7 +377,9 @@ export async function uploadAttachment(
     headers["X-Attachments-Folder"] = encodeURIComponent(custom);
   }
   const response = await request("/api/attachments", { method: "POST", headers, body: file });
-  return (await response.json()) as UploadedAttachment;
+  const uploaded = (await response.json()) as UploadedAttachment;
+  markSelfWrite(uploaded.id);
+  return uploaded;
 }
 
 /** An image in the vault's `_attachments` folder. */
@@ -429,8 +439,9 @@ export async function renameAttachment(id: string, name: string): Promise<Attach
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name }),
   });
-  markSelfWrite(id);
-  return (await response.json()) as AttachmentItem;
+  const updated = (await response.json()) as AttachmentItem;
+  markSelfWriteIdChange(id, updated.id);
+  return updated;
 }
 
 /** Replaces the direct `appProperties` tags on one attachment; answers the updated metadata. */
@@ -513,7 +524,7 @@ export async function renameFile(
     body: JSON.stringify({ name }),
   });
   const node = (await response.json()) as DriveNode;
-  markSelfWrite(id);
+  markSelfWriteIdChange(id, node.id);
   return { node, revision: readRevision(response) };
 }
 
@@ -528,7 +539,7 @@ export async function moveFile(
     body: JSON.stringify({ parentId }),
   });
   const node = (await response.json()) as DriveNode;
-  markSelfWrite(id);
+  markSelfWriteIdChange(id, node.id);
   return { node, revision: readRevision(response) };
 }
 
@@ -539,8 +550,9 @@ export async function moveFolder(id: string, parentId: string): Promise<DriveNod
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ parentId }),
   });
-  markSelfWrite(id);
-  return (await response.json()) as DriveNode;
+  const folder = (await response.json()) as DriveNode;
+  markSelfWriteIdChange(id, folder.id);
+  return folder;
 }
 
 /** Moves a file to Google Drive Trash, and drops any image of it cached on this device. */
@@ -597,8 +609,9 @@ export async function renameFolder(id: string, name: string): Promise<DriveNode>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name }),
   });
-  markSelfWrite(id);
-  return (await response.json()) as DriveNode;
+  const folder = (await response.json()) as DriveNode;
+  markSelfWriteIdChange(id, folder.id);
+  return folder;
 }
 
 /** Moves a folder (and all its contents) to Google Drive Trash. */

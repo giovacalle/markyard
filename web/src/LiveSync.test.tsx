@@ -255,6 +255,76 @@ describe("live Drive sync", () => {
     fireEvent.click(within(section).getByRole("button", { name: /Shared plan\.md/ }));
     expect(await screen.findByRole("region", { name: "Preview" })).toHaveTextContent("plan");
   });
+
+  it("follows an S3 vault by snapshot polling without calling the changes feed", async () => {
+    history.replaceState(null, "", "/?file=doc-1");
+    let modifiedTime = MODIFIED;
+    let indexCalls = 0;
+    let changesCalls = 0;
+    let reads = 0;
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({
+          email: "owner@example.com",
+          backend: "s3",
+          capabilities: {
+            revisions: false,
+            thumbnails: false,
+            fullTextSearch: false,
+            tags: false,
+            trash: false,
+            changes: "snapshot",
+          },
+        }),
+      ),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("doc-1", "a.md", "markdown")] }),
+      ),
+      http.get("/api/vault/index", () => {
+        indexCalls += 1;
+        return HttpResponse.json({
+          rootId: "root-id",
+          folders: [],
+          files: [{ id: "doc-1", name: "a.md", parentId: "root-id", modifiedTime }],
+          images: [],
+          truncated: false,
+        });
+      }),
+      http.get("/api/changes/start-token", () => {
+        changesCalls += 1;
+        return HttpResponse.json(
+          { code: "unsupported", message: "No delta feed" },
+          { status: 501 },
+        );
+      }),
+      http.get("/api/changes", () => {
+        changesCalls += 1;
+        return HttpResponse.json(
+          { code: "unsupported", message: "No delta feed" },
+          { status: 501 },
+        );
+      }),
+      http.get("/api/files/doc-1/content", () => {
+        reads += 1;
+        return reads === 1 ? contentResponse("mine", '"r1"') : contentResponse("theirs", '"r2"');
+      }),
+    );
+
+    render(<App />);
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    await vi.waitFor(() => expect(preview).toHaveTextContent("mine"));
+    await vi.waitFor(() => expect(indexCalls).toBeGreaterThanOrEqual(1));
+
+    modifiedTime = "2026-11-20T12:05:00.000Z";
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByText("Updated from Drive")).toBeInTheDocument();
+    await vi.waitFor(() => expect(preview).toHaveTextContent("theirs"));
+    expect(changesCalls).toBe(0);
+  });
 });
 
 describe("Sync & offline inspector", () => {
