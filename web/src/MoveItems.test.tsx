@@ -7,7 +7,11 @@ import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor, preloadPreview } from "./components/DocumentView";
-import { dismissAttachmentsMoveNotices } from "./components/MoveAttachmentsDialog";
+import {
+  AttachmentsMoveNotices,
+  dismissAttachmentsMoveNotices,
+  showMoveQueued,
+} from "./components/MoveAttachmentsDialog";
 import {
   readCachedVaultIndex,
   writeCachedRemoteFile,
@@ -15,6 +19,7 @@ import {
   writeCachedVaultIndex,
 } from "./localCache";
 import { useMoveNode } from "./moveItem";
+import { OpsQueue } from "./opsQueue";
 import { updateSettings } from "./settings";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 
@@ -943,6 +948,25 @@ describe("moving notes and folders", () => {
         screen.queryByText("“a.md” will move once the server responds"),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("shows no queued notice when the move cancelled out (no op id)", async () => {
+    const client = new QueryClient();
+    const syncQueue = new SyncQueue(client);
+    const opsQueue = new OpsQueue(client, syncQueue);
+    try {
+      render(<AttachmentsMoveNotices />);
+      act(() => {
+        showMoveQueued(opsQueue, undefined, "a.md", "Notes");
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(screen.queryByText(/will move/)).not.toBeInTheDocument();
+    } finally {
+      opsQueue.dispose();
+      syncQueue.dispose();
+    }
   });
 
   it("clears the queued move notice if a retried move hits a terminal error", async () => {

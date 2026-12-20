@@ -127,7 +127,8 @@ function isQueuedMoveActive(opsQueue: OpsQueue, opId: string): boolean {
 
 /**
  * Shows a non-blocking notice for a queued move and clears it automatically once `opId` syncs,
- * is discarded, or enters a terminal error state.
+ * is discarded, or enters a terminal error state. Shows nothing when `opId` is undefined: the
+ * move cancelled out against a queued one, so nothing is left to wait for.
  */
 export function showMoveQueued(
   opsQueue: OpsQueue,
@@ -135,16 +136,15 @@ export function showMoveQueued(
   name: string,
   toPath?: string,
 ): void {
+  if (opId === undefined) {
+    return;
+  }
+
   const dest = toPath !== undefined ? ` to ${toPath}` : "";
   const offline = typeof navigator !== "undefined" && !navigator.onLine;
   const title = offline
     ? `“${name}” will move${dest} when you are back online`
     : `“${name}” will move${dest} once the server responds`;
-
-  if (opId === undefined) {
-    notices.info(title, { duration: 6000 });
-    return;
-  }
 
   const id = `move-queued-${opId}`;
   queuedMoveCleanups.get(id)?.();
