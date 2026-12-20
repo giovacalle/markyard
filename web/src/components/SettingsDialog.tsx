@@ -441,6 +441,9 @@ function SettingsBody({
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);
+  const localCacheRef = useRef<HTMLDivElement>(null);
+  const clearTriggerRef = useRef<HTMLButtonElement>(null);
+  const returnFocusToClear = useRef(false);
   const narrow = useNarrowScreen();
   // Narrow screens start on the section list (nothing selected); wide screens always show one.
   const [section, setSection] = useState<SectionValue | null>(null);
@@ -464,6 +467,17 @@ function SettingsBody({
     }
     wasDrilledIn.current = drilledIn;
   }, [drilledIn, narrow, selected]);
+
+  useEffect(() => {
+    if (confirmingClear || clearing || !returnFocusToClear.current) {
+      return;
+    }
+    returnFocusToClear.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body || localCacheRef.current?.contains(active)) {
+      clearTriggerRef.current?.focus();
+    }
+  }, [confirmingClear, clearing]);
 
   const clearCache = async () => {
     setClearing(true);
@@ -606,7 +620,7 @@ function SettingsBody({
           onChange={onPinVaultChange}
         />
       )}
-      <div className="space-y-2">
+      <div ref={localCacheRef} className="space-y-2">
         <div className="flex items-center justify-between gap-3">
           <span className="min-w-0">
             <span className="block text-sm font-medium text-neutral-800 dark:text-neutral-200">
@@ -620,9 +634,11 @@ function SettingsBody({
           </span>
           {!confirmingClear && (
             <button
+              ref={clearTriggerRef}
               type="button"
               disabled={pendingSyncCount > 0 || clearing}
               onClick={() => {
+                returnFocusToClear.current = true;
                 setCleared(false);
                 setConfirmingClear(true);
               }}
@@ -642,6 +658,7 @@ function SettingsBody({
             <span className="flex shrink-0 gap-1.5">
               <button
                 type="button"
+                autoFocus
                 disabled={clearing}
                 onClick={() => setConfirmingClear(false)}
                 className="rounded-md px-2 py-1 font-medium hover:bg-red-100 disabled:opacity-50 dark:hover:bg-red-900/50"
