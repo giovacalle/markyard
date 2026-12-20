@@ -1102,6 +1102,8 @@ export class OpsQueue {
     };
 
     await this.assertS3FolderMutationAllowed(folderId, [parentId]);
+    // A release kept after a transient failure would make this plan hit 409; send it first.
+    await this.releaseClaims(epoch);
 
     if (this.shouldQueueImmediately([folderId, parentId])) {
       return queueLocally();
@@ -1295,6 +1297,8 @@ export class OpsQueue {
 
     if (isFolder) {
       await this.assertS3FolderMutationAllowed(input.id, [fromParentId, input.toParentId]);
+      // A release kept after a transient failure would make this plan hit 409; send it first.
+      await this.releaseClaims(epoch);
     }
 
     if (this.shouldQueueImmediately([input.id, fromParentId, input.toParentId])) {
