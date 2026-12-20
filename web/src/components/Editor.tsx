@@ -34,6 +34,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ATTACHMENT_TYPES, uploadAttachment } from "../api";
+import { useCapabilities } from "../capabilities";
 import { adoptUserSheet } from "../customCss";
 import { matchCodeLanguage } from "../editorCodeLanguages";
 import { type CompletionSources, pkmCompletions } from "../editorCompletion";
@@ -509,6 +510,10 @@ export function Editor({
   const textRef = useRef(text);
   textRef.current = text;
   const activeRef = useRef(active);
+  const capabilities = useCapabilities();
+  const thumbnailsRef = useRef(capabilities.thumbnails);
+  thumbnailsRef.current = capabilities.thumbnails;
+  const imagePreviewsRef = useRef(new Compartment());
   const focusModeRef = useRef(new Compartment());
   const typewriterRef = useRef(new Compartment());
   const prefs = useViewPrefs();
@@ -676,7 +681,7 @@ export function Editor({
         syntaxHighlighting(YAML_HIGHLIGHT),
         history(),
         imagePlaceholders,
-        imagePreviews,
+        imagePreviewsRef.current.of(imagePreviews({ thumbnails: thumbnailsRef.current })),
         queryPreviews(queryWidgets),
         imageEvents,
         MARKDOWN_EDITING,
@@ -806,6 +811,14 @@ export function Editor({
       ],
     });
   }, [prefs.focusMode, prefs.typewriterMode]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: imagePreviewsRef.current.reconfigure(
+        imagePreviews({ thumbnails: capabilities.thumbnails }),
+      ),
+    });
+  }, [capabilities.thumbnails]);
 
   const run = (command: (view: EditorView) => boolean) => {
     if (viewRef.current) {

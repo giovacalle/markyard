@@ -16,6 +16,7 @@ import {
   isUnauthenticated,
   type DriveNode,
 } from "../api";
+import { useCapabilities } from "../capabilities";
 import { useOptionalOpsQueue } from "../opsQueue";
 
 function deleteErrorMessage(error: unknown): string {
@@ -59,6 +60,7 @@ function OpenDeleteFileDialog({
   onClose: () => void;
   onDeleted: (fileId: string) => void;
 }) {
+  const capabilities = useCapabilities();
   const opsQueue = useOptionalOpsQueue();
   const [pending, setPending] = useState(false);
 
@@ -96,11 +98,23 @@ function OpenDeleteFileDialog({
               Delete note
             </DialogTitle>
             <DialogDescription className="text-sm text-neutral-500 dark:text-neutral-400">
-              Move{" "}
-              <span className="font-medium text-neutral-800 dark:text-neutral-200">
-                {file.name}
-              </span>{" "}
-              to Google Drive Trash? You can restore it from Drive later.
+              {capabilities.trash ? (
+                <>
+                  Move{" "}
+                  <span className="font-medium text-neutral-800 dark:text-neutral-200">
+                    {file.name}
+                  </span>{" "}
+                  to Google Drive Trash? You can restore it from Drive later.
+                </>
+              ) : (
+                <>
+                  Delete{" "}
+                  <span className="font-medium text-neutral-800 dark:text-neutral-200">
+                    {file.name}
+                  </span>{" "}
+                  permanently? This can&apos;t be undone.
+                </>
+              )}
             </DialogDescription>
           </div>
 

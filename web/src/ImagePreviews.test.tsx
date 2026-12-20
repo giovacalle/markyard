@@ -3,6 +3,7 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { act, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { CapabilitiesContext, DEFAULT_CAPABILITIES } from "./capabilities";
 import { Editor } from "./components/Editor";
 import { attachmentIdOfUrl } from "./imagePreviews";
 
@@ -157,5 +158,40 @@ describe("editor image previews", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("uses the full blob URL lazily without inline styles when thumbnails capability is false", () => {
+    const result = render(
+      <CapabilitiesContext.Provider value={{ ...DEFAULT_CAPABILITIES, thumbnails: false }}>
+        <Editor initialText="See ![Beach](/api/files/img-1/blob)\n" onChange={vi.fn()} />
+      </CapabilitiesContext.Provider>,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+    expect(previews(root)).toEqual([["/api/files/img-1/blob", "Beach"]]);
+    const img = root.querySelector<HTMLImageElement>(".cm-image-preview img")!;
+    expect(img.loading).toBe("lazy");
+    expect(img.getAttribute("style")).toBeNull();
+  });
+
+  it("reconfigures preview URLs when thumbnails capability resolves to false after mount", () => {
+    const onChange = vi.fn();
+    const result = render(
+      <CapabilitiesContext.Provider value={DEFAULT_CAPABILITIES}>
+        <Editor initialText="See ![Beach](/api/files/img-1/blob)\n" onChange={onChange} />
+      </CapabilitiesContext.Provider>,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+    expect(previews(root)).toEqual([["/api/files/img-1/thumb?size=800", "Beach"]]);
+
+    result.rerender(
+      <CapabilitiesContext.Provider value={{ ...DEFAULT_CAPABILITIES, thumbnails: false }}>
+        <Editor initialText="See ![Beach](/api/files/img-1/blob)\n" onChange={onChange} />
+      </CapabilitiesContext.Provider>,
+    );
+    expect(previews(root)).toEqual([["/api/files/img-1/blob", "Beach"]]);
   });
 });

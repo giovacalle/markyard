@@ -22,7 +22,8 @@ export interface CookieKey {
 }
 
 /** Supported storage backends selected by `VAULT_BACKEND`. */
-export type VaultBackend = "drive";
+export const VAULT_BACKENDS = ["drive"] as const;
+export type VaultBackend = (typeof VAULT_BACKENDS)[number];
 
 export interface Config {
   readonly publicOrigin: string;

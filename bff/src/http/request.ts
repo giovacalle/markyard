@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import { authorized, signedIn } from "../application/auth.ts";
+import type { VaultBackend } from "../application/config.ts";
 import { readAtMost } from "../application/files.ts";
 import {
   AppConfig,
@@ -16,7 +17,8 @@ import { requireVaultRoot } from "../application/vaultRoot.ts";
 import { MAX_FILE_BYTES, rawPathId } from "../domain/drive.ts";
 import { notImplemented, type NotImplemented } from "../domain/errors.ts";
 import { parseContentLength } from "../domain/files.ts";
-import { driveVaultStore } from "../infrastructure/drive-vault-store.ts";
+import type { VaultCapabilities } from "../domain/vault.ts";
+import { DRIVE_CAPABILITIES, driveVaultStore } from "../infrastructure/drive-vault-store.ts";
 
 /** Default cap for small JSON control-plane request bodies (rename, move, folder, vault). */
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -104,6 +106,18 @@ export const pathId = (
 export const notPorted: Effect.Effect<never, NotImplemented> = Effect.suspend(() =>
   Effect.fail(notImplemented()),
 );
+
+/** The configured storage backend and its capabilities, resolved without a token or I/O. */
+export const vaultBackendInfo: Effect.Effect<
+  { readonly backend: VaultBackend; readonly capabilities: VaultCapabilities },
+  never,
+  AppConfig
+> = Effect.map(AppConfig, ({ vaultBackend }) => {
+  switch (vaultBackend) {
+    case "drive":
+      return { backend: vaultBackend, capabilities: DRIVE_CAPABILITIES };
+  }
+});
 
 const selectVaultStore = (
   token: string,

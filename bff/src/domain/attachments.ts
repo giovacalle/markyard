@@ -133,6 +133,30 @@ export const attachmentName = (
   return `${stem === "" ? `image-${stamp(nowSeconds)}` : stem}.${extension}`;
 };
 
+/**
+ * A file name free in `taken` (exact, case-sensitive match): `name` itself if not taken, else
+ * `<stem> N.<ext>` for the smallest `N >= 1` not taken. The stem is shortened in code points so
+ * stem plus suffix stays at most `MAX_STEM_CHARS`, with no trailing dots or spaces, and the
+ * extension stays unchanged.
+ */
+export const uniqueAttachmentName = (name: string, taken: ReadonlySet<string>): string => {
+  if (!taken.has(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const stemChars = Array.from(stem);
+  for (let n = 1; ; n++) {
+    const suffix = ` ${n}`;
+    const maxBase = Math.max(0, MAX_STEM_CHARS - suffix.length);
+    const base = stemChars
+      .slice(0, maxBase)
+      .join("")
+      .replace(/[.\s]+$/, "");
+    const candidate = `${base === "" ? `${n}` : `${base}${suffix}`}${extension}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+};
+
 // ---------------------------------------------------------------------------
 // Decoding Drive v3 JSON
 // ---------------------------------------------------------------------------

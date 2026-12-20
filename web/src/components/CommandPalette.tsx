@@ -28,8 +28,9 @@ import {
   type DriveNode,
   type SearchHit,
 } from "../api";
-import { attachmentThumbUrl } from "../attachmentRefs";
+import { attachmentPreviewUrl } from "../attachmentRefs";
 import { matchAttachmentTags } from "../attachmentTags";
+import { useCapabilities } from "../capabilities";
 import { attachmentsQueryKey, AttachmentThumb } from "./AttachmentDialogs";
 import { ATTACHMENT_TAGS_MUTATION_KEY } from "./AttachmentTags";
 import {
@@ -392,6 +393,7 @@ export function CommandPalette({
     };
   }, [open, offline, queryClient, opsQueue, rootFolder, attachmentsFolder, showAttachmentsFolder]);
 
+  const capabilities = useCapabilities();
   const trimmed = query.trim();
   const isCommandMode = trimmed.startsWith(">");
   const isHeadingMode = trimmed.startsWith("#");
@@ -404,7 +406,15 @@ export function CommandPalette({
 
   // Debounced Google Drive search for notes not yet cached locally.
   useEffect(() => {
-    if (!open || offline || isCommandMode || isHeadingMode || isTagMode || trimmed.length < 2) {
+    if (
+      !open ||
+      offline ||
+      !capabilities.fullTextSearch ||
+      isCommandMode ||
+      isHeadingMode ||
+      isTagMode ||
+      trimmed.length < 2
+    ) {
       setDriveHits([]);
       setSearchingDrive(false);
       return;
@@ -431,7 +441,15 @@ export function CommandPalette({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, offline, isCommandMode, isHeadingMode, isTagMode, trimmed]);
+  }, [
+    open,
+    offline,
+    capabilities.fullTextSearch,
+    isCommandMode,
+    isHeadingMode,
+    isTagMode,
+    trimmed,
+  ]);
 
   const defaultTargetFolder = useMemo<FolderTarget | null>(() => {
     if (openFileId !== null) {
@@ -789,7 +807,7 @@ export function CommandPalette({
             }
           }
         }
-        if (onOpenAttachments) {
+        if (onOpenAttachments && capabilities.tags) {
           for (const attachment of attachments) {
             for (const tag of attachment.tags ?? []) {
               const key = tag.toLowerCase();
@@ -858,7 +876,7 @@ export function CommandPalette({
       }));
 
       const attachmentResults: PaletteItem[] = [];
-      if (onOpenAttachments) {
+      if (onOpenAttachments && capabilities.tags) {
         const matchedAttachments: {
           attachment: (typeof attachments)[number];
           tags: string[];
@@ -884,7 +902,7 @@ export function CommandPalette({
             badge: tags.map((tag) => `#${tag}`).join(" "),
             icon: (
               <AttachmentThumb
-                src={attachmentThumbUrl(attachment.id, 64)}
+                src={attachmentPreviewUrl(attachment.id, 64, capabilities.thumbnails)}
                 alt=""
                 className="size-5 rounded border border-neutral-200 dark:border-neutral-700"
               />
@@ -1142,14 +1160,16 @@ export function CommandPalette({
       result.push(...contentItems);
     }
 
-    // 4c2. Matching attachments (filename or direct Drive tags).
+    // 4c2. Matching attachments (filename or direct tags when supported).
     if (onOpenAttachments && attachments.length > 0) {
       const needle = trimmed.replace(/^#+/, "").toLowerCase();
       const attMatches = attachments
         .map((attachment) => {
           const nameHit = fuzzyMatch(trimmed, attachment.name);
           const matchedTags =
-            needle.length > 0 ? matchAttachmentTags(attachment.tags, trimmed) : [];
+            capabilities.tags && needle.length > 0
+              ? matchAttachmentTags(attachment.tags, trimmed)
+              : [];
           if (!nameHit && matchedTags.length === 0) {
             return null;
           }
@@ -1166,8 +1186,11 @@ export function CommandPalette({
         .slice(0, 6);
 
       for (const { attachment, indices, matchedTags } of attMatches) {
-        const displayTags =
-          matchedTags.length > 0 ? matchedTags : (attachment.tags ?? []).slice(0, 3);
+        const displayTags = capabilities.tags
+          ? matchedTags.length > 0
+            ? matchedTags
+            : (attachment.tags ?? []).slice(0, 3)
+          : [];
         result.push({
           id: `attachment:${attachment.id}`,
           section: "Attachments",
@@ -1176,7 +1199,7 @@ export function CommandPalette({
           badge: matchedTags.length > 0 ? "Tag" : "Image",
           icon: (
             <AttachmentThumb
-              src={attachmentThumbUrl(attachment.id, 64)}
+              src={attachmentPreviewUrl(attachment.id, 64, capabilities.thumbnails)}
               alt=""
               className="size-5 rounded border border-neutral-200 dark:border-neutral-700"
             />
@@ -1289,6 +1312,8 @@ export function CommandPalette({
     driveHits,
     cachedFiles,
     attachments,
+    capabilities.tags,
+    capabilities.thumbnails,
     offline,
     getCurrentText,
     runAndClose,
@@ -1458,6 +1483,29 @@ export function CommandPalette({
             ))}
           </CommandList>
         </Command>
+
+        {!capabilities.fullTextSearch &&
+          !vaultPinned &&
+          !isCommandMode &&
+          !isHeadingMode &&
+          !isTagMode &&
+          trimmed.length >= 2 && (
+            <div
+              role="note"
+              className="flex items-center justify-between gap-2 border-t border-neutral-200 bg-neutral-50/70 px-3.5 py-1.5 text-xs text-neutral-500 dark:border-neutral-800 dark:bg-neutral-900/80 dark:text-neutral-400"
+            >
+              <span>Searching cached notes only. Pin the vault offline to search every note.</span>
+              {onPinVaultChange && (
+                <button
+                  type="button"
+                  onClick={() => runAndClose(() => onPinVaultChange(true))}
+                  className="shrink-0 font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Pin offline
+                </button>
+              )}
+            </div>
+          )}
 
         <div className="hidden items-center justify-between gap-3 border-t border-neutral-200 bg-neutral-50/70 px-3.5 py-1.5 text-[11px] text-neutral-500 sm:flex dark:border-neutral-800 dark:bg-neutral-900/80 dark:text-neutral-400">
           <div className="flex items-center gap-3">

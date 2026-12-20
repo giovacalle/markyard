@@ -13,6 +13,7 @@ import {
   imageMimeOf,
   nonTagAppPropertyCount,
   thumbnailUrl,
+  uniqueAttachmentName,
   type AttachmentMeta,
   type BlobMeta,
 } from "../domain/attachments.ts";
@@ -35,7 +36,7 @@ import type {
 } from "../domain/vault.ts";
 import * as Drive from "./drive-client.ts";
 
-const DRIVE_CAPABILITIES: VaultCapabilities = {
+export const DRIVE_CAPABILITIES: VaultCapabilities = {
   revisions: true,
   thumbnails: true,
   fullTextSearch: true,
@@ -136,8 +137,26 @@ export const driveVaultStore = (
       updateFolder: (id, change) => run(Drive.updateFolder(accessToken, id, toFileUpdate(change))),
       trash: (id) => run(Drive.trashFile(accessToken, id)),
       blobMeta: (id) => run(Drive.getBlobMeta(accessToken, id).pipe(Effect.map(toBlobItem))),
+      // Lists live siblings (1000 per page to the end) on every upload before reading `body`;
+      // exact, case-sensitive match, with the narrow concurrent-upload race on Drive accepted.
       uploadBlob: (folderId, name, mimeType, body) =>
-        run(Drive.uploadImage(accessToken, folderId, name, mimeType, body)),
+        run(
+          Effect.gen(function* () {
+            const siblings = yield* Drive.listChildren(accessToken, folderId);
+            const finalName = uniqueAttachmentName(
+              name,
+              new Set(siblings.map((sibling) => sibling.name)),
+            );
+            const created = yield* Drive.uploadImage(
+              accessToken,
+              folderId,
+              finalName,
+              mimeType,
+              body,
+            );
+            return { ...created, name: created.name ?? finalName };
+          }),
+        ),
       listAttachments: (folderId, range) =>
         run(Drive.listAttachments(accessToken, folderId, range)),
       attachment: (id) =>

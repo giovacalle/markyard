@@ -29,6 +29,7 @@ import {
   type DriveNode,
   type Revision,
 } from "../api";
+import { useCapabilities } from "../capabilities";
 import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import {
   extractFrontmatterTags,
@@ -1194,6 +1195,7 @@ function DocumentSession({
   const hasLocalWork = hasUnflushedDraft || isPendingLocal || isSyncing || saveError !== null;
   const hasLocalWorkRef = useRef(hasLocalWork);
   hasLocalWorkRef.current = hasLocalWork;
+  const capabilities = useCapabilities();
   const [externalBanner, setExternalBanner] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // This note's own toast queue: its notices never outlive the note they are about.
@@ -1413,7 +1415,11 @@ function DocumentSession({
         startRenameRef.current?.();
       },
       jumpToHeading,
-      openVersionHistory: () => setHistoryOpen(true),
+      openVersionHistory: () => {
+        if (capabilities.revisions) {
+          setHistoryOpen(true);
+        }
+      },
     };
     documentRef.current = handle;
     return () => {
@@ -1421,7 +1427,7 @@ function DocumentSession({
         documentRef.current = null;
       }
     };
-  }, [documentRef, jumpToHeading]);
+  }, [capabilities.revisions, documentRef, jumpToHeading]);
 
   // Return to rendered Markdown on clicks/focus outside the editor canvas or Escape.
   // Intentionally ignores window.blur so Alt/Cmd+Tab or switching browser tabs keeps your cursor.
@@ -1575,30 +1581,32 @@ function DocumentSession({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <CopyRichTextButton getText={() => draftRef.current} />
-            <IconTooltip
-              label="Version history"
-              description={
-                offline
-                  ? "Needs a connection"
-                  : isLocalFile
-                    ? "Available after this note syncs to Drive"
-                    : "Compare and restore"
-              }
-              render={
-                <button
-                  type="button"
-                  aria-disabled={offline || undefined}
-                  onClick={() => {
-                    if (!offline) {
-                      setHistoryOpen(true);
-                    }
-                  }}
-                  className={`${HEADER_ICON_BUTTON_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
-                />
-              }
-            >
-              <HistoryIcon className="size-4" />
-            </IconTooltip>
+            {capabilities.revisions && (
+              <IconTooltip
+                label="Version history"
+                description={
+                  offline
+                    ? "Needs a connection"
+                    : isLocalFile
+                      ? "Available after this note syncs to Drive"
+                      : "Compare and restore"
+                }
+                render={
+                  <button
+                    type="button"
+                    aria-disabled={offline || undefined}
+                    onClick={() => {
+                      if (!offline) {
+                        setHistoryOpen(true);
+                      }
+                    }}
+                    className={`${HEADER_ICON_BUTTON_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
+                  />
+                }
+              >
+                <HistoryIcon className="size-4" />
+              </IconTooltip>
+            )}
             <IconTooltip
               label="Read-only mode"
               description={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
@@ -1772,7 +1780,7 @@ function DocumentSession({
           </Toast>
         )}
       </ToastRegion>
-      {historyOpen && (
+      {capabilities.revisions && historyOpen && (
         <VersionHistoryDialog
           fileId={fileId}
           fileName={fileName}

@@ -197,7 +197,7 @@ export const uploadAttachment = (
     if (!isValidId(created.id)) return yield* Effect.fail(driveUnreachable());
     return {
       id: created.id,
-      name: created.name ?? name,
+      name: created.name,
       mimeType,
       size: created.size ?? length,
       url: blobUrl(created.id),

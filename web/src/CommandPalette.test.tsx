@@ -15,6 +15,7 @@ import {
 } from "./commandSearch";
 import { clearLocalCache, writeCachedFile } from "./localCache";
 import { resetSettings, updateSettings } from "./settings";
+import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
 
 const server = setupServer();
 
@@ -955,5 +956,173 @@ describe("Command Palette (Cmd+K)", () => {
         { folderId: "root-id", name: "Storage.md", content: "# ADR: Storage\n" },
       ]);
     });
+  });
+
+  it("skips /api/search, searches cached notes, and hints to pin offline when fullTextSearch is false", async () => {
+    await writeCachedFile("a-id", "# Alpha\n\nCached orchid phrase.\n", "r1");
+    let searchCalls = 0;
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({
+          email: "owner@example.com",
+          backend: "drive",
+          capabilities: {
+            revisions: true,
+            thumbnails: true,
+            fullTextSearch: false,
+            tags: true,
+            trash: true,
+            changes: "delta",
+          },
+        }),
+      ),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("a-id", "alpha.md", "markdown")] }),
+      ),
+      http.get("/api/attachments", () =>
+        HttpResponse.json({ folderId: "att-folder", attachments: [] }),
+      ),
+      http.get("/api/search", () => {
+        searchCalls += 1;
+        return HttpResponse.json({
+          results: [{ node: node("remote-id", "remote.md", "markdown"), path: [] }],
+        });
+      }),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /alpha\.md/ });
+
+    pressCmdK();
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "orchid" } });
+
+    expect(await within(palette).findByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
+    expect(within(palette).getByText(/pin the vault offline/i)).toBeInTheDocument();
+    expect(within(palette).queryByText(/Searching Drive/i)).toBeNull();
+    expect(within(palette).queryByText(/Searching Google Drive/i)).toBeNull();
+
+    // Wait past the 220ms Drive-search debounce to verify /api/search is never called.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(searchCalls).toBe(0);
+    expect(within(palette).queryByRole("option", { name: /remote\.md/ })).toBeNull();
+  });
+
+  it("hides the pin-offline search hint when the vault is already pinned", async () => {
+    window.localStorage.setItem(VAULT_PIN_STORAGE_KEY, "1");
+    await writeCachedFile("a-id", "# Alpha\n\nCached orchid phrase.\n", "r1");
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({
+          email: "owner@example.com",
+          backend: "drive",
+          capabilities: {
+            revisions: true,
+            thumbnails: true,
+            fullTextSearch: false,
+            tags: true,
+            trash: true,
+            changes: "delta",
+          },
+        }),
+      ),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("a-id", "alpha.md", "markdown")] }),
+      ),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          folders: [],
+          files: [{ id: "a-id", name: "alpha.md", parentId: "root-id", modifiedTime: MODIFIED }],
+        }),
+      ),
+      http.get("/api/files/a-id/content", () =>
+        contentResponse("# Alpha\n\nCached orchid phrase.\n"),
+      ),
+      http.get("/api/attachments", () =>
+        HttpResponse.json({ folderId: "att-folder", attachments: [] }),
+      ),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /alpha\.md/ });
+
+    pressCmdK();
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "orchid" } });
+
+    expect(await within(palette).findByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
+    expect(within(palette).queryByText(/pin the vault offline/i)).toBeNull();
+  });
+
+  it("drops attachment tag hits and badges and uses full blob thumbs when tags and thumbnails are false", async () => {
+    await writeCachedFile("work-id", "---\ntags: [Cybercore]\n---\nNotes.\n", "r1");
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({
+          email: "owner@example.com",
+          backend: "drive",
+          capabilities: {
+            revisions: true,
+            thumbnails: false,
+            fullTextSearch: false,
+            tags: false,
+            trash: true,
+            changes: "delta",
+          },
+        }),
+      ),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("work-id", "work.md", "markdown")] }),
+      ),
+      http.get("/api/attachments", () =>
+        HttpResponse.json({
+          folderId: "att-folder",
+          attachments: [
+            {
+              id: "img-cyber",
+              name: "moodboard.png",
+              mimeType: "image/png",
+              size: 1024,
+              modifiedTime: "2026-11-22T10:00:00.000Z",
+              createdTime: "2026-11-22T10:00:00.000Z",
+              url: "/api/files/img-cyber/blob",
+              tags: ["Cybercore", "Y2K aesthetic"],
+            },
+          ],
+        }),
+      ),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /work\.md/ });
+
+    pressCmdK();
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    // Frontmatter note tags stay, while attachment tags are excluded from `tag:` counts.
+    fireEvent.change(input, { target: { value: "tag:" } });
+    const cyberTag = await within(dialog).findByRole("option", { name: /#Cybercore/ });
+    expect(cyberTag).toHaveTextContent("1 note");
+    expect(cyberTag).not.toHaveTextContent("image");
+    expect(within(dialog).queryByRole("option", { name: /#Y2K aesthetic/ })).toBeNull();
+
+    // `tag:y2k` yields no attachment match.
+    fireEvent.change(input, { target: { value: "tag:y2k" } });
+    expect(within(dialog).queryByRole("option", { name: /moodboard\.png/ })).toBeNull();
+
+    // Global search drops tag-only matches, strips tag badges, and uses full blob URLs.
+    fireEvent.change(input, { target: { value: "y2k" } });
+    expect(within(dialog).queryByRole("option", { name: /moodboard\.png/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "moodboard" } });
+    const attOption = await within(dialog).findByRole("option", { name: /moodboard\.png/ });
+    expect(attOption).not.toHaveTextContent("#Cybercore");
+    expect(attOption).not.toHaveTextContent("#Y2K aesthetic");
+    const img = attOption.querySelector<HTMLImageElement>("img")!;
+    expect(img.getAttribute("src")).toBe("/api/files/img-cyber/blob");
   });
 });

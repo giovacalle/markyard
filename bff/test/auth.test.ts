@@ -13,6 +13,7 @@ import {
   AT,
   CLEAR_SESSION,
   CLEAR_STATE,
+  DRIVE_SESSION_FIELDS,
   EMAIL,
   FakeGoogle,
   formPairs,
@@ -343,9 +344,34 @@ describe("session", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/json");
-    expect(await res.clone().json()).toEqual({ email: EMAIL, needsVaultSetup: true });
+    expect(await res.clone().json()).toEqual({
+      email: EMAIL,
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
     expect(setCookies(res)).toEqual([]);
     expect(await leaks(res, [AT, RT])).toEqual([]);
+    expect(google.calls).toEqual([]);
+  });
+
+  it("reports_the_drive_backend_and_every_capability", async () => {
+    const cookie = await sessionCookie({ ...storedSession(NOW + 61), rootFolderId: "vault-1" });
+    const google = new FakeGoogle();
+    const res = await send(sessionReq(cookie), { google });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      email: EMAIL,
+      backend: "drive",
+      capabilities: {
+        revisions: true,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "delta",
+      },
+    });
     expect(google.calls).toEqual([]);
   });
 
@@ -356,7 +382,11 @@ describe("session", () => {
     const res = await send(sessionReq(cookie), { google });
 
     expect(res.status).toBe(200);
-    expect(await res.clone().json()).toEqual({ email: EMAIL, needsVaultSetup: true });
+    expect(await res.clone().json()).toEqual({
+      email: EMAIL,
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
     expect(await leaks(res, [AT, RT, NEW_AT])).toEqual([]);
     expect(urlLeaks(google, [AT, RT, NEW_AT])).toEqual([]);
 
@@ -628,7 +658,12 @@ describe("display name", () => {
     const res = await send(sessionReq(cookie), { google });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ email: EMAIL, name: "Ada Lovelace", needsVaultSetup: true });
+    expect(await res.json()).toEqual({
+      email: EMAIL,
+      name: "Ada Lovelace",
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
     expect(google.calls).toEqual([]);
   });
 
@@ -639,7 +674,11 @@ describe("display name", () => {
     const res = await send(sessionReq(await sealWith(KEYS_1, raw)), { google });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ email: EMAIL, needsVaultSetup: true });
+    expect(await res.json()).toEqual({
+      email: EMAIL,
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
     expect(google.calls).toEqual([]);
   });
 
@@ -648,7 +687,12 @@ describe("display name", () => {
     const google = new FakeGoogle([on("POST", "https://fake.test/token", refreshOk())]);
     const res = await send(sessionReq(cookie), { google });
 
-    expect(await res.json()).toEqual({ email: EMAIL, name: "Ada Lovelace", needsVaultSetup: true });
+    expect(await res.json()).toEqual({
+      email: EMAIL,
+      name: "Ada Lovelace",
+      needsVaultSetup: true,
+      ...DRIVE_SESSION_FIELDS,
+    });
     expect(await unsealWith(KEYS_1, sessionCookieOf(res)!.value)).toEqual({
       rt: RT,
       at: NEW_AT,
