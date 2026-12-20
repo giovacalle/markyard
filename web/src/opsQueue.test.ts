@@ -2524,6 +2524,112 @@ describe("S3 ghost-claim release (#145)", () => {
     }
   });
 
+  it("sends a release kept after a 502 before an online rename to the same name", async () => {
+    const h = await setup();
+    try {
+      const events: Event[] = [];
+      let releaseAttempts = 0;
+      let released = false;
+      recordFolderRequests(
+        events,
+        () => {
+          if (!released) {
+            return events.some((e) => e.kind === "release")
+              ? HttpResponse.json({ code: "name_exists", message: "taken" }, { status: 409 })
+              : lostPlan();
+          }
+          return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+        },
+        () => {
+          releaseAttempts += 1;
+          if (releaseAttempts === 1) {
+            return 502;
+          }
+          released = true;
+          return 204;
+        },
+      );
+
+      const queued = await h.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+      expect(queued.status).toBe("queued");
+      const [op] = await readAllPendingOps();
+      await h.opsQueue.discardOp(op!.opId);
+      await vi.waitFor(() => expect(releaseAttempts).toBe(1));
+      await new Promise((r) => setTimeout(r, 25));
+      expect(await readClaimReleases()).toHaveLength(1);
+      const before = events.length;
+
+      const res = await h.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+
+      expect(res.status).toBe("synced");
+      const kinds = events
+        .slice(before)
+        .map((e) => (e.kind === "patch" ? `patch:${e.cursor}` : e.kind));
+      expect(kinds).toEqual(["release", "patch:null"]);
+      expect(events.at(-2)).toMatchObject({ kind: "release", body: { name: "Renamed" } });
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
+  });
+
+  it("sends a release kept after a 502 before an online folder move to the same parent", async () => {
+    const h = await setup();
+    try {
+      const events: Event[] = [];
+      let releaseAttempts = 0;
+      let released = false;
+      recordFolderRequests(
+        events,
+        () => {
+          if (!released) {
+            return events.some((e) => e.kind === "release")
+              ? HttpResponse.json({ code: "name_exists", message: "taken" }, { status: 409 })
+              : lostPlan();
+          }
+          return HttpResponse.json(makeNode("s3:archive/proj", "Projects", "folder"), {
+            status: 200,
+          });
+        },
+        () => {
+          releaseAttempts += 1;
+          if (releaseAttempts === 1) {
+            return 502;
+          }
+          released = true;
+          return 204;
+        },
+      );
+      const move = {
+        id: "s3:proj",
+        kind: "folder",
+        toParentId: "s3:archive",
+        fromParentId: "root",
+      } as const;
+
+      const queued = await h.opsQueue.moveNode(move);
+      expect(queued.status).toBe("queued");
+      const [op] = await readAllPendingOps();
+      await h.opsQueue.discardOp(op!.opId);
+      await vi.waitFor(() => expect(releaseAttempts).toBe(1));
+      await new Promise((r) => setTimeout(r, 25));
+      expect(await readClaimReleases()).toHaveLength(1);
+      const before = events.length;
+
+      const res = await h.opsQueue.moveNode(move);
+
+      expect(res.status).toBe("synced");
+      const kinds = events
+        .slice(before)
+        .map((e) => (e.kind === "patch" ? `patch:${e.cursor}` : e.kind));
+      expect(kinds).toEqual(["release", "patch:null"]);
+      expect(events.at(-2)).toMatchObject({ kind: "release", body: { parentId: "s3:archive" } });
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h);
+    }
+  });
+
   it("never releases a claim the in-flight plan obtained a cursor for after a discard", async () => {
     const h = await setup();
     try {
@@ -2555,6 +2661,51 @@ describe("S3 ghost-claim release (#145)", () => {
       expect(await readClaimReleases()).toEqual([]);
     } finally {
       dispose(h);
+    }
+  });
+
+  it("sends no release from a second tab for a claim the first tab's plan took a cursor for", async () => {
+    const locks = installFakeWebLocks();
+    const h1 = await setup();
+    const h2 = makeHarness();
+    try {
+      h2.opsQueue.setBackend("s3");
+      const opId = await seedRename("Renamed");
+      const planReached = deferred<void>();
+      const releasePlan = deferred<void>();
+      const events: Event[] = [];
+      recordFolderRequests(events, async (cursor) => {
+        if (cursor === null) {
+          planReached.resolve();
+          await releasePlan.promise;
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+      });
+
+      // h1 runs the plan under the op lock; the discard records a release h1 keeps waiting.
+      const flush1 = h1.opsQueue.flushAll({ force: true });
+      await planReached.promise;
+      await h1.opsQueue.discardOp(opId);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(await readClaimReleases()).toHaveLength(1);
+
+      // h2 reads the release list, then blocks on h1's op lock.
+      const flush2 = h2.opsQueue.flushAll({ force: true });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(locks.isHeld(`markyard-op:${opId}`)).toBe(true);
+
+      // h1's plan obtains a cursor, so h1 drops the release before h2 gets the lock.
+      releasePlan.resolve();
+      await flush1;
+      await flush2;
+
+      expect(events.filter((e) => e.kind === "release")).toEqual([]);
+      expect(await readClaimReleases()).toEqual([]);
+    } finally {
+      dispose(h1);
+      dispose(h2);
+      locks.restore();
     }
   });
 

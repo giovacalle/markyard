@@ -144,11 +144,13 @@ describe("App", () => {
     render(<App />);
 
     const trigger = await screen.findByRole("button", {
-      name: "Account: Alex Rivera (owner@example.com)",
+      name: "Account: Alex Rivera owner@example.com",
     });
+    // The visible text matches the label: the avatar initial is CSS-generated, not a text node.
+    expect(trigger).toHaveTextContent(/^Alex Rivera owner@example\.com$/);
     expect(within(trigger).getByText("Alex Rivera")).toBeInTheDocument();
     expect(within(trigger).getByText("owner@example.com")).toHaveClass("text-[11px]");
-    expect(within(trigger).getByText("A")).toBeInTheDocument();
+    expect(trigger.querySelector('[data-initial="A"]')).toBeInTheDocument();
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog");
@@ -163,7 +165,7 @@ describe("App", () => {
 
     const trigger = await screen.findByRole("button", { name: "Account: owner@example.com" });
     expect(within(trigger).getByText("owner@example.com")).toHaveClass("text-xs");
-    expect(within(trigger).getByText("O")).toBeInTheDocument();
+    expect(trigger.querySelector('[data-initial="O"]')).toBeInTheDocument();
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog");

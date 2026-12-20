@@ -205,8 +205,10 @@ describe("Command Palette (Cmd+K)", () => {
     const sidebar = await screen.findByRole("complementary", { name: "Sidebar" });
     const trigger = within(sidebar).getByRole("button", { name: "Search notes and commands" });
     // jsdom reports a Linux user agent, so the hint is spelled out and hidden on touch-only screens.
-    const hint = within(trigger).getByText("Ctrl+K");
+    // It sits beside the trigger, not inside it, so the trigger's visible text matches its label.
+    const hint = within(sidebar).getByText("Ctrl+K");
     expect(hint).toHaveClass("pointer-coarse:hidden");
+    expect(trigger).not.toHaveTextContent("Ctrl+K");
     expect(trigger).toHaveAttribute("aria-keyshortcuts", "Control+K");
 
     // iOS only raises the keyboard when focus() runs inside the tap, so no timers here.

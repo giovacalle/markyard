@@ -89,7 +89,15 @@ describe("S3 trash and hidden folders (#118)", () => {
       { env: s3Env(), upstream: s3 },
     );
     expect(del.status).toBe(204);
-    expect(s3.calls.length - prevCalls).toBeLessThanOrEqual(50);
+    // Budget: 50 subrequests - 3 reserved caller overhead - 2 HEADs - 3 finalize calls = 42 LIST pages.
+    // The caller spends only 1 of its 3 reserved calls (the getItem HEAD), so the request makes
+    // 48 calls: 1 caller HEAD + 2 HEADs + 42 LIST pages + 3 finalize calls.
+    const callsMade = s3.calls.slice(prevCalls);
+    const listPages = callsMade.filter(
+      (c) => c.method === "GET" && new URL(c.url).searchParams.get("list-type") === "2",
+    );
+    expect(listPages).toHaveLength(42);
+    expect(callsMade.length).toBe(48);
     expect(s3.objects.has(`${PREFIX}/Vault/Projects/note.md`)).toBe(false);
 
     // Every previously trashed file remains byte-identical.

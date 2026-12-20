@@ -25,6 +25,7 @@
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "@effect/platform-node": "4.1.4",
     "alchemy": "2.0.0-beta.87",
+    "axe-core": "4.14.1",
     "effect": "4.1.4",
     "playwright": "1.66.1"
   }

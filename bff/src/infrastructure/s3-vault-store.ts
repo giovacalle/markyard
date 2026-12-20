@@ -417,7 +417,7 @@ export const s3VaultStore = (
       folderRel: string,
       maxPages: number,
     ): Effect.Effect<
-      { readonly names: Set<string>; readonly calls: number; readonly complete: boolean },
+      { readonly names: Set<string>; readonly complete: boolean },
       StoreFailure,
       S3.S3R
     > =>
@@ -444,11 +444,11 @@ export const s3VaultStore = (
             if (name !== "" && !name.includes("/")) names.add(name);
           }
           if (!page.isTruncated || page.nextContinuationToken === undefined) {
-            return { names, calls, complete: true };
+            return { names, complete: true };
           }
           continuationToken = page.nextContinuationToken;
         }
-        return { names, calls, complete: false };
+        return { names, complete: false };
       });
 
     const getItemImpl = (id: string): Effect.Effect<VaultItem, StoreFailure> =>

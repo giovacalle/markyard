@@ -1135,6 +1135,17 @@ export function readClaimReleases(): Promise<ClaimRelease[]> {
   }, []);
 }
 
+/**
+ * Whether one claim release (matched by op, target and body) is still persisted. An unreadable
+ * store answers false, so the caller skips the release, as `readClaimReleases` answers [].
+ */
+export function hasClaimRelease(release: ReleaseIdentity): Promise<boolean> {
+  return safe(async (db) => {
+    const row = await db.meta.get("claimReleases");
+    return row?.key === "claimReleases" && row.releases.some((r) => sameRelease(r, release));
+  }, false);
+}
+
 /** Removes one persisted claim release (matched by op, target and body). */
 export function removeClaimRelease(release: ReleaseIdentity): Promise<void> {
   return safe(async (db) => {
