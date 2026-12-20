@@ -53,6 +53,7 @@ import {
   ACCOUNT_ROOT_ID,
   accountPrefix,
   baseNameOfRelPath,
+  claimedTrashFolderName,
   decodeFolderCursor,
   decodeVaultId,
   encodeFolderCursor,
@@ -65,7 +66,6 @@ import {
   parentIdOfRelPath,
   parentRelPath,
   trashRelPath,
-  uniqueFolderTrashName,
 } from "../domain/vault-paths.ts";
 import {
   isLiveFolderItem,
@@ -81,14 +81,8 @@ const JSON_MIME = "application/json; charset=utf-8";
 const MAX_SIDECAR_ATTEMPTS = 3;
 const FOLDER_BATCH_KEYS = 10;
 const MAX_SUBREQUESTS_PER_BATCH = 44;
-const MAX_SUBREQUESTS_PER_REQUEST = 50;
-// `Folders.remove` -> `liveFolder` spends at most 3 S3 calls (HEAD file, HEAD marker, optional LIST maxKeys=1).
-const TRASH_CALLER_OVERHEAD_CALLS = 3;
-// Reserve room to claim a fresh `.trash/` slot (up to 3 raced PUT+HEAD pairs or 5 PUTs).
-const TRASH_CLAIM_RESERVE = 6;
 const CLAIM_META_KEY = "markyard-claim";
 const SOURCE_HASH_BYTES = 16;
-const MAX_TRASH_CLAIM_ATTEMPTS = 5;
 const NAME_TAKEN = "An item with this name already exists in this folder.";
 const INVALID_CURSOR = "Invalid continuation cursor.";
 const BAD_IDEMPOTENCY_KEY = "Invalid Idempotency-Key header.";
@@ -480,9 +474,6 @@ export const s3VaultStore = (
       S3.listObjectsV2(config, prefixKey, { maxKeys: 1 }).pipe(
         Effect.map((page) => page.contents.length > 0 || page.commonPrefixes.length > 0),
       );
-
-    const trashCandidateRank = (name: string, baseName: string): number =>
-      name === baseName ? 0 : Number(name.slice(baseName.length + 1));
 
     /**
      * Moves one bounded batch of keys from `sourceRel/` to `destRel/`, staying strictly under
@@ -985,20 +976,12 @@ export const s3VaultStore = (
                 return yield* Effect.fail(notFound());
               }
               const expectedClaim = yield* folderClaim(options.idempotencyKey, relPath);
-              let callsUsed = TRASH_CALLER_OVERHEAD_CALLS;
-              const { names: taken, calls: listCalls } = yield* listDirectNamesCounted(
-                acctPrefix,
-                trashParent,
-              );
-              callsUsed += listCalls;
-              const candidates = [...taken]
-                .filter((name) => isValidTrashFolderName(name, baseName))
-                .sort((a, b) => trashCandidateRank(a, baseName) - trashCandidateRank(b, baseName));
+              // Probe only the two derived slots (plain `<name>` and `<name> <n(claim)>`);
+              // pre-deploy legacy `<name> N` slots are not probed and answer 404.
+              const candidates = [baseName, claimedTrashFolderName(baseName, expectedClaim)];
               for (const candidateName of candidates) {
-                if (callsUsed + 1 >= MAX_SUBREQUESTS_PER_REQUEST) break;
                 const candidateRel = joinRelPath(trashParent, candidateName);
                 if (candidateRel === undefined) continue;
-                callsUsed += 1;
                 const candidatePrefix = `${acctPrefix}${candidateRel}/`;
                 const marker = yield* headOrUndefined(candidatePrefix);
                 if (marker !== undefined && marker.metadata[CLAIM_META_KEY] === expectedClaim) {
@@ -1014,10 +997,8 @@ export const s3VaultStore = (
               return yield* Effect.fail(notFound());
             }
 
-            let callsUsed = TRASH_CALLER_OVERHEAD_CALLS;
             const sourceKey = `${acctPrefix}${relPath}`;
             const sourceHead = yield* headOrUndefined(sourceKey);
-            callsUsed += 1;
             if (sourceHead !== undefined) {
               // Single-step file trash.
               const desiredKey = `${acctPrefix}${desiredRel}`;
@@ -1035,32 +1016,27 @@ export const s3VaultStore = (
               return { done: true as const, value: undefined };
             }
 
-            // Plan step for batched folder trash: with a client Idempotency-Key, probe existing
-            // `.trash/` candidates lowest-rank-first within the 50-subrequest budget to resume an
-            // earlier claimed slot; otherwise (or when more candidates exist than budget allows)
-            // atomically claim a fresh slot. An orphan empty slot inside hidden `.trash/` is
-            // acceptable when budget prevents probing every candidate.
+            // Plan step for batched folder trash (no listing): try plain `<name>` first, then the
+            // claim-derived slot `<name> <n(claim)>`. With a client Idempotency-Key, probe both
+            // markers first so a replay resumes in at most 2 HEADs regardless of how many legacy
+            // slots exist in `.trash/`.
+            // Accepted risk: if both `<name>` and `<name> <n(claim)>` are occupied by foreign
+            // content (a ~2^-48 hash collision or a legacy sequential slot matching `n`), the plan
+            // fails with `nameExists(NAME_TAKEN)`. During the deploy window, a keyed replay without
+            // a cursor for an op that claimed a legacy `<name> N` slot (`N >= 1`) before deploy
+            // will not probe that slot and will claim `<name> <n(claim)>` instead (leaving the
+            // legacy marker's claim uncleared).
             const hasClientKey = options?.idempotencyKey !== undefined;
             const claim = yield* folderClaim(
               options?.idempotencyKey ?? crypto.randomUUID(),
               relPath,
             );
-            const { names: taken, calls: listCalls } = yield* listDirectNamesCounted(
-              acctPrefix,
-              trashParent,
-            );
-            callsUsed += listCalls;
+            const slotNames = [baseName, claimedTrashFolderName(baseName, claim)] as const;
 
             if (hasClientKey) {
-              const existingCandidates = [...taken]
-                .filter((name) => isValidTrashFolderName(name, baseName))
-                .sort((a, b) => trashCandidateRank(a, baseName) - trashCandidateRank(b, baseName));
-
-              for (const candidateName of existingCandidates) {
-                if (callsUsed + TRASH_CLAIM_RESERVE >= MAX_SUBREQUESTS_PER_REQUEST) break;
-                const candidateRel = joinRelPath(trashParent, candidateName);
-                if (candidateRel === undefined) continue;
-                callsUsed += 1;
+              for (const slotName of slotNames) {
+                const candidateRel = joinRelPath(trashParent, slotName);
+                if (candidateRel === undefined) return yield* Effect.fail(s3Unreachable());
                 const marker = yield* headOrUndefined(`${acctPrefix}${candidateRel}/`);
                 if (marker !== undefined && marker.metadata[CLAIM_META_KEY] === claim) {
                   return {
@@ -1072,16 +1048,17 @@ export const s3VaultStore = (
               }
             }
 
-            for (
-              let attempt = 0;
-              attempt < MAX_TRASH_CLAIM_ATTEMPTS && callsUsed < MAX_SUBREQUESTS_PER_REQUEST;
-              attempt++
-            ) {
-              const freeName = uniqueFolderTrashName(baseName, taken);
-              const candidateRel = joinRelPath(trashParent, freeName);
+            for (const slotName of slotNames) {
+              const candidateRel = joinRelPath(trashParent, slotName);
               if (candidateRel === undefined) return yield* Effect.fail(s3Unreachable());
-              const candidatePrefix = `${acctPrefix}${candidateRel}/`;
-              callsUsed += 1;
+              const candidateKey = `${acctPrefix}${candidateRel}`;
+              const candidatePrefix = `${candidateKey}/`;
+              const [existingFile, slotHasObjects] = yield* Effect.all([
+                headOrUndefined(candidateKey),
+                hasObjectsUnder(candidatePrefix),
+              ]);
+              if (existingFile !== undefined || slotHasObjects) continue;
+
               const claimed = yield* S3.putObjectIfNoneMatch(
                 config,
                 candidatePrefix,
@@ -1102,8 +1079,7 @@ export const s3VaultStore = (
                   processed: 0,
                 };
               }
-              if (hasClientKey && callsUsed < MAX_SUBREQUESTS_PER_REQUEST) {
-                callsUsed += 1;
+              if (hasClientKey) {
                 const racedMarker = yield* headOrUndefined(candidatePrefix);
                 if (racedMarker !== undefined && racedMarker.metadata[CLAIM_META_KEY] === claim) {
                   return {
@@ -1113,10 +1089,9 @@ export const s3VaultStore = (
                   };
                 }
               }
-              taken.add(freeName);
             }
 
-            return yield* Effect.fail(s3Unreachable());
+            return yield* Effect.fail(nameExists(NAME_TAKEN));
           }),
         ),
 
