@@ -363,4 +363,108 @@ describe("Preview images", () => {
     rerender(<Preview resolveImage={pending} text={"![Waiting](../_attachments/wait.png)\n"} />);
     expect(screen.getByRole("img", { name: "Waiting" })).toHaveTextContent("Waiting");
   });
+
+  it("renders Obsidian image embeds with width and broken reasons", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const index = {
+      rootId: "root",
+      folders: [
+        { id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T },
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: T },
+        { id: "f-alpha", name: "Alpha", parentId: "root", modifiedTime: T },
+        { id: "f-beta", name: "Beta", parentId: "root", modifiedTime: T },
+      ],
+      files: [],
+      images: [
+        { id: "img-x", name: "pixel.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-spaced", name: "my shot.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-pct", name: "100%.png", parentId: "f-att", modifiedTime: T },
+        { id: "img-ambig-a", name: "shared.png", parentId: "f-alpha", modifiedTime: T },
+        { id: "img-ambig-b", name: "shared.png", parentId: "f-beta", modifiedTime: T },
+      ],
+      truncated: false,
+    };
+    const resolveImage = (ref: string) =>
+      resolveAttachmentRef({
+        ref,
+        noteDir: ["Notes"],
+        index,
+        attachmentsFolder: "_attachments",
+      });
+
+    const { rerender } = render(
+      <Preview
+        resolveImage={resolveImage}
+        text={[
+          "![[pixel.png]]",
+          "![[pixel.png|300]]",
+          "![[pixel.png|240x120]]",
+          "![[pixel.png|Custom caption]]",
+          "![[100%.png]]",
+          "![[my shot.png]]",
+          "![[my%20shot.png]]",
+          "![[pixel.png?v=1]]",
+          "![[missing.png]]",
+          "![[shared.png]]",
+          "`![[pixel.png]]`",
+          "```\n![[pixel.png]]\n```",
+        ].join("\n\n")}
+      />,
+    );
+
+    const pixelImgs = screen.getAllByRole("img", { name: "pixel.png" });
+    expect(pixelImgs).toHaveLength(4);
+    for (const img of pixelImgs) {
+      expect(img.tagName).toBe("IMG");
+      expect(img).toHaveAttribute("src", "/api/files/img-x/blob");
+      expect(img).not.toHaveAttribute("style");
+    }
+    expect(pixelImgs[0]).not.toHaveAttribute("width");
+    expect(pixelImgs[1]).toHaveAttribute("width", "300");
+    expect(pixelImgs[2]).toHaveAttribute("width", "240");
+    expect(pixelImgs[3]).not.toHaveAttribute("width");
+
+    const customAlt = screen.getByRole("img", { name: "Custom caption" });
+    expect(customAlt.tagName).toBe("IMG");
+    expect(customAlt).toHaveAttribute("src", "/api/files/img-x/blob");
+    expect(customAlt).not.toHaveAttribute("width");
+    expect(customAlt).not.toHaveAttribute("style");
+
+    expect(screen.getByRole("img", { name: "100%.png" })).toHaveAttribute(
+      "src",
+      "/api/files/img-pct/blob",
+    );
+    expect(screen.getByRole("img", { name: "my shot.png" })).toHaveAttribute(
+      "src",
+      "/api/files/img-spaced/blob",
+    );
+    expect(screen.getByRole("img", { name: "my%20shot.png" })).toHaveAttribute(
+      "src",
+      "/api/files/img-spaced/blob",
+    );
+
+    const missing = screen.getByRole("img", { name: "Image not found: missing.png" });
+    expect(missing.tagName).toBe("SPAN");
+    expect(missing).toHaveTextContent("Image not found: missing.png");
+
+    const ambiguous = screen.getByRole("img", { name: "Image not found: shared.png" });
+    expect(ambiguous.tagName).toBe("SPAN");
+    expect(ambiguous).toHaveTextContent("Image not found: shared.png");
+
+    // Inline code and fenced code stay literal.
+    expect(screen.getAllByText("![[pixel.png]]")).toHaveLength(2);
+
+    // Truncated index reports the truncated reason.
+    const resolveTruncated = (ref: string) =>
+      resolveAttachmentRef({
+        ref,
+        noteDir: ["Notes"],
+        index: { ...index, truncated: true },
+        attachmentsFolder: "_attachments",
+      });
+    rerender(<Preview resolveImage={resolveTruncated} text={"![[missing.png]]\n"} />);
+    expect(
+      screen.getByRole("img", { name: "Image index truncated: missing.png" }),
+    ).toHaveTextContent("Image index truncated: missing.png");
+  });
 });

@@ -1,3 +1,5 @@
+import { type ParsedImageEmbed, parseImageEmbed } from "./attachmentResolver";
+
 interface MdNode {
   type: string;
   value?: string;
@@ -22,6 +24,23 @@ function wikilinkNode(target: string, heading: string, alias: string): MdNode {
   };
 }
 
+function imageEmbedNode(embed: ParsedImageEmbed): MdNode {
+  const hProperties: Record<string, unknown> = {
+    src: embed.ref,
+    alt: embed.alt,
+  };
+  if (embed.width !== undefined) {
+    hProperties.width = embed.width;
+  }
+  return {
+    type: "imageEmbed",
+    data: {
+      hName: "img",
+      hProperties,
+    },
+  };
+}
+
 function split(text: MdNode): MdNode[] | null {
   const value = text.value ?? "";
   if (!value.includes("[[")) {
@@ -33,13 +52,24 @@ function split(text: MdNode): MdNode[] | null {
   for (let match = LINK.exec(value); match !== null; match = LINK.exec(value)) {
     const target = match[1].trim();
     const heading = match[2]?.trim() ?? "";
+    const alias = match[3]?.trim() ?? "";
     if (target.length === 0 && heading.length === 0) {
       continue;
     }
-    if (match.index > last) {
-      out.push({ type: "text", value: value.slice(last, match.index) });
+    const isBang = match.index > last && value[match.index - 1] === "!";
+    const embed = isBang ? parseImageEmbed(target, alias) : null;
+    if (embed !== null) {
+      const start = match.index - 1;
+      if (start > last) {
+        out.push({ type: "text", value: value.slice(last, start) });
+      }
+      out.push(imageEmbedNode(embed));
+    } else {
+      if (match.index > last) {
+        out.push({ type: "text", value: value.slice(last, match.index) });
+      }
+      out.push(wikilinkNode(target, heading, alias));
     }
-    out.push(wikilinkNode(target, heading, match[3]?.trim() ?? ""));
     last = match.index + match[0].length;
   }
   if (out.length === 0) {

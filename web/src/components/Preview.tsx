@@ -188,7 +188,27 @@ function ImageFallback({ title, text }: { title?: string; text: string }) {
   );
 }
 
-function MarkdownImage({ src, alt, title }: { src?: unknown; alt?: string; title?: string }) {
+function parsePositiveWidth(width: string | number | undefined): number | undefined {
+  if (typeof width === "number") {
+    return Number.isInteger(width) && width > 0 ? width : undefined;
+  }
+  if (typeof width === "string" && /^[1-9]\d*$/.test(width)) {
+    return Number(width);
+  }
+  return undefined;
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  title,
+  width,
+}: {
+  src?: unknown;
+  alt?: string;
+  title?: string;
+  width?: string | number;
+}) {
   const resolveImage = useContext(PreviewImageResolverContext);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const label = alt ?? "";
@@ -209,11 +229,13 @@ function MarkdownImage({ src, alt, title }: { src?: unknown; alt?: string; title
     const reason = safe !== null ? "Image unavailable: " : "Image blocked: ";
     return <ImageFallback title={title} text={`${reason}${label || "image"}`} />;
   }
+  const imageWidth = parsePositiveWidth(width);
   return (
     <img
       src={safe}
       alt={label}
       title={title}
+      width={imageWidth}
       loading="lazy"
       decoding="async"
       onError={() => setFailedSrc(safe)}
@@ -431,7 +453,9 @@ const MARKDOWN_COMPONENTS = {
     const paragraph = <p {...props}>{children}</p>;
     return url === null ? paragraph : <BareUrlBookmark url={url}>{paragraph}</BareUrlBookmark>;
   },
-  img: ({ node: _node, src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} />,
+  img: ({ node: _node, src, alt, title, width }) => (
+    <MarkdownImage src={src} alt={alt} title={title} width={width} />
+  ),
   div: ({ node: _node, children, ...props }) => {
     const type = (props as Record<string, unknown>)["data-callout"];
     const title = (props as Record<string, unknown>)["data-callout-title"];

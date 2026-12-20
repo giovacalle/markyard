@@ -4,7 +4,8 @@
 import type { VaultImageEntry, VaultIndex } from "./api";
 import { attachmentUrl } from "./attachmentRefs";
 import { folderPathSegments } from "./folderPath";
-import { maskInlineCode, sourceLines } from "./wikilinks";
+import { parseFrontmatter } from "./frontmatter";
+import { maskInlineCode, parseWikilinks, sourceLines } from "./wikilinks";
 
 export type AttachmentUnresolvedReason =
   | "not_found"
@@ -661,6 +662,70 @@ export function hasResolvableImageRef(text: string): boolean {
       if (unwrapped.length === 0 || isExternalRef(unwrapped) || matchLegacy(unwrapped) !== null) {
         continue;
       }
+      return true;
+    }
+  }
+  return false;
+}
+
+const IMAGE_EMBED_EXT = /\.(?:png|jpe?g|webp|gif)$/i;
+const EMBED_WIDTH = /^([1-9]\d*)(?:x[1-9]\d*)?$/i;
+
+export interface ParsedImageEmbed {
+  readonly ref: string;
+  readonly alt: string;
+  readonly width?: number;
+}
+
+/** Whether `target` (ignoring any `?query` or `#fragment`) ends with an allowlisted image extension. */
+export function isImageEmbedTarget(target: string): boolean {
+  const trimmed = target.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  const cut = trimmed.search(/[?#]/);
+  const pathPart = cut === -1 ? trimmed : trimmed.slice(0, cut);
+  return IMAGE_EMBED_EXT.test(pathPart);
+}
+
+/**
+ * Interprets the target and optional alias of an Obsidian image embed (`![[target|alias]]`).
+ * Returns `null` when `target` does not name an allowlisted image extension.
+ */
+export function parseImageEmbed(target: string, alias?: string): ParsedImageEmbed | null {
+  const ref = target.trim();
+  if (!isImageEmbedTarget(ref)) {
+    return null;
+  }
+  const cut = ref.search(/[?#]/);
+  const pathPart = cut === -1 ? ref : ref.slice(0, cut);
+  const fileName = pathPart.split("/").at(-1)?.trim() || ref;
+  const trimmedAlias = alias?.trim() ?? "";
+  if (trimmedAlias.length === 0) {
+    return { ref, alt: fileName };
+  }
+  const widthMatch = EMBED_WIDTH.exec(trimmedAlias);
+  if (widthMatch !== null) {
+    return { ref, alt: fileName, width: Number(widthMatch[1]) };
+  }
+  return { ref, alt: trimmedAlias };
+}
+
+/** Whether `text` contains at least one non-external Obsidian image embed outside code and frontmatter. */
+export function hasImageEmbed(text: string): boolean {
+  if (!text.includes("![[")) {
+    return false;
+  }
+  const fmEnd = parseFrontmatter(text)?.end ?? 0;
+  for (const link of parseWikilinks(text)) {
+    if (link.from === 0 || link.from - 1 < fmEnd || text[link.from - 1] !== "!") {
+      continue;
+    }
+    const target = link.target.trim();
+    if (isExternalRef(target) || matchLegacy(target) !== null) {
+      continue;
+    }
+    if (isImageEmbedTarget(target)) {
       return true;
     }
   }

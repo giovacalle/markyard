@@ -766,7 +766,20 @@ describe("binary image fixtures, vault index images, and blob/thumb routes", () 
       assert.match(noteText, /<\.\.\/_attachments\/my shot\.png>/);
       assert.match(noteText, /\/_attachments\/pixel\.png/);
       assert.match(noteText, /\/api\/files\/[^)\s]+\/blob/);
+      assert.match(noteText, /!\[\[pixel\.png\]\]/);
+      assert.match(noteText, /!\[\[pixel\.png\|300\]\]/);
+      assert.match(noteText, /!\[\[missing\.png\]\]/);
       assert.match(noteText, /missing\.png/);
+
+      const embedsNote = index.files.find((f) => f.name === "Embeds.md");
+      assert.ok(embedsNote, "default fixture must include Embeds.md");
+      const embedsText = await (
+        await fetch(`${defaultRunning.baseUrl}/api/files/${embedsNote.id}/content`)
+      ).text();
+      assert.match(embedsText, /!\[\[pixel\.png\]\]/);
+      assert.match(embedsText, /!\[\[pixel\.png\|300\]\]/);
+      assert.match(embedsText, /!\[\[missing\.png\]\]/);
+      assert.doesNotMatch(embedsText, /!\[[^\]]*\]\(/);
 
       // Legacy URL inside the fixture note must actually resolve to a live 200 image blob.
       const legacyMatch = noteText.match(/\/api\/files\/([^)\s]+)\/blob/);

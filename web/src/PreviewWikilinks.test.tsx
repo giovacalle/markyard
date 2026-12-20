@@ -54,4 +54,13 @@ describe("Preview wikilinks", () => {
     fireEvent.click(screen.getByRole("link", { name: "Risks" }));
     expect(pkm.openNote).toHaveBeenCalledWith("cur", { heading: "Risks" });
   });
+
+  it("keeps non-image ![[Note]] embeds as wikilinks", () => {
+    const pkm = renderPreview("See ![[Alpha]] and ![[Alpha#Goals|the plan]].");
+    expect(screen.queryByRole("img")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Alpha" }));
+    expect(pkm.openNote).toHaveBeenCalledWith("alpha", { heading: undefined });
+    fireEvent.click(screen.getByRole("link", { name: "the plan" }));
+    expect(pkm.openNote).toHaveBeenLastCalledWith("alpha", { heading: "Goals" });
+  });
 });

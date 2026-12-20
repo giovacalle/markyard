@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 import type { VaultImageEntry, VaultIndex } from "./api";
 import {
   formatImageReference,
+  hasImageEmbed,
   hasResolvableImageRef,
+  parseImageEmbed,
   relativeReference,
   resolveAttachmentRef,
   rewriteAttachmentRefs,
@@ -466,6 +468,76 @@ describe("hasResolvableImageRef", () => {
     expect(hasResolvableImageRef("![a](../_attachments/x.png)")).toBe(true);
     expect(hasResolvableImageRef("![a](<../_attachments/my shot.png>)")).toBe(true);
     expect(hasResolvableImageRef("![a](/_attachments/x.png)")).toBe(true);
+    expect(hasResolvableImageRef("![[x.png]]")).toBe(false);
+  });
+});
+
+describe("parseImageEmbed and hasImageEmbed", () => {
+  it.each([
+    { target: "pixel.png", alias: undefined, expected: { ref: "pixel.png", alt: "pixel.png" } },
+    { target: "PHOTO.JPG", alias: undefined, expected: { ref: "PHOTO.JPG", alt: "PHOTO.JPG" } },
+    {
+      target: "pic.jpeg",
+      alias: "300",
+      expected: { ref: "pic.jpeg", alt: "pic.jpeg", width: 300 },
+    },
+    {
+      target: "shot.webp",
+      alias: "400x200",
+      expected: { ref: "shot.webp", alt: "shot.webp", width: 400 },
+    },
+    {
+      target: "anim.GIF",
+      alias: "200X100",
+      expected: { ref: "anim.GIF", alt: "anim.GIF", width: 200 },
+    },
+    {
+      target: "_attachments/pixel.png",
+      alias: undefined,
+      expected: { ref: "_attachments/pixel.png", alt: "pixel.png" },
+    },
+    {
+      target: "pixel.png",
+      alias: "Diagram caption",
+      expected: { ref: "pixel.png", alt: "Diagram caption" },
+    },
+    {
+      target: "pixel.png",
+      alias: "0",
+      expected: { ref: "pixel.png", alt: "0" },
+    },
+    {
+      target: "100%.png",
+      alias: undefined,
+      expected: { ref: "100%.png", alt: "100%.png" },
+    },
+    {
+      target: "pixel.png?v=1",
+      alias: "250",
+      expected: { ref: "pixel.png?v=1", alt: "pixel.png", width: 250 },
+    },
+    { target: "Note", alias: undefined, expected: null },
+    { target: "Note.md", alias: undefined, expected: null },
+    { target: "doc.pdf", alias: undefined, expected: null },
+    { target: "", alias: undefined, expected: null },
+  ])("parseImageEmbed($target, $alias)", ({ target, alias, expected }) => {
+    expect(parseImageEmbed(target, alias)).toEqual(expected);
+  });
+
+  it("detects non-external image embeds outside code and frontmatter", () => {
+    expect(hasImageEmbed("Plain text")).toBe(false);
+    expect(hasImageEmbed("![a](../_attachments/x.png)")).toBe(false);
+    expect(hasImageEmbed("[[pixel.png]]")).toBe(false);
+    expect(hasImageEmbed("![[Note]]")).toBe(false);
+    expect(hasImageEmbed("![[Note.md]]")).toBe(false);
+    expect(hasImageEmbed("![[https://example.com/a.png]]")).toBe(false);
+    expect(hasImageEmbed("`![[pixel.png]]`")).toBe(false);
+    expect(hasImageEmbed("```\n![[pixel.png]]\n```")).toBe(false);
+    expect(hasImageEmbed("---\ncover: ![[pixel.png]]\n---\nBody")).toBe(false);
+    expect(hasImageEmbed("![[pixel.png]]")).toBe(true);
+    expect(hasImageEmbed("![[pixel.png|300]]")).toBe(true);
+    expect(hasImageEmbed("![[PHOTO.JPG]]")).toBe(true);
+    expect(hasImageEmbed("![[pixel.png?v=1]]")).toBe(true);
   });
 });
 

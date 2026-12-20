@@ -938,4 +938,60 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     queryClient.clear();
   });
+
+  it("fetches /api/vault/index and resolves an embeds-only note with no standard Markdown image refs", async () => {
+    await clearLocalCache();
+    let indexRequests = 0;
+    server.use(
+      http.get("/api/vault/index", () => {
+        indexRequests += 1;
+        return HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "notes-id", name: "Notes", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "att-id", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [
+            { id: "embed-note", name: "Embeds.md", parentId: "notes-id", modifiedTime: MODIFIED },
+          ],
+          images: [
+            {
+              id: "img-pixel",
+              name: "pixel.png",
+              parentId: "att-id",
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+            },
+          ],
+          truncated: false,
+        });
+      }),
+    );
+
+    const noteText = "# Embeds only\n\n![[pixel.png]]\n\n![[pixel.png|300]]\n";
+    function EmbedsOnlyHarness() {
+      const attachments = useAttachmentRefs("embed-note", noteText);
+      return <Preview text={noteText} resolveImage={attachments.resolve} />;
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EmbedsOnlyHarness />
+      </QueryClientProvider>,
+    );
+
+    await vi.waitFor(() => {
+      const imgs = screen.getAllByRole("img", { name: "pixel.png" });
+      expect(imgs).toHaveLength(2);
+      expect(imgs[0].tagName).toBe("IMG");
+      expect(imgs[0]).toHaveAttribute("src", "/api/files/img-pixel/blob");
+      expect(imgs[1].tagName).toBe("IMG");
+      expect(imgs[1]).toHaveAttribute("src", "/api/files/img-pixel/blob");
+      expect(imgs[1]).toHaveAttribute("width", "300");
+      expect(imgs[1]).not.toHaveAttribute("style");
+    });
+    expect(indexRequests).toBe(1);
+    queryClient.clear();
+  });
 });

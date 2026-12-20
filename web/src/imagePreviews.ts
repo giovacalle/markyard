@@ -9,9 +9,12 @@ import { attachmentPreviewUrl } from "./attachmentRefs";
 import {
   type AttachmentUnresolvedReason,
   type ImageResolver,
+  parseImageEmbed,
   resolveAttachmentRef,
   unresolvedReasonLabel,
 } from "./attachmentResolver";
+import { parseFrontmatter } from "./frontmatter";
+import { parseWikilinks } from "./wikilinks";
 
 /** Longest edge of the preview, px: the info sidebar's size, so the browser cache is shared. */
 const PREVIEW_PX = 800;
@@ -68,12 +71,18 @@ class ImagePreview extends WidgetType {
     readonly id: string,
     readonly alt: string,
     readonly thumbnails: boolean,
+    readonly width?: number,
   ) {
     super();
   }
 
   eq(other: ImagePreview): boolean {
-    return other.id === this.id && other.alt === this.alt && other.thumbnails === this.thumbnails;
+    return (
+      other.id === this.id &&
+      other.alt === this.alt &&
+      other.thumbnails === this.thumbnails &&
+      other.width === this.width
+    );
   }
 
   get estimatedHeight(): number {
@@ -86,6 +95,9 @@ class ImagePreview extends WidgetType {
     const img = document.createElement("img");
     img.src = attachmentPreviewUrl(this.id, PREVIEW_PX, this.thumbnails);
     img.alt = this.alt;
+    if (this.width !== undefined) {
+      img.width = this.width;
+    }
     img.loading = "lazy";
     img.decoding = "async";
     img.draggable = false;
@@ -190,6 +202,43 @@ function previewDecorations(
       return false;
     },
   });
+
+  const doc = state.doc.toString();
+  if (doc.includes("![[")) {
+    const fmEnd = parseFrontmatter(doc)?.end ?? 0;
+    for (const link of parseWikilinks(doc)) {
+      if (link.from === 0 || link.from - 1 < fmEnd || doc[link.from - 1] !== "!") {
+        continue;
+      }
+      const embed = parseImageEmbed(link.target, link.alias);
+      if (embed === null) {
+        continue;
+      }
+      const resolution = resolve(embed.ref);
+      if (resolution.status === "pending" || resolution.status === "external") {
+        continue;
+      }
+      const line = state.doc.lineAt(link.to);
+      if (resolution.status === "unresolved") {
+        ranges.push(
+          Decoration.widget({
+            widget: new BrokenImagePreview(resolution.reason, embed.alt),
+            block: true,
+            side: 1,
+          }).range(line.to),
+        );
+        continue;
+      }
+      ranges.push(
+        Decoration.widget({
+          widget: new ImagePreview(resolution.id, embed.alt, thumbnails, embed.width),
+          block: true,
+          side: 1,
+        }).range(line.to),
+      );
+    }
+  }
+
   return Decoration.set(ranges, true);
 }
 
