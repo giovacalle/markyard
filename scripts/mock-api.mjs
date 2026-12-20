@@ -91,6 +91,19 @@ const BOOLEAN_CAPABILITY_KEYS = new Set([
 const ALLOWED_CAPABILITY_KEYS = new Set([...BOOLEAN_CAPABILITY_KEYS, "changes"]);
 const ALLOWED_CHANGE_MODES = new Set(["delta", "snapshot"]);
 const INITIAL_TIME = "2026-01-01T00:00:00.000Z";
+const IMAGE_MIME_BY_EXT = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+
+function imageMimeType(name) {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return undefined;
+  return IMAGE_MIME_BY_EXT[name.slice(dot + 1).toLowerCase()];
+}
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -190,8 +203,20 @@ export function loadFixture(json) {
   const allocateId = () => `fixture-${nextNumericId++}`;
 
   for (const [rawPath, content] of Object.entries(json.files)) {
-    if (typeof content !== "string") {
-      throw new Error(`Fixture file "${rawPath}" content must be a string`);
+    let textContent;
+    let binaryBytes;
+    if (typeof content === "string") {
+      textContent = content;
+    } else if (isPlainObject(content)) {
+      const keys = Object.keys(content);
+      if (keys.length !== 1 || keys[0] !== "base64" || typeof content.base64 !== "string") {
+        throw new Error(
+          `Fixture file "${rawPath}" content must be a string or { base64: string }`,
+        );
+      }
+      binaryBytes = Buffer.from(content.base64, "base64");
+    } else {
+      throw new Error(`Fixture file "${rawPath}" content must be a string or { base64: string }`);
     }
     if (rawPath.length === 0 || rawPath.startsWith("/") || rawPath.endsWith("/")) {
       throw new Error(`Invalid fixture file path: "${rawPath}"`);
@@ -238,14 +263,17 @@ export function loadFixture(json) {
       throw new Error(`Fixture path conflict: "${fullPath}" already exists`);
     }
     const id = allocateId();
-    const kind = fileName.toLowerCase().endsWith(".md") ? "markdown" : "other";
+    const kind =
+      binaryBytes === undefined && fileName.toLowerCase().endsWith(".md") ? "markdown" : "other";
     const file = {
       id,
       name: fileName,
       kind,
       parentId,
       modifiedTime: INITIAL_TIME,
-      content,
+      createdTime: INITIAL_TIME,
+      ...(textContent !== undefined ? { content: textContent } : {}),
+      ...(binaryBytes !== undefined ? { bytes: binaryBytes } : {}),
       rev: 1,
       etag: formatEtag(id, 1),
     };
@@ -363,6 +391,7 @@ async function handleApi(req, res, pathname, searchParams, vault) {
   if (method === "GET" && pathname === "/api/vault/index") {
     const folders = [];
     const files = [];
+    const images = [];
     const queue = [vault.rootId];
     while (queue.length > 0) {
       const parentId = queue.shift();
@@ -374,10 +403,34 @@ async function handleApi(req, res, pathname, searchParams, vault) {
           queue.push(child.id);
         } else if (child.kind === "markdown") {
           files.push(toIndexEntry(child));
+        } else if (imageMimeType(child.name) !== undefined) {
+          images.push({ ...toIndexEntry(child), createdTime: child.createdTime });
         }
       }
     }
-    sendJson(res, 200, { rootId: vault.rootId, folders, files, truncated: false });
+    sendJson(res, 200, { rootId: vault.rootId, folders, files, images, truncated: false });
+    return;
+  }
+
+  const attachmentMatch = pathname.match(/^\/api\/files\/([^/]+)\/(blob|thumb)$/);
+  if (method === "GET" && attachmentMatch) {
+    const id = decodeSegment(attachmentMatch[1]);
+    const variant = attachmentMatch[2];
+    const file = id === null ? undefined : vault.nodes.get(id);
+    const mime = file && file.kind !== "folder" ? imageMimeType(file.name) : undefined;
+    if (!file || mime === undefined) {
+      sendError(res, 404, "not_found", "Not found");
+      return;
+    }
+    const body = file.bytes ?? Buffer.from(file.content ?? "", "utf8");
+    const headers = {
+      "Content-Type": mime,
+      "Content-Length": String(body.byteLength),
+      "X-Content-Type-Options": "nosniff",
+      ...(variant === "thumb" ? { "x-thumbnail-source": "original" } : {}),
+    };
+    res.writeHead(200, headers);
+    res.end(body);
     return;
   }
 
