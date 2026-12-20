@@ -17,6 +17,7 @@ import {
   indexFolderSegmentsOfFolder,
   indexFolderSegmentsOfNote,
   rewriteAttachmentRefs,
+  sameSegments,
 } from "./attachmentResolver";
 import { moveCachedChild, readCachedFile, readPendingWrite } from "./localCache";
 import { getOpenDocument } from "./openDocument";
@@ -55,10 +56,6 @@ export function moveErrorMessage(error: unknown): string {
     return error.message;
   }
   return "Unable to move. Try again.";
-}
-
-function sameSegments(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((seg, i) => seg === b[i]);
 }
 
 function isOnline(): boolean {
@@ -159,13 +156,8 @@ export async function rewriteAttachmentRefsAfterMove(
     return finalRewrite.count;
   }
 
-  const syncState = syncQueue.getFileState(noteId);
-  const hasQueuedWrite =
-    syncState.status === "pending" ||
-    syncState.status === "syncing" ||
-    syncState.status === "error";
   const effectiveRevision =
-    moveRevision !== undefined && moveRevision.length > 0 && !hasQueuedWrite
+    moveRevision !== undefined && moveRevision.length > 0 && !syncQueue.hasPendingForFile(noteId)
       ? moveRevision
       : baseRevision;
   syncQueue.enqueueSave(noteId, rewritten.text, effectiveRevision, baseText);

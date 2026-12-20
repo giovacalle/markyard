@@ -180,63 +180,41 @@ const defaultResolveImage: ImageResolver = (ref) =>
 
 const PreviewImageResolverContext = createContext<ImageResolver>(defaultResolveImage);
 
+function ImageFallback({ label, title, text }: { label: string; title?: string; text: string }) {
+  return (
+    <span
+      role="img"
+      aria-label={label || "Image"}
+      title={title}
+      className="markdown-image-fallback"
+    >
+      {text}
+    </span>
+  );
+}
+
 function MarkdownImage({ src, alt, title }: { src?: unknown; alt?: string; title?: string }) {
   const resolveImage = useContext(PreviewImageResolverContext);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const label = alt ?? "";
   const raw = typeof src === "string" ? src.trim() : "";
   if (raw.length === 0) {
-    return (
-      <span
-        role="img"
-        aria-label={label || "Image"}
-        title={title}
-        className="markdown-image-fallback"
-      >
-        {label || "image"}
-      </span>
-    );
+    return <ImageFallback label={label} title={title} text={label || "image"} />;
   }
   const resolution = resolveImage(raw);
   if (resolution.status === "pending") {
-    return (
-      <span
-        role="img"
-        aria-label={label || "Image"}
-        title={title}
-        className="markdown-image-fallback"
-      >
-        {label || "Loading image…"}
-      </span>
-    );
+    return <ImageFallback label={label} title={title} text={label || "Loading image…"} />;
   }
   if (resolution.status === "unresolved") {
     const reason = unresolvedReasonLabel(resolution.reason);
     return (
-      <span
-        role="img"
-        aria-label={label || "Image"}
-        title={title}
-        className="markdown-image-fallback"
-      >
-        {label ? `${reason}: ${label}` : reason}
-      </span>
+      <ImageFallback label={label} title={title} text={label ? `${reason}: ${label}` : reason} />
     );
   }
   const safe = resolution.status === "resolved" ? safeImageSrc(resolution.src) : null;
   if (safe === null || failedSrc === safe) {
     const reason = safe !== null ? "Image unavailable: " : "Image blocked: ";
-    return (
-      <span
-        role="img"
-        aria-label={label || "Image"}
-        title={title}
-        className="markdown-image-fallback"
-      >
-        {reason}
-        {label || "image"}
-      </span>
-    );
+    return <ImageFallback label={label} title={title} text={`${reason}${label || "image"}`} />;
   }
   return (
     <img

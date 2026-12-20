@@ -15,12 +15,13 @@ import {
   CommandList,
 } from "@ui-sdk/react/command";
 import { useId, useMemo, useState } from "react";
-import { fetchVaultIndex, type DriveNode } from "../api";
+import { type DriveNode } from "../api";
 import { fuzzyMatch } from "../commandSearch";
 import { moveErrorMessage, useMoveNode } from "../moveItem";
 import { useOptionalOpsQueue } from "../opsQueue";
 import { useSettings } from "../settings";
-import { knownFolders, knownParentId, moveTargets, VAULT_INDEX_KEY } from "../treeCache";
+import { knownFolders, knownParentId, moveTargets } from "../treeCache";
+import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { withoutAttachmentsFolder } from "../vaultFolders";
 import { useOnlineStatus } from "../useOnlineStatus";
 import { FolderIcon } from "./icons";
@@ -77,14 +78,8 @@ function OpenMoveDialog({
   const [query, setQuery] = useState("");
   // The whole vault's folders, for destinations nobody has expanded yet; the cached tree meanwhile.
   const index = useQuery({
-    queryKey: VAULT_INDEX_KEY,
-    queryFn: async ({ signal }) => {
-      const raw = await fetchVaultIndex(signal);
-      return opsQueue !== null ? opsQueue.overlayVaultIndex(raw) : raw;
-    },
+    ...vaultIndexQueryOptions(opsQueue),
     enabled: online,
-    staleTime: 60_000,
-    retry: false,
   });
 
   const { attachmentsFolder, showAttachmentsFolder } = useSettings();

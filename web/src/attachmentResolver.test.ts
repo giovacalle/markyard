@@ -6,6 +6,7 @@ import {
   relativeReference,
   resolveAttachmentRef,
   rewriteAttachmentRefs,
+  unresolvedReasonLabel,
   type AttachmentResolution,
 } from "./attachmentResolver";
 
@@ -105,6 +106,7 @@ describe("resolveAttachmentRef", () => {
     ref: string;
     noteDir: readonly string[] | null;
     index?: VaultIndex | undefined;
+    indexUnavailable?: boolean;
     attachmentsFolder?: string;
     expected: AttachmentResolution;
   }> = [
@@ -358,6 +360,30 @@ describe("resolveAttachmentRef", () => {
       expected: { status: "pending" },
     },
     {
+      name: "undefined index with indexUnavailable yields index_unavailable for relative refs",
+      ref: "../_attachments/x.png",
+      noteDir: ["Notes"],
+      index: undefined,
+      indexUnavailable: true,
+      expected: { status: "unresolved", reason: "index_unavailable" },
+    },
+    {
+      name: "legacy link still resolves when index is unavailable",
+      ref: "/api/files/legacy-1/blob",
+      noteDir: ["Notes"],
+      index: undefined,
+      indexUnavailable: true,
+      expected: { status: "resolved", id: "legacy-1", src: "/api/files/legacy-1/blob" },
+    },
+    {
+      name: "outside_vault still wins over indexUnavailable",
+      ref: "../../secret.png",
+      noteDir: ["Notes"],
+      index: undefined,
+      indexUnavailable: true,
+      expected: { status: "unresolved", reason: "outside_vault" },
+    },
+    {
       name: "https URL is external",
       ref: "https://example.com/a.png",
       noteDir: ["Notes"],
@@ -389,11 +415,19 @@ describe("resolveAttachmentRef", () => {
         ref: row.ref,
         noteDir: row.noteDir,
         index: "index" in row ? row.index : VAULT,
+        indexUnavailable: row.indexUnavailable,
         attachmentsFolder: row.attachmentsFolder ?? "_attachments",
       });
       expect(actual).toEqual(row.expected);
     });
   }
+
+  it("formats human-readable labels for every unresolved reason", () => {
+    expect(unresolvedReasonLabel("not_found")).toBe("Image not found");
+    expect(unresolvedReasonLabel("outside_vault")).toBe("Image outside vault");
+    expect(unresolvedReasonLabel("index_truncated")).toBe("Image index truncated");
+    expect(unresolvedReasonLabel("index_unavailable")).toBe("Image index unavailable");
+  });
 });
 
 describe("formatImageReference and relativeReference", () => {

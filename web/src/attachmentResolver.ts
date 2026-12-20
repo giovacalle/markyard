@@ -6,7 +6,11 @@ import { attachmentUrl } from "./attachmentRefs";
 import { folderPathSegments } from "./folderPath";
 import { maskInlineCode, sourceLines } from "./wikilinks";
 
-export type AttachmentUnresolvedReason = "not_found" | "outside_vault" | "index_truncated";
+export type AttachmentUnresolvedReason =
+  | "not_found"
+  | "outside_vault"
+  | "index_truncated"
+  | "index_unavailable";
 
 export type AttachmentResolution =
   | { readonly status: "resolved"; readonly id: string; readonly src: string }
@@ -20,6 +24,7 @@ export interface ResolveAttachmentOptions {
   readonly ref: string;
   readonly noteDir: readonly string[] | null;
   readonly index: VaultIndex | undefined;
+  readonly indexUnavailable?: boolean;
   readonly attachmentsFolder: string;
 }
 
@@ -324,6 +329,7 @@ function resolveInternal({
   ref,
   noteDir,
   index,
+  indexUnavailable,
   attachmentsFolder,
 }: ResolveAttachmentOptions): InternalResolution {
   const unwrapped = unwrapAngleBrackets(ref);
@@ -362,7 +368,9 @@ function resolveInternal({
   }
 
   if (index === undefined) {
-    return { status: "pending" };
+    return indexUnavailable
+      ? { status: "unresolved", reason: "index_unavailable" }
+      : { status: "pending" };
   }
 
   const prepared = prepareIndex(index);
@@ -464,7 +472,7 @@ export function resolveAttachmentRef(options: ResolveAttachmentOptions): Attachm
 }
 
 /** Escapes alt text for standard Markdown image syntax (`![alt](...)`). */
-function escapeAlt(text: string): string {
+export function escapeAlt(text: string): string {
   return text.replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g, " ");
 }
 
@@ -659,7 +667,7 @@ export function hasResolvableImageRef(text: string): boolean {
   return false;
 }
 
-function sameSegments(a: readonly string[], b: readonly string[]): boolean {
+export function sameSegments(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((seg, i) => seg === b[i]);
 }
 
@@ -751,5 +759,7 @@ export function unresolvedReasonLabel(reason: AttachmentUnresolvedReason): strin
       return "Image outside vault";
     case "index_truncated":
       return "Image index truncated";
+    case "index_unavailable":
+      return "Image index unavailable";
   }
 }

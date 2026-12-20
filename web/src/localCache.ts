@@ -1,11 +1,17 @@
 import type { QueryClient } from "@tanstack/react-query";
 import Dexie, { type EntityTable, type Table } from "dexie";
-import { isUnauthenticated, type DriveNode, type Session } from "./api";
+import {
+  isUnauthenticated,
+  type DriveNode,
+  type Session,
+  type VaultImageEntry,
+  type VaultIndex,
+} from "./api";
 import { clearCloudStateStamp } from "./cloudStateStamp";
 import { clearCachedImages } from "./imageCache";
 import { isLocalId, makeOpId } from "./localIds";
 import { resetSettings } from "./settings";
-import { childrenKey } from "./treeCache";
+import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 
 /**
  * Timestamp in the past used when seeding React Query from IndexedDB so cached data renders
@@ -57,9 +63,21 @@ export interface CachedCustomCss {
   updatedAt: number;
 }
 
-type MetaRow = CachedAccount | CachedChangesState | CachedVaultState | CachedCustomCss;
+/** Whole-vault index (folders, markdown notes, images) cached for offline attachment resolution. */
+export interface CachedVaultIndex {
+  key: "vaultIndex";
+  index: VaultIndex;
+  updatedAt: number;
+}
 
-const ACCOUNT_SCOPED_META_KEYS = ["changes", "vault", "customCss"] as const;
+type MetaRow =
+  | CachedAccount
+  | CachedChangesState
+  | CachedVaultState
+  | CachedCustomCss
+  | CachedVaultIndex;
+
+const ACCOUNT_SCOPED_META_KEYS = ["changes", "vault", "customCss", "vaultIndex"] as const;
 
 let customCssCacheGeneration = 0;
 
@@ -304,6 +322,66 @@ export function writeVaultState(state: Omit<CachedVaultState, "key" | "updatedAt
         return;
       }
       await db.meta.put({ key: "vault", ...state, updatedAt: Date.now() });
+    });
+  }, undefined);
+}
+
+export function readCachedVaultIndex(): Promise<VaultIndex | undefined> {
+  return safe(async (db) => {
+    const row = (await db.meta.get("vaultIndex")) as CachedVaultIndex | undefined;
+    return row?.index;
+  }, undefined);
+}
+
+/** Persists the raw remote vault index; a no-op once the account row is gone. */
+export function writeCachedVaultIndex(index: VaultIndex): Promise<void> {
+  return safe(async (db) => {
+    await db.transaction("rw", db.meta, async () => {
+      if ((await db.meta.get("account")) === undefined) {
+        return;
+      }
+      await db.meta.put({ key: "vaultIndex", index, updatedAt: Date.now() });
+    });
+  }, undefined);
+}
+
+/** Upserts an uploaded image entry in the persisted vault index when one is cached. */
+export function upsertCachedVaultIndexImage(entry: VaultImageEntry): Promise<void> {
+  return safe(async (db) => {
+    await db.transaction("rw", db.meta, async () => {
+      const row = (await db.meta.get("vaultIndex")) as CachedVaultIndex | undefined;
+      if (row === undefined) {
+        return;
+      }
+      const existing = row.index.images ?? [];
+      await db.meta.put({
+        key: "vaultIndex",
+        index: {
+          ...row.index,
+          images: [...existing.filter((img) => img.id !== entry.id), entry],
+        },
+        updatedAt: Date.now(),
+      });
+    });
+  }, undefined);
+}
+
+/** Removes a deleted image entry from the persisted vault index when one is cached. */
+export function removeCachedVaultIndexImage(id: string): Promise<void> {
+  return safe(async (db) => {
+    await db.transaction("rw", db.meta, async () => {
+      const row = (await db.meta.get("vaultIndex")) as CachedVaultIndex | undefined;
+      if (row === undefined || row.index.images === undefined) {
+        return;
+      }
+      await db.meta.put({
+        key: "vaultIndex",
+        index: {
+          ...row.index,
+          images: row.index.images.filter((img) => img.id !== id),
+        },
+        updatedAt: Date.now(),
+      });
     });
   }, undefined);
 }
@@ -2168,9 +2246,10 @@ export async function hydrateQueryClient(
     seedIfEmpty(["root"], account.root);
   }
 
-  const [folders, file] = await Promise.all([
+  const [folders, file, vaultIndex] = await Promise.all([
     readAllCachedFolders(),
     openFileId !== null ? readCachedFile(openFileId) : Promise.resolve(undefined),
+    readCachedVaultIndex(),
   ]);
 
   if (options?.isStale?.() === true || isMismatched(account.email)) {
@@ -2182,6 +2261,9 @@ export async function hydrateQueryClient(
   }
   if (openFileId !== null && file !== undefined) {
     seedIfEmpty(["files", openFileId, "content"], file);
+  }
+  if (vaultIndex !== undefined) {
+    seedIfEmpty(VAULT_INDEX_KEY, vaultIndex);
   }
 
   return session;

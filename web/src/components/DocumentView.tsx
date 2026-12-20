@@ -1183,14 +1183,13 @@ function DocumentSession({
       registerOpenDocument(fileId, {
         getText: () => draftRef.current,
         applyRewrite: (nextText, overrideRevision) => {
-          if (overrideRevision !== undefined && overrideRevision.length > 0) {
-            const st = syncQueue.getFileState(fileId);
-            const hasQueuedWrite =
-              st.status === "pending" || st.status === "syncing" || st.status === "error";
-            if (!hasQueuedWrite) {
-              baseRevisionRef.current = overrideRevision;
-              setBase((prev) => ({ ...prev, revision: overrideRevision }));
-            }
+          if (
+            overrideRevision !== undefined &&
+            overrideRevision.length > 0 &&
+            !syncQueue.hasPendingForFile(fileId)
+          ) {
+            baseRevisionRef.current = overrideRevision;
+            setBase((prev) => ({ ...prev, revision: overrideRevision }));
           }
           applyWholeNoteEdit(nextText, false);
         },

@@ -18,6 +18,7 @@ import {
   readVaultState,
   writeCachedFolders,
   writeCachedRemoteFile,
+  writeCachedVaultIndex,
   writeVaultState,
 } from "./localCache";
 import { isLocalId } from "./localIds";
@@ -261,6 +262,7 @@ export class VaultSync {
     if (signal.aborted) {
       throw new AbortedError();
     }
+    void writeCachedVaultIndex(rawIndex);
     const index = this.opsHooks?.overlayVaultIndex
       ? this.opsHooks.overlayVaultIndex(rawIndex)
       : rawIndex;

@@ -63,6 +63,7 @@ import {
   renameChild,
   renameInVaultIndex,
   upsertVaultIndexNode,
+  VAULT_INDEX_KEY,
 } from "./treeCache";
 import { remapExpandedFolder } from "./treeExpanded";
 import { matchFolderChild } from "./vaultFolders";
@@ -2099,6 +2100,14 @@ export class OpsQueue {
           updatedAt: CACHE_STALE_TIMESTAMP,
         });
       }
+    }
+    const cachedIndex = this.queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+    if (cachedIndex !== undefined) {
+      this.queryClient.setQueryData<VaultIndex>(
+        VAULT_INDEX_KEY,
+        this.overlayVaultIndex(cachedIndex),
+        { updatedAt: CACHE_STALE_TIMESTAMP },
+      );
     }
   };
 

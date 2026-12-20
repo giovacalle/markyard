@@ -20,7 +20,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type DriveNode, fetchVaultIndex } from "../api";
+import { type DriveNode } from "../api";
 import {
   type AttachmentsMoveOffer,
   inspectAttachmentsMove,
@@ -37,7 +37,8 @@ import {
   useSettings,
 } from "../settings";
 import type { ThemePreference } from "../theme";
-import { knownFolders, VAULT_INDEX_KEY } from "../treeCache";
+import { knownFolders } from "../treeCache";
+import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useOnlineStatus } from "../useOnlineStatus";
 import { listVaultFolderPaths } from "../vaultFolders";
 import { setViewPref, useViewPrefs, type ViewPrefKey } from "../viewPrefs";
@@ -70,14 +71,8 @@ function useVaultFolderPaths(enabled: boolean): { paths: string[]; loading: bool
 
   const indexQuery = useQuery(
     {
-      queryKey: VAULT_INDEX_KEY,
-      queryFn: async ({ signal }) => {
-        const raw = await fetchVaultIndex(signal);
-        return opsQueue !== null ? opsQueue.overlayVaultIndex(raw) : raw;
-      },
+      ...vaultIndexQueryOptions(opsQueue),
       enabled: active,
-      staleTime: 60_000,
-      retry: false,
     },
     client ?? detached(),
   );

@@ -10,6 +10,7 @@ import {
   resolveAttachmentRef,
 } from "./attachmentResolver";
 import { folderPathSegments } from "./folderPath";
+import { upsertCachedVaultIndexImage, writeCachedVaultIndex } from "./localCache";
 import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
 import { useSettings } from "./settings";
 import { upsertVaultIndexImage, useNodeFolderSegments, VAULT_INDEX_KEY } from "./treeCache";
@@ -20,13 +21,14 @@ export interface AttachmentHelpers {
   readonly recordUpload: (uploaded: UploadedAttachment) => void;
 }
 
-/** Shared React Query options for the whole-vault index (with pending ops overlaid). */
+/** Shared React Query options for the whole-vault index (persisted raw, overlaid with pending ops). */
 export function vaultIndexQueryOptions(opsQueue: OpsQueue | null) {
   return queryOptions({
     queryKey: VAULT_INDEX_KEY,
-    queryFn: async () => {
-      const index = await fetchVaultIndex();
-      return opsQueue === null ? index : opsQueue.overlayVaultIndex(index);
+    queryFn: async ({ signal }) => {
+      const raw = await fetchVaultIndex(signal);
+      void writeCachedVaultIndex(raw);
+      return opsQueue === null ? raw : opsQueue.overlayVaultIndex(raw);
     },
     staleTime: 60_000,
     retry: false,
@@ -44,13 +46,19 @@ export function useAttachmentRefs(fileId: string, text: string): AttachmentHelpe
   const settings = useSettings();
   const treeNoteDir = useNodeFolderSegments(fileId);
   const needsIndex = useMemo(() => hasResolvableImageRef(text), [text]);
-  const { data: index } = useQuery({
+  const {
+    data: index,
+    isError,
+    fetchStatus,
+  } = useQuery({
     ...vaultIndexQueryOptions(opsQueue),
     enabled: needsIndex,
   });
+  const indexUnavailable =
+    needsIndex && index === undefined && (isError || fetchStatus === "paused");
   const noteDir = useMemo(
-    () => indexFolderSegmentsOfNote(index, fileId) ?? treeNoteDir,
-    [index, fileId, treeNoteDir],
+    () => treeNoteDir ?? indexFolderSegmentsOfNote(index, fileId),
+    [treeNoteDir, index, fileId],
   );
   const attachmentsFolder = settings.attachmentsFolder;
 
@@ -61,6 +69,7 @@ export function useAttachmentRefs(fileId: string, text: string): AttachmentHelpe
           ref,
           noteDir,
           index,
+          indexUnavailable,
           attachmentsFolder,
         }),
       referenceFor: (uploaded) =>
@@ -73,18 +82,20 @@ export function useAttachmentRefs(fileId: string, text: string): AttachmentHelpe
         const parentId = findFolderIdInIndex(cached, folderPathSegments(attachmentsFolder));
         if (parentId !== undefined) {
           const now = new Date().toISOString();
-          upsertVaultIndexImage(queryClient, {
+          const entry = {
             id: uploaded.id,
             name: uploaded.name,
             parentId,
             modifiedTime: now,
             createdTime: now,
-          });
+          };
+          upsertVaultIndexImage(queryClient, entry);
+          void upsertCachedVaultIndexImage(entry);
         } else {
           void queryClient.invalidateQueries({ queryKey: VAULT_INDEX_KEY });
         }
       },
     }),
-    [noteDir, index, attachmentsFolder, queryClient],
+    [noteDir, index, indexUnavailable, attachmentsFolder, queryClient],
   );
 }
