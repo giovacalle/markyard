@@ -12,6 +12,8 @@ export interface Session {
   cloudSync?: boolean;
   /** `true` when this account has no vault folder yet: the app shows the folder picker. */
   needsVaultSetup?: boolean;
+  /** `true` only when the BFF supports revoking sessions on all devices (`/api/auth/logout-everywhere`). */
+  signOutEverywhere?: boolean;
   /** Active storage backend reported by the BFF. */
   backend?: VaultBackend;
   /** Optional capabilities reported by the active storage backend. */
@@ -599,6 +601,10 @@ export function isNameExists(error: unknown): boolean {
 
 export async function signOut(): Promise<void> {
   await request("/api/auth/logout", { method: "POST" });
+}
+
+export async function signOutEverywhere(): Promise<void> {
+  await request("/api/auth/logout-everywhere", { method: "POST" });
 }
 
 export function isUnauthenticated(error: unknown): boolean {

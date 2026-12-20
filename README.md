@@ -133,7 +133,7 @@ Exactly two setups can sign in:
 
 ### Optional state sync
 
-Set `STATE_DB_FILE=/data/markyard.db` in `.env.docker` and run `docker compose up -d`. The file lives in the `markyard-data` volume, so it survives restarts and upgrades; **Settings** then shows sync as *Active*. It stores UI preferences only, never note contents. `docker compose down -v` deletes the volume.
+Set `STATE_DB_FILE=/data/markyard.db` in `.env.docker` and run `docker compose up -d`. The file lives in the `markyard-data` volume, so it survives restarts and upgrades; **Settings** then shows sync as *Active*. It stores UI preferences and (for OpenID Connect sessions) the per-account session epoch, never note contents. `docker compose down -v` deletes the volume.
 
 ### Upgrade
 

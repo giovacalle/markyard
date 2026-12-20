@@ -3,6 +3,7 @@
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import { accessTokenOf } from "../../application/auth.ts";
 import { vaultIndex } from "../../application/vault.ts";
 import { selectVaultRoot } from "../../application/vaultRoot.ts";
 import { Api } from "../api.ts";
@@ -18,7 +19,9 @@ export const VaultLive = HttpApiBuilder.group(Api, "vault", (handlers) =>
     .handleRaw("selectRoot", () =>
       Effect.gen(function* () {
         const session = yield* signedInSession;
-        return yield* selectVaultRoot(session, yield* bodyBytes).pipe(withVault(session.at ?? ""));
+        return yield* selectVaultRoot(session, yield* bodyBytes).pipe(
+          withVault(accessTokenOf(session)),
+        );
       }),
     ),
 );

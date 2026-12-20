@@ -29,6 +29,7 @@ import {
   isTransientError,
   isUnauthenticated,
   signOut,
+  signOutEverywhere,
   type DriveNode,
   type Session,
 } from "./api";
@@ -821,7 +822,7 @@ function SessionContent({
   };
 
   const signOutMutation = useMutation({
-    mutationFn: signOut,
+    mutationFn: (everywhere: boolean) => (everywhere ? signOutEverywhere() : signOut()),
     onSuccess: () => {
       clearLocalSession();
       void queryClient.resetQueries({ queryKey: ["session"] });
@@ -994,7 +995,7 @@ function SessionContent({
         email={session.email}
         name={session.name}
         signingOut={signOutMutation.isPending}
-        onSignOut={() => signOutMutation.mutate()}
+        onSignOut={() => signOutMutation.mutate(false)}
         onPicked={handleVaultPicked}
       />
     );
@@ -1552,7 +1553,12 @@ function SessionContent({
                   theme={theme}
                   onThemeChange={onThemeChange}
                   signingOut={signOutMutation.isPending}
-                  onSignOut={() => signOutMutation.mutate()}
+                  onSignOut={() => signOutMutation.mutate(false)}
+                  onSignOutEverywhere={
+                    session.signOutEverywhere === true
+                      ? () => signOutMutation.mutate(true)
+                      : undefined
+                  }
                   onOpenSettings={() => setSettingsOpen(true)}
                 />
 
@@ -1747,7 +1753,7 @@ function SessionContent({
               onSyncVault={vaultSync ? () => void vaultSync.run() : undefined}
               onToggleSidebar={handleToggleSidebar}
               onThemeChange={onThemeChange}
-              onSignOut={() => signOutMutation.mutate()}
+              onSignOut={() => signOutMutation.mutate(false)}
               onJumpToHeading={(heading) => documentRef.current?.jumpToHeading(heading)}
               onVersionHistory={
                 capabilities.revisions ? () => documentRef.current?.openVersionHistory() : undefined

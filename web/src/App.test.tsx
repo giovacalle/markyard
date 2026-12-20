@@ -230,6 +230,42 @@ describe("App", () => {
     expect(getSettings()).toEqual(DEFAULT_SETTINGS);
   });
 
+  it("hides Sign out everywhere by default and posts to /api/auth/logout-everywhere when enabled", async () => {
+    server.use(http.get("/api/session", () => signedIn()));
+    const { unmount } = render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
+    expect(await screen.findByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign out everywhere" })).not.toBeInTheDocument();
+    unmount();
+
+    let active = true;
+    let logoutEverywhereCalls = 0;
+    server.use(
+      http.get("/api/session", () =>
+        active
+          ? HttpResponse.json({ email: "owner@example.com", signOutEverywhere: true })
+          : signedOut(),
+      ),
+      http.post("/api/auth/logout-everywhere", () => {
+        logoutEverywhereCalls += 1;
+        active = false;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    writeExpandedFolders("root-id", ["folder-1"]);
+    updateSettings({ dailyNotesFolder: "Journal" });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out everywhere" }));
+
+    expect(await screen.findByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+    expect(logoutEverywhereCalls).toBe(1);
+    expect(localStorage.getItem("markyard:tree-expanded:root-id")).toBeNull();
+    expect(localStorage.getItem(SETTINGS_STORAGE_KEY)).toBeNull();
+  });
+
   it("a failed sign out keeps the signed-in view and says so", async () => {
     server.use(
       http.get("/api/session", () => signedIn()),

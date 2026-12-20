@@ -69,6 +69,18 @@ describe("the BFF D1 state store on node:sqlite", () => {
     assert.deepEqual(await run(s.put("a@b.c", STATE("light"), 200)), { state: STATE("light"), updatedAt: 200 });
   });
 
+  it("tracks per-email session_epoch with case-insensitive keys without touching user_state", async () => {
+    const s = store();
+    await run(s.put("A@B.c", STATE("dark"), 100));
+
+    assert.equal(await run(s.getEpoch("a@b.c")), 0);
+    assert.equal(await run(s.bumpEpoch("A@B.c")), 1);
+    assert.equal(await run(s.bumpEpoch("a@b.c")), 2);
+    assert.equal(await run(s.getEpoch("a@B.C")), 2);
+    assert.equal(await run(s.getEpoch("other@b.c")), 0);
+    assert.deepEqual(await run(s.get("a@b.c")), { state: STATE("dark"), updatedAt: 100 });
+  });
+
   it("a raw DatabaseSync passes the duck type but fails, which is why the adapter exists", async () => {
     const raw = new DatabaseSync(":memory:");
     const s = stateStoreFromEnv({ STATE_DB: raw });
