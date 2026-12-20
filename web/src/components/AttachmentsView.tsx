@@ -207,7 +207,13 @@ function AttachmentCard({
           <CopyMenu attachment={attachment} onFeedback={onFeedback} />
           <IconTooltip
             label={`Delete ${attachment.name}`}
-            description={canDelete ? "Move to Drive Trash" : deleteHint}
+            description={
+              canDelete
+                ? capabilities.trash
+                  ? "Move to Drive Trash"
+                  : "Delete permanently"
+                : deleteHint
+            }
             side="top"
             render={
               <button
@@ -658,7 +664,13 @@ export function AttachmentsPanel({
           attachment={deleting}
           usedIn={usedNames(deleting.id)}
           onClose={() => setDeleting(null)}
-          onDeleted={() => setFeedback(`Moved “${deleting.name}” to Drive Trash.`)}
+          onDeleted={() =>
+            setFeedback(
+              capabilities.trash
+                ? `Moved “${deleting.name}” to Drive Trash.`
+                : `Deleted “${deleting.name}”.`,
+            )
+          }
         />
       )}
     </div>

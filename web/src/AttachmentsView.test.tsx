@@ -537,6 +537,24 @@ describe("AttachmentsPanel", () => {
     fireEvent.change(searchInput, { target: { value: "diagram" } });
     expect(cardNames()).toEqual(["diagram.png"]);
   });
+
+  it("uses permanent delete wording and feedback when trash capability is false", async () => {
+    const { deleted } = renderPanel({
+      capabilities: { ...DEFAULT_CAPABILITIES, trash: false },
+    });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete shared.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(dialog).toHaveTextContent("Delete shared.png permanently? This can't be undone.");
+    expect(dialog).not.toHaveTextContent(/Drive Trash/i);
+    expect(within(dialog).queryByRole("button", { name: "Move to Trash" })).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleted).toEqual(["img-c"]);
+    expect(screen.getByRole("status")).toHaveTextContent("Deleted “shared.png”.");
+  });
 });
 
 describe("attachment helpers", () => {
