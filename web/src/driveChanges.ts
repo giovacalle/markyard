@@ -5,16 +5,22 @@ import {
   fetchChanges,
   fetchContent,
   fetchStartPageToken,
+  fetchVaultIndex,
   isRateLimited,
   isTokenExpired,
   isUnauthenticated,
   type DriveChange,
   type DriveNode,
+  type VaultEntry,
+  type VaultIndex,
 } from "./api";
+import type { VaultCapabilities } from "./capabilities";
 import {
+  readCachedVaultIndex,
   readChangesState,
   readPendingWrite,
   updateChangesState,
+  writeCachedVaultIndex,
   type RecentDriveChange,
 } from "./localCache";
 import { isLocalId } from "./localIds";
@@ -25,7 +31,9 @@ import {
   restoreSelfWrites,
   snapshotSelfWrites,
 } from "./selfWrites";
-import { childrenKey, knownFolders, listingsContaining } from "./treeCache";
+import { childrenKey, knownFolders, listingsContaining, VAULT_INDEX_KEY } from "./treeCache";
+
+export type ChangesMode = VaultCapabilities["changes"];
 
 /** Background poll cadence while the app is visible and online. */
 export const POLL_INTERVAL_MS = 60_000;
@@ -68,7 +76,10 @@ export class DriveChanges {
   private readonly queryClient: QueryClient;
   private readonly listeners = new Set<() => void>();
   private snapshot: Snapshot = { recent: [], external: null };
+  private mode: ChangesMode = "delta";
   private token: string | null = null;
+  private snapshotBaseline: VaultIndex | null = null;
+  private baselineSeeded = false;
   private loading: Promise<void> | null = null;
   private polling: Promise<void> | null = null;
   private followUp: Promise<void> | null = null;
@@ -111,6 +122,10 @@ export class DriveChanges {
     for (const listener of this.listeners) {
       listener();
     }
+  }
+
+  setMode(mode: ChangesMode): void {
+    this.mode = mode;
   }
 
   setOpenFileId(id: string | null): void {
@@ -185,7 +200,12 @@ export class DriveChanges {
     if (epoch !== this.epoch) {
       return;
     }
+    const mode = this.mode;
     try {
+      if (mode === "snapshot") {
+        await this.runSnapshotPoll(epoch);
+        return;
+      }
       if (this.token === null) {
         await this.startFresh(epoch);
         return;
@@ -194,7 +214,7 @@ export class DriveChanges {
       const changes: DriveChange[] = [];
       for (let page = 0; page < MAX_PAGES_PER_POLL; page += 1) {
         const result = await fetchChanges(token);
-        if (epoch !== this.epoch) {
+        if (epoch !== this.epoch || this.mode !== "delta") {
           return;
         }
         changes.push(...result.changes);
@@ -217,7 +237,7 @@ export class DriveChanges {
       if (epoch !== this.epoch) {
         return;
       }
-      if (isTokenExpired(error)) {
+      if (mode === "delta" && isTokenExpired(error)) {
         // The feed lost our place: start over and re-read every loaded folder once.
         try {
           await this.startFresh(epoch);
@@ -238,13 +258,160 @@ export class DriveChanges {
       if (isUnauthenticated(error)) {
         void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
-      // Network or server trouble: the next trigger tries again from the same token.
+      // Network or server trouble: the next trigger tries again from the same token or baseline.
     }
+  }
+
+  /**
+   * Polls `/api/vault/index` and diffs it against the last snapshot. Updates are detected by
+   * `modifiedTime` (plus `name`/`parentId`): S3 `LastModified` has one-second resolution, so two
+   * external edits within the same second go undetected until a later change.
+   */
+  private async runSnapshotPoll(epoch: number): Promise<void> {
+    if (!this.baselineSeeded) {
+      // The persisted vault index may reflect local edits written by linkMaintenance,
+      // useAttachmentRefs or vaultSync between polls; seeding from it is tolerated because
+      // snapshot diff effects are cache invalidations and content-verified open-note checks.
+      const cached = await readCachedVaultIndex();
+      if (epoch !== this.epoch || this.mode !== "snapshot") {
+        return;
+      }
+      this.baselineSeeded = true;
+      this.snapshotBaseline = cached ?? null;
+    }
+
+    const raw = await fetchVaultIndex();
+    if (epoch !== this.epoch || this.mode !== "snapshot") {
+      return;
+    }
+
+    const prev = this.snapshotBaseline;
+    this.snapshotBaseline = raw;
+    await writeCachedVaultIndex(raw);
+    if (epoch !== this.epoch || this.mode !== "snapshot") {
+      return;
+    }
+
+    if (prev === null || prev.rootId !== raw.rootId) {
+      return;
+    }
+
+    const openChanged = this.applySnapshotDiff(prev, raw);
+    await updateChangesState({
+      recent: [...this.snapshot.recent],
+      selfWrites: snapshotSelfWrites(),
+    });
+    if (openChanged !== null && epoch === this.epoch && this.mode === "snapshot") {
+      await this.checkOpenNote(openChanged, epoch);
+    }
+  }
+
+  private applySnapshotDiff(prev: VaultIndex, next: VaultIndex): string | null {
+    const stale = new Set<string>();
+    const added: RecentDriveChange[] = [];
+    const removed = new Set<string>();
+    let openChanged: string | null = null;
+    let hasExternalChange = false;
+
+    const diffCollection = (
+      prevEntries: readonly VaultEntry[],
+      nextEntries: readonly VaultEntry[],
+      isMarkdown: boolean,
+    ) => {
+      const prevById = new Map(prevEntries.map((entry) => [entry.id, entry]));
+      const nextById = new Map(nextEntries.map((entry) => [entry.id, entry]));
+
+      for (const entry of nextEntries) {
+        const before = prevById.get(entry.id);
+        const created = before === undefined;
+        const updated =
+          before !== undefined &&
+          (before.modifiedTime !== entry.modifiedTime ||
+            before.parentId !== entry.parentId ||
+            before.name !== entry.name);
+        if (!created && !updated) {
+          continue;
+        }
+        if (isSelfChange(entry.id, entry.modifiedTime)) {
+          if (isMarkdown && entry.id === this.openFileId) {
+            openChanged = entry.id;
+          }
+          continue;
+        }
+        hasExternalChange = true;
+        stale.add(entry.parentId);
+        if (before !== undefined) {
+          stale.add(before.parentId);
+          for (const folderId of listingsContaining(this.queryClient, entry.id)) {
+            stale.add(folderId);
+          }
+        }
+        if (isMarkdown) {
+          added.push({
+            id: entry.id,
+            name: entry.name,
+            parentId: entry.parentId,
+            time: entry.modifiedTime,
+          });
+          if (entry.id === this.openFileId) {
+            openChanged = entry.id;
+          }
+        }
+      }
+
+      if (next.truncated) {
+        return;
+      }
+
+      for (const before of prevEntries) {
+        if (nextById.has(before.id)) {
+          continue;
+        }
+        if (isMarkdown) {
+          removed.add(before.id);
+        }
+        if (isSelfChange(before.id, undefined)) {
+          continue;
+        }
+        hasExternalChange = true;
+        stale.add(before.parentId);
+        for (const folderId of listingsContaining(this.queryClient, before.id)) {
+          stale.add(folderId);
+        }
+      }
+    };
+
+    diffCollection(prev.folders, next.folders, false);
+    diffCollection(prev.files, next.files, true);
+    diffCollection(prev.images ?? [], next.images ?? [], false);
+
+    for (const folderId of stale) {
+      void this.queryClient.invalidateQueries({ queryKey: childrenKey(folderId), exact: true });
+    }
+    if (hasExternalChange) {
+      void this.queryClient.invalidateQueries({ queryKey: VAULT_INDEX_KEY });
+    }
+    this.mergeRecent(added, removed);
+    return openChanged;
+  }
+
+  private mergeRecent(added: RecentDriveChange[], removed: ReadonlySet<string>): void {
+    if (added.length === 0 && removed.size === 0) {
+      return;
+    }
+    const addedIds = new Set(added.map((entry) => entry.id));
+    const recent = [
+      ...added.sort((a, b) => b.time.localeCompare(a.time)),
+      ...this.snapshot.recent.filter((entry) => !addedIds.has(entry.id)),
+    ]
+      .filter((entry) => !removed.has(entry.id))
+      .slice(0, MAX_RECENT_CHANGES);
+    this.update({ recent });
   }
 
   private async startFresh(epoch: number): Promise<void> {
     const token = await fetchStartPageToken();
-    if (epoch !== this.epoch) {
+    if (epoch !== this.epoch || this.mode !== "delta") {
       return;
     }
     this.token = token;
@@ -329,16 +496,7 @@ export class DriveChanges {
       void this.queryClient.invalidateQueries({ queryKey: childrenKey(folderId), exact: true });
     }
 
-    if (added.length > 0 || removed.size > 0) {
-      const addedIds = new Set(added.map((entry) => entry.id));
-      const recent = [
-        ...added.sort((a, b) => b.time.localeCompare(a.time)),
-        ...this.snapshot.recent.filter((entry) => !addedIds.has(entry.id)),
-      ]
-        .filter((entry) => !removed.has(entry.id))
-        .slice(0, MAX_RECENT_CHANGES);
-      this.update({ recent });
-    }
+    this.mergeRecent(added, removed);
     return openChanged;
   }
 
@@ -383,6 +541,8 @@ export class DriveChanges {
   reset(): void {
     this.epoch += 1;
     this.token = null;
+    this.snapshotBaseline = null;
+    this.baselineSeeded = true;
     this.loading = null;
     this.pausedUntil = 0;
     clearSelfWrites();
@@ -441,8 +601,13 @@ export function useExternalChange(fileId: string): ExternalChange | null {
  * Polls the feed while `enabled`: right away, on focus, when the page becomes visible, when the
  * network comes back, and every `POLL_INTERVAL_MS` while visible and online.
  */
-export function useDriveChangesPolling(changes: DriveChanges, enabled: boolean): void {
+export function useDriveChangesPolling(
+  changes: DriveChanges,
+  enabled: boolean,
+  mode: ChangesMode = "delta",
+): void {
   useEffect(() => {
+    changes.setMode(mode);
     if (!enabled) {
       return;
     }
@@ -469,5 +634,5 @@ export function useDriveChangesPolling(changes: DriveChanges, enabled: boolean):
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
     };
-  }, [changes, enabled]);
+  }, [changes, enabled, mode]);
 }

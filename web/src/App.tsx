@@ -952,6 +952,7 @@ function SessionContent({
   useDriveChangesPolling(
     driveChanges,
     data !== undefined && !isSignedOut && !isUnauthenticated(error) && rootQuery.isSuccess,
+    capabilities.changes,
   );
 
   const sessionUnauthenticated = isSignedOut || isUnauthenticated(error);
