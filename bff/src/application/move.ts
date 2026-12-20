@@ -81,9 +81,11 @@ export const planMove = (
     const finalName = name ?? item.name;
     const inPlace = item.parents.includes(destination);
     if (inPlace && finalName === item.name) return undefined;
-    const siblings = yield* store.listChildren(destination);
-    if (siblings.some((c) => c.id !== item.id && c.name === finalName)) {
-      return yield* Effect.fail(nameExists(NAME_TAKEN));
+    if (!(item.kind === "folder" && store.atomicFolderDestination)) {
+      const siblings = yield* store.listChildren(destination);
+      if (siblings.some((c) => c.id !== item.id && c.name === finalName)) {
+        return yield* Effect.fail(nameExists(NAME_TAKEN));
+      }
     }
     return {
       name: finalName === item.name ? undefined : finalName,

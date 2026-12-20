@@ -1770,4 +1770,100 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     opsQueue.dispose();
     syncQueue.dispose();
   });
+
+  it("persists the S3 folder cursor on onCursor so a reload mid-operation resumes from the saved cursor", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const h1 = makeHarness();
+    h1.opsQueue.setBackend("s3");
+
+    const proj = makeNode("s3:proj", "Projects", "folder");
+    h1.queryClient.setQueryData(childrenKey("root"), [proj]);
+    await writeCachedFolder("root", [proj]);
+
+    const seenCursors: Array<string | null> = [];
+    let releaseHungBatch!: () => void;
+    let reachedBatchC1!: () => void;
+    const hungBatch = new Promise<void>((resolve) => {
+      releaseHungBatch = resolve;
+    });
+    const batchC1Reached = new Promise<void>((resolve) => {
+      reachedBatchC1 = resolve;
+    });
+
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        seenCursors.push(cursor);
+        if (cursor === null) {
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        if (cursor === "c0") {
+          return HttpResponse.json({ cursor: "c1", processed: 10 }, { status: 202 });
+        }
+        if (cursor === "c1") {
+          reachedBatchC1();
+          await hungBatch;
+          return HttpResponse.json(
+            { code: "invalid_request", message: "aborted" },
+            { status: 400 },
+          );
+        }
+        return HttpResponse.json(
+          { code: "invalid_request", message: "unexpected" },
+          { status: 400 },
+        );
+      }),
+    );
+
+    // Start online rename; it advances through c0 -> c1 and then stalls on batch c1.
+    const inFlight = h1.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+    await batchC1Reached;
+
+    // Cursor "c1" must ALREADY be persisted in IndexedDB before batch c1 completes.
+    const storedMidOp = await readAllPendingOps();
+    expect(storedMidOp).toHaveLength(1);
+    expect(storedMidOp[0]?.kind === "rename_folder" && storedMidOp[0].cursor).toBe("c1");
+
+    // Simulate tab close / page reload by disposing harness 1 and hydrating harness 2.
+    h1.opsQueue.dispose();
+    h1.syncQueue.dispose();
+    releaseHungBatch();
+    await inFlight.catch(() => undefined);
+
+    const resumedCursors: Array<string | null> = [];
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        resumedCursors.push(cursor);
+        expect(cursor).toBe("c1");
+        return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+      }),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root",
+          folders: [
+            { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+    );
+
+    const h2 = makeHarness();
+    h2.opsQueue.setBackend("s3");
+    h2.queryClient.setQueryData(childrenKey("root"), [proj]);
+
+    await h2.opsQueue.flushAll();
+
+    expect(seenCursors).toEqual([null, "c0", "c1"]);
+    expect(resumedCursors).toEqual(["c1"]);
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(h2.queryClient.getQueryData<DriveNode[]>(childrenKey("root"))?.map((n) => n.id)).toEqual(
+      ["s3:renamed"],
+    );
+
+    h2.opsQueue.dispose();
+    h2.syncQueue.dispose();
+  });
 });

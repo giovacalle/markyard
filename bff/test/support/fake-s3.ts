@@ -10,6 +10,7 @@ export interface FakeS3Object {
   readonly etag: string;
   readonly lastModified: string;
   readonly contentType: string;
+  readonly metadata: Readonly<Record<string, string>>;
 }
 
 export interface RecordedS3Call {
@@ -112,14 +113,22 @@ export class FakeS3 {
       readonly etag?: string;
       readonly lastModified?: string;
       readonly contentType?: string;
+      readonly metadata?: Readonly<Record<string, string>>;
     } = {},
   ): Promise<FakeS3Object> {
     const bytes = typeof content === "string" ? utf8(content) : content.slice();
+    const metadata: Record<string, string> = {};
+    if (options.metadata !== undefined) {
+      for (const [k, v] of Object.entries(options.metadata)) {
+        metadata[k.toLowerCase()] = v;
+      }
+    }
     const obj: FakeS3Object = {
       bytes,
       etag: options.etag ?? (await computeEtag(bytes)),
       lastModified: options.lastModified ?? this.nextTimestamp(),
       contentType: options.contentType ?? "application/octet-stream",
+      metadata,
     };
     this.objects.set(key, obj);
     return obj;
@@ -217,6 +226,14 @@ export class FakeS3 {
     }
   };
 
+  private metadataHeaders(metadata: Readonly<Record<string, string>>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(metadata)) {
+      out[`x-amz-meta-${k}`] = v;
+    }
+    return out;
+  }
+
   private handleHead(key: string): Response {
     const obj = this.objects.get(key);
     if (obj === undefined) return new Response(null, { status: 404 });
@@ -227,6 +244,7 @@ export class FakeS3 {
         "content-length": String(obj.bytes.byteLength),
         "last-modified": new Date(obj.lastModified).toUTCString(),
         "content-type": obj.contentType,
+        ...this.metadataHeaders(obj.metadata),
       },
     });
   }
@@ -247,6 +265,7 @@ export class FakeS3 {
         "content-length": String(obj.bytes.byteLength),
         "last-modified": new Date(obj.lastModified).toUTCString(),
         "content-type": obj.contentType,
+        ...this.metadataHeaders(obj.metadata),
       },
     });
   }
@@ -292,12 +311,20 @@ export class FakeS3 {
       }
     }
 
+    const metadata: Record<string, string> = {};
+    headers.forEach((value, name) => {
+      const lower = name.toLowerCase();
+      if (lower.startsWith("x-amz-meta-")) {
+        metadata[lower.slice("x-amz-meta-".length)] = value;
+      }
+    });
     const etag = await computeEtag(body);
     this.objects.set(key, {
       bytes: body.slice(),
       etag,
       lastModified: this.nextTimestamp(),
       contentType: headers.get("content-type") ?? "application/octet-stream",
+      metadata,
     });
     return new Response(null, { status: 200, headers: { etag } });
   }
@@ -330,6 +357,7 @@ export class FakeS3 {
       etag: source.etag,
       lastModified,
       contentType: source.contentType,
+      metadata: { ...source.metadata },
     };
     this.objects.set(destKey, copied);
     const body =

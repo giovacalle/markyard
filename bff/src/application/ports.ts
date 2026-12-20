@@ -177,6 +177,8 @@ export interface VaultStoreService {
   readonly accountRootName: string;
   /** Whether attachment uploads must declare `Content-Length` rather than buffering chunked bodies. */
   readonly uploadNeedsContentLength: boolean;
+  /** Whether `updateFolder` enforces destination name uniqueness atomically (allowing plan replays). */
+  readonly atomicFolderDestination: boolean;
   /** Optional backend probe run before selecting a vault root (for example S3 `If-Match` check). */
   readonly selfTest?: Effect.Effect<void, StoreFailure>;
   /**
@@ -228,7 +230,7 @@ export interface VaultStoreService {
   readonly trash: (
     id: string,
     options?: TrashOptions,
-  ) => Effect.Effect<FolderStep<void>, StoreFailure | InvalidRequest | Conflict>;
+  ) => Effect.Effect<FolderStep<void>, StoreFailure | InvalidRequest | NameExists | Conflict>;
   readonly blobMeta: (id: string) => Effect.Effect<BlobItem, StoreFailure>;
   /**
    * Stores an attachment in `folderId` under a free name (appending a numeric suffix when `name`

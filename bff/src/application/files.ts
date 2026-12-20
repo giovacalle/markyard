@@ -16,11 +16,11 @@ import {
   invalidName,
   InvalidRequest,
   invalidRequest,
+  NameExists,
   nameExists,
   notFound,
   preconditionRequired,
   tooLarge,
-  type NameExists,
   type NotFound,
   type PreconditionRequired,
   type TooLarge,
@@ -214,7 +214,7 @@ export const trashFile = (
       .trash(id, rootFolderId === undefined ? undefined : { rootFolderId })
       .pipe(
         Effect.catch((err) =>
-          err instanceof InvalidRequest || err instanceof Conflict
+          err instanceof InvalidRequest || err instanceof NameExists || err instanceof Conflict
             ? Effect.fail(driveUnreachable())
             : Effect.fail(err),
         ),

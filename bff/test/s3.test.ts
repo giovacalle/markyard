@@ -122,6 +122,50 @@ describe("SigV4 signing (AC9)", () => {
       expect(call.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
     }
   });
+
+  it("includes_user_metadata_and_conditional_headers_in_sigv4_signed_headers", async () => {
+    const signed = await Effect.runPromise(
+      signS3Request(awsConfig, {
+        method: "PUT",
+        key: "Vault/Dest/",
+        headers: {
+          "content-type": "application/octet-stream",
+          "if-none-match": "*",
+          "x-amz-meta-markyard-claim": "VmF1bHQvQQ",
+        },
+        payloadHash: emptySha256,
+      }).pipe(
+        Effect.provideService(Entropy, {
+          nowSeconds: Effect.succeed(vectorTime),
+          random64: Effect.succeed(new Uint8Array(64)),
+        }),
+      ),
+    );
+    expect(signed.headers["x-amz-meta-markyard-claim"]).toBe("VmF1bHQvQQ");
+    expect(signed.headers["if-none-match"]).toBe("*");
+    expect(signed.headers["authorization"]).toContain(
+      "SignedHeaders=host;if-none-match;x-amz-content-sha256;x-amz-date;x-amz-meta-markyard-claim,",
+    );
+    // Changing metadata value must change the SigV4 signature.
+    const signedOther = await Effect.runPromise(
+      signS3Request(awsConfig, {
+        method: "PUT",
+        key: "Vault/Dest/",
+        headers: {
+          "content-type": "application/octet-stream",
+          "if-none-match": "*",
+          "x-amz-meta-markyard-claim": "VmF1bHQvQg",
+        },
+        payloadHash: emptySha256,
+      }).pipe(
+        Effect.provideService(Entropy, {
+          nowSeconds: Effect.succeed(vectorTime),
+          random64: Effect.succeed(new Uint8Array(64)),
+        }),
+      ),
+    );
+    expect(signedOther.headers["authorization"]).not.toBe(signed.headers["authorization"]);
+  });
 });
 
 describe("S3 account prefix isolation (AC3)", () => {

@@ -29,6 +29,7 @@ import {
   discardPendingOpInDb,
   enqueueOrCoalesceOp,
   moveCachedChild,
+  putPendingOp,
   readAllPendingOps,
   readCachedFile,
   readPendingWrite,
@@ -300,6 +301,7 @@ export class OpsQueue {
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retryAttempts = new Map<string, number>();
   private readonly discardedOpIds = new Set<string>();
+  private readonly activeOnlineOpIds = new Set<string>();
   private opChain: Promise<unknown> = Promise.resolve();
   private inFlightOpId: string | null = null;
   private flushing: Promise<void> | null = null;
@@ -1028,6 +1030,7 @@ export class OpsQueue {
     const queueLocally = async (
       transientError?: unknown,
       cursor?: string,
+      replaceOpId?: string | null,
     ): Promise<RenameResult> => {
       const now = Date.now();
       const node: DriveNode = {
@@ -1048,6 +1051,10 @@ export class OpsQueue {
         updatedAt: now,
       };
       const result = await this.runSerialized(async () => {
+        if (replaceOpId !== null && replaceOpId !== undefined) {
+          await deletePendingOp(replaceOpId);
+          this.activeOnlineOpIds.delete(replaceOpId);
+        }
         const res = await enqueueOrCoalesceOp(op, { inFlightOpId: this.inFlightOpId });
         await renameCachedChild(folderId, node);
         return res;
@@ -1085,16 +1092,38 @@ export class OpsQueue {
     }
 
     let activeCursor: string | undefined;
+    let checkpointOpId: string | null = null;
     try {
       const updated = await apiRenameFolder(folderId, name, {
-        onCursor: (c) => {
+        onCursor: async (c) => {
           activeCursor = c;
+          checkpointOpId = await this.persistOnlineCursor(epoch, checkpointOpId, c, (opId, cur) => {
+            const now = Date.now();
+            return {
+              opId,
+              kind: "rename_folder",
+              targetId: folderId,
+              targetName: name,
+              name,
+              previousName: prevName,
+              cursor: cur,
+              createdAt: now,
+              updatedAt: now,
+            };
+          });
         },
       });
       this.onNetworkSuccess?.();
       if (this.isEpochCurrent(epoch)) {
         if (updated.id !== folderId) {
-          await this.commitFolderIdRemap(folderId, updated);
+          if (checkpointOpId !== null) {
+            this.activeOnlineOpIds.delete(checkpointOpId);
+          }
+          await this.commitFolderIdRemap(folderId, updated, checkpointOpId ?? undefined);
+          checkpointOpId = null;
+        } else {
+          await this.clearOnlineCheckpoint(epoch, checkpointOpId);
+          checkpointOpId = null;
         }
         const targetId = updated.id;
         renameChild(this.queryClient, targetId, updated);
@@ -1103,18 +1132,28 @@ export class OpsQueue {
         void updateCachedVaultIndex((index) =>
           renamedInIndex(index, targetId, updated.name, updated.modifiedTime),
         );
+      } else if (checkpointOpId !== null) {
+        this.activeOnlineOpIds.delete(checkpointOpId);
       }
       return { status: "synced", node: updated };
     } catch (err) {
+      if (!this.isEpochCurrent(epoch)) {
+        if (checkpointOpId !== null) {
+          this.activeOnlineOpIds.delete(checkpointOpId);
+        }
+        throw err;
+      }
       if (isTransientError(err)) {
         if (err instanceof TypeError) {
           this.onNetworkError?.();
         }
         if (this.backend === "s3" && activeCursor === undefined) {
+          await this.clearOnlineCheckpoint(epoch, checkpointOpId);
           throw err;
         }
-        return queueLocally(err, activeCursor);
+        return queueLocally(err, activeCursor, checkpointOpId);
       }
+      await this.clearOnlineCheckpoint(epoch, checkpointOpId);
       if (isUnauthenticated(err)) {
         void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
@@ -1131,7 +1170,11 @@ export class OpsQueue {
     const targetName = input.name ?? existing?.name ?? input.id;
     const isFolder = input.kind === "folder";
 
-    const queueLocally = async (transientError?: unknown, cursor?: string): Promise<MoveResult> => {
+    const queueLocally = async (
+      transientError?: unknown,
+      cursor?: string,
+      replaceOpId?: string | null,
+    ): Promise<MoveResult> => {
       const now = Date.now();
       const node: DriveNode = existing ?? {
         id: input.id,
@@ -1162,6 +1205,10 @@ export class OpsQueue {
             updatedAt: now,
           };
       const result = await this.runSerialized(async () => {
+        if (replaceOpId !== null && replaceOpId !== undefined) {
+          await deletePendingOp(replaceOpId);
+          this.activeOnlineOpIds.delete(replaceOpId);
+        }
         const res = await enqueueOrCoalesceOp(op, { inFlightOpId: this.inFlightOpId });
         await moveCachedChild(node, input.toParentId);
         return res;
@@ -1202,13 +1249,33 @@ export class OpsQueue {
     }
 
     let activeCursor: string | undefined;
+    let checkpointOpId: string | null = null;
     try {
       let updated: DriveNode;
       let revision: string | undefined;
       if (isFolder) {
         updated = await apiMoveFolder(input.id, input.toParentId, {
-          onCursor: (c) => {
+          onCursor: async (c) => {
             activeCursor = c;
+            checkpointOpId = await this.persistOnlineCursor(
+              epoch,
+              checkpointOpId,
+              c,
+              (opId, cur) => {
+                const now = Date.now();
+                return {
+                  opId,
+                  kind: "move_folder",
+                  targetId: input.id,
+                  targetName,
+                  parentId: input.toParentId,
+                  ...(fromParentId !== undefined ? { previousParentId: fromParentId } : {}),
+                  cursor: cur,
+                  createdAt: now,
+                  updatedAt: now,
+                };
+              },
+            );
           },
         });
       } else {
@@ -1219,29 +1286,47 @@ export class OpsQueue {
       this.onNetworkSuccess?.();
       if (this.isEpochCurrent(epoch)) {
         if (isFolder && updated.id !== input.id) {
-          await this.commitFolderIdRemap(input.id, updated);
-        } else if (!isFolder && updated.id !== input.id) {
-          const remap = await this.commitItemIdRemap(input.id, updated, revision);
-          if (remap.hasOutbox && isOnline()) {
-            void this.syncQueue.flushFile(updated.id);
+          if (checkpointOpId !== null) {
+            this.activeOnlineOpIds.delete(checkpointOpId);
+          }
+          await this.commitFolderIdRemap(input.id, updated, checkpointOpId ?? undefined);
+          checkpointOpId = null;
+        } else {
+          await this.clearOnlineCheckpoint(epoch, checkpointOpId);
+          checkpointOpId = null;
+          if (!isFolder && updated.id !== input.id) {
+            const remap = await this.commitItemIdRemap(input.id, updated, revision);
+            if (remap.hasOutbox && isOnline()) {
+              void this.syncQueue.flushFile(updated.id);
+            }
           }
         }
         moveChild(this.queryClient, updated, input.toParentId);
         moveInVaultIndex(this.queryClient, updated.id, input.toParentId);
         void moveCachedChild(updated, input.toParentId);
         void updateCachedVaultIndex((index) => movedInIndex(index, updated.id, input.toParentId));
+      } else if (checkpointOpId !== null) {
+        this.activeOnlineOpIds.delete(checkpointOpId);
       }
       return { status: "synced", node: updated, revision };
     } catch (err) {
+      if (!this.isEpochCurrent(epoch)) {
+        if (checkpointOpId !== null) {
+          this.activeOnlineOpIds.delete(checkpointOpId);
+        }
+        throw err;
+      }
       if (isTransientError(err)) {
         if (err instanceof TypeError) {
           this.onNetworkError?.();
         }
         if (isFolder && this.backend === "s3" && activeCursor === undefined) {
+          await this.clearOnlineCheckpoint(epoch, checkpointOpId);
           throw err;
         }
-        return queueLocally(err, activeCursor);
+        return queueLocally(err, activeCursor, checkpointOpId);
       }
+      await this.clearOnlineCheckpoint(epoch, checkpointOpId);
       if (isUnauthenticated(err)) {
         void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
@@ -1385,6 +1470,7 @@ export class OpsQueue {
     const queueLocally = async (
       transientError?: unknown,
       cursor?: string,
+      replaceOpId?: string | null,
     ): Promise<DeleteResult> => {
       const now = Date.now();
       const op: PendingOp = {
@@ -1400,6 +1486,10 @@ export class OpsQueue {
         updatedAt: now,
       };
       const result = await this.runSerialized(async () => {
+        if (replaceOpId !== null && replaceOpId !== undefined) {
+          await deletePendingOp(replaceOpId);
+          this.activeOnlineOpIds.delete(replaceOpId);
+        }
         return enqueueOrCoalesceOp(op, {
           inFlightOpId: this.inFlightOpId,
           knownDescendantFolderIds: descendants.folderIds,
@@ -1455,17 +1545,35 @@ export class OpsQueue {
     }
 
     let activeCursor: string | undefined;
+    let checkpointOpId: string | null = null;
     try {
       if (onlyIfEmpty) {
         await assertFolderEmpty(folderId);
       }
       await apiDeleteFolder(folderId, {
-        onCursor: (c) => {
+        onCursor: async (c) => {
           activeCursor = c;
+          checkpointOpId = await this.persistOnlineCursor(epoch, checkpointOpId, c, (opId, cur) => {
+            const now = Date.now();
+            return {
+              opId,
+              kind: "delete_folder",
+              targetId: folderId,
+              targetName,
+              ...(previousParentId !== undefined ? { previousParentId } : {}),
+              ...(existing !== undefined ? { previousNode: existing } : {}),
+              ...(onlyIfEmpty ? { onlyIfEmpty } : {}),
+              cursor: cur,
+              createdAt: now,
+              updatedAt: now,
+            };
+          });
         },
       });
       this.onNetworkSuccess?.();
       if (this.isEpochCurrent(epoch)) {
+        await this.clearOnlineCheckpoint(epoch, checkpointOpId);
+        checkpointOpId = null;
         const deleted = await deleteCachedSubtree(
           folderId,
           descendants.folderIds,
@@ -1478,15 +1586,24 @@ export class OpsQueue {
         void updateCachedVaultIndex((index) =>
           removedFromIndex(index, folderId, { folderIds: allFolders, fileIds: allFiles }),
         );
+      } else if (checkpointOpId !== null) {
+        this.activeOnlineOpIds.delete(checkpointOpId);
       }
       return { status: "synced" };
     } catch (err) {
+      if (!this.isEpochCurrent(epoch)) {
+        if (checkpointOpId !== null) {
+          this.activeOnlineOpIds.delete(checkpointOpId);
+        }
+        throw err;
+      }
       if (isTransientError(err)) {
         if (err instanceof TypeError) {
           this.onNetworkError?.();
         }
-        return queueLocally(err, activeCursor);
+        return queueLocally(err, activeCursor, checkpointOpId);
       }
+      await this.clearOnlineCheckpoint(epoch, checkpointOpId);
       if (isUnauthenticated(err)) {
         void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
@@ -1552,7 +1669,7 @@ export class OpsQueue {
 
       let nextOp: PendingOp | undefined;
       for (const op of ops) {
-        if (attemptedInPass.has(op.opId)) {
+        if (this.activeOnlineOpIds.has(op.opId) || attemptedInPass.has(op.opId)) {
           blockedIds.add(op.targetId);
           continue;
         }
@@ -1789,26 +1906,16 @@ export class OpsQueue {
         }
 
         case "rename_folder": {
-          let latestCursor = op.cursor;
-          let node: DriveNode;
-          try {
-            node = await apiRenameFolder(op.targetId, op.name, {
-              cursor: op.cursor,
-              onCursor: (c) => {
-                latestCursor = c;
-              },
-            });
-          } catch (err) {
-            if (latestCursor !== undefined && latestCursor !== op.cursor) {
-              const updatedOps = await this.runSerialized(() =>
-                updatePendingOpCursor(op.opId, latestCursor!),
-              );
+          const node = await apiRenameFolder(op.targetId, op.name, {
+            cursor: op.cursor,
+            onCursor: async (c) => {
+              if (!this.isEpochCurrent(epoch)) return;
+              const updatedOps = await this.runSerialized(() => updatePendingOpCursor(op.opId, c));
               if (this.isEpochCurrent(epoch)) {
                 this.syncOpsFromDb(updatedOps);
               }
-            }
-            throw err;
-          }
+            },
+          });
           if (!this.isEpochCurrent(epoch) || this.discardedOpIds.has(op.opId)) {
             return "ok";
           }
@@ -1888,26 +1995,16 @@ export class OpsQueue {
         }
 
         case "move_folder": {
-          let latestCursor = op.cursor;
-          let node: DriveNode;
-          try {
-            node = await apiMoveFolder(op.targetId, op.parentId, {
-              cursor: op.cursor,
-              onCursor: (c) => {
-                latestCursor = c;
-              },
-            });
-          } catch (err) {
-            if (latestCursor !== undefined && latestCursor !== op.cursor) {
-              const updatedOps = await this.runSerialized(() =>
-                updatePendingOpCursor(op.opId, latestCursor!),
-              );
+          const node = await apiMoveFolder(op.targetId, op.parentId, {
+            cursor: op.cursor,
+            onCursor: async (c) => {
+              if (!this.isEpochCurrent(epoch)) return;
+              const updatedOps = await this.runSerialized(() => updatePendingOpCursor(op.opId, c));
               if (this.isEpochCurrent(epoch)) {
                 this.syncOpsFromDb(updatedOps);
               }
-            }
-            throw err;
-          }
+            },
+          });
           if (!this.isEpochCurrent(epoch) || this.discardedOpIds.has(op.opId)) {
             return "ok";
           }
@@ -1959,26 +2056,23 @@ export class OpsQueue {
         }
 
         case "delete_folder": {
-          let latestCursor = op.cursor;
           try {
             if (op.onlyIfEmpty === true && op.cursor === undefined) {
               await assertFolderEmpty(op.targetId);
             }
             await apiDeleteFolder(op.targetId, {
               cursor: op.cursor,
-              onCursor: (c) => {
-                latestCursor = c;
+              onCursor: async (c) => {
+                if (!this.isEpochCurrent(epoch)) return;
+                const updatedOps = await this.runSerialized(() =>
+                  updatePendingOpCursor(op.opId, c),
+                );
+                if (this.isEpochCurrent(epoch)) {
+                  this.syncOpsFromDb(updatedOps);
+                }
               },
             });
           } catch (err) {
-            if (latestCursor !== undefined && latestCursor !== op.cursor) {
-              const updatedOps = await this.runSerialized(() =>
-                updatePendingOpCursor(op.opId, latestCursor!),
-              );
-              if (this.isEpochCurrent(epoch)) {
-                this.syncOpsFromDb(updatedOps);
-              }
-            }
             if (isFolderNotEmpty(err)) {
               if (!this.isEpochCurrent(epoch) || this.discardedOpIds.has(op.opId)) {
                 return "ok";
@@ -2003,6 +2097,9 @@ export class OpsQueue {
           const folderIds = op.previousSubtree?.folders.map((folder) => folder.folderId);
           const fileIds = op.previousSubtree?.files.map((file) => file.fileId);
           await this.completeSimpleOp(op.opId, async () => {
+            removeChild(this.queryClient, op.targetId);
+            removeFromVaultIndex(this.queryClient, op.targetId, { folderIds, fileIds });
+            await removeCachedChild(op.targetId);
             await updateCachedVaultIndex((index) =>
               removedFromIndex(index, op.targetId, { folderIds, fileIds }),
             );
@@ -2031,6 +2128,42 @@ export class OpsQueue {
       if (this.inFlightOpId === op.opId) {
         this.inFlightOpId = null;
       }
+    }
+  }
+
+  private async persistOnlineCursor(
+    epoch: number,
+    existingOpId: string | null,
+    cursor: string,
+    buildOp: (opId: string, cursor: string) => PendingOp,
+  ): Promise<string | null> {
+    if (!this.isEpochCurrent(epoch)) {
+      return existingOpId;
+    }
+    if (existingOpId === null) {
+      const opId = makeOpId();
+      this.activeOnlineOpIds.add(opId);
+      await this.runSerialized(() => putPendingOp(buildOp(opId, cursor)));
+      return opId;
+    }
+    await this.runSerialized(() => updatePendingOpCursor(existingOpId, cursor));
+    return existingOpId;
+  }
+
+  private async clearOnlineCheckpoint(epoch: number, opId: string | null): Promise<void> {
+    if (opId === null) {
+      return;
+    }
+    this.activeOnlineOpIds.delete(opId);
+    if (!this.isEpochCurrent(epoch)) {
+      return;
+    }
+    const remaining = await this.runSerialized(async () => {
+      await deletePendingOp(opId);
+      return await readAllPendingOps();
+    });
+    if (this.isEpochCurrent(epoch)) {
+      this.syncOpsFromDb(remaining);
     }
   }
 
@@ -2686,6 +2819,7 @@ export class OpsQueue {
     this.ops = [];
     this.states.clear();
     this.discardedOpIds.clear();
+    this.activeOnlineOpIds.clear();
     this.inFlightOpId = null;
     this.flushing = null;
     this.flushAgain = false;
@@ -2697,6 +2831,7 @@ export class OpsQueue {
     this.disposed = true;
     this.globalEpoch += 1;
     this.cancelAllRetries();
+    this.activeOnlineOpIds.clear();
     this.listeners.clear();
     this.remapListeners.clear();
   }

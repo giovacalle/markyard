@@ -35,6 +35,6 @@ export class FoldersGroup extends HttpApiGroup.make("folders")
     HttpApiEndpoint.delete("deleteFolder", "/api/folders/:id", {
       params: IdParams,
       // The root folder cannot be deleted (or none is set): 400.
-      error: [...VaultErrors, Conflict412],
+      error: [...DriveWriteErrors, Conflict412],
     }),
   ) {}

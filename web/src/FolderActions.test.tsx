@@ -494,8 +494,10 @@ describe("folder actions popover and dialogs", () => {
     fireEvent.change(input, { target: { value: "Archive" } });
     fireEvent.click(within(renameDialog).getByRole("button", { name: "Save" }));
 
-    const progress = await screen.findByRole("progressbar");
-    expect(progress).toHaveAccessibleName(/Renaming folder… 10 items/i);
+    const progress = await screen.findByRole("progressbar", {
+      name: /Renaming folder… 10 items/i,
+    });
+    expect(progress).toBeInTheDocument();
 
     releaseSecondBatch();
 

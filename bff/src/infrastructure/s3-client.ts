@@ -378,7 +378,32 @@ export interface HeadResult {
   readonly contentLength: number | undefined;
   readonly lastModified: string;
   readonly contentType: string | undefined;
+  /** User-defined `x-amz-meta-*` headers keyed by lowercased metadata name (without prefix). */
+  readonly metadata: Readonly<Record<string, string>>;
 }
+
+const META_HEADER_PREFIX = "x-amz-meta-";
+
+const extractUserMetadata = (headers: Headers): Record<string, string> => {
+  const metadata: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    const lower = name.toLowerCase();
+    if (lower.startsWith(META_HEADER_PREFIX)) {
+      metadata[lower.slice(META_HEADER_PREFIX.length)] = value;
+    }
+  });
+  return metadata;
+};
+
+const applyUserMetadata = (
+  headers: Record<string, string>,
+  metadata: Readonly<Record<string, string>> | undefined,
+): void => {
+  if (metadata === undefined) return;
+  for (const [name, value] of Object.entries(metadata)) {
+    headers[`${META_HEADER_PREFIX}${name.toLowerCase()}`] = value;
+  }
+};
 
 export const headObject = (
   config: S3Config,
@@ -401,6 +426,7 @@ export const headObject = (
       contentLength,
       lastModified: parseIsoOrEpoch(res.headers.get("last-modified")),
       contentType: res.headers.get("content-type") ?? undefined,
+      metadata: extractUserMetadata(res.headers),
     };
   });
 
@@ -456,6 +482,7 @@ export interface PutOptions {
   readonly contentType?: string;
   readonly ifMatch?: string;
   readonly ifNoneMatch?: string;
+  readonly metadata?: Readonly<Record<string, string>>;
 }
 
 const buildPutRequest = (signed: SignedS3Request, body: UploadBody): Request => {
@@ -488,11 +515,32 @@ export const putObjectRaw = (
     if (options.contentType !== undefined) extra["content-type"] = options.contentType;
     if (options.ifMatch !== undefined) extra["if-match"] = options.ifMatch;
     if (options.ifNoneMatch !== undefined) extra["if-none-match"] = options.ifNoneMatch;
+    applyUserMetadata(extra, options.metadata);
     const signed = yield* signS3Request(config, { method: "PUT", key, headers: extra });
     const res = yield* sendRequest(buildPutRequest(signed, body));
     const etag = normalizeEtag(res.headers.get("etag"));
     discard(res);
     return { status: res.status, etag, headers: res.headers };
+  });
+
+/** Unconditional PUT (used to rewrite zero-byte folder markers when clearing claim metadata). */
+export const putObject = (
+  config: S3Config,
+  key: string,
+  body: UploadBody,
+  contentType: string,
+  metadata?: Readonly<Record<string, string>>,
+): Effect.Effect<string, StoreFailure, S3R> =>
+  Effect.gen(function* () {
+    const headers: Record<string, string> = { "content-type": contentType };
+    applyUserMetadata(headers, metadata);
+    const signed = yield* signS3Request(config, { method: "PUT", key, headers });
+    const res = yield* sendRequest(buildPutRequest(signed, body));
+    if (!res.ok) return yield* mapS3Failure(res);
+    discard(res);
+    const etag = normalizeEtag(res.headers.get("etag"));
+    if (etag === undefined) return yield* Effect.fail(s3Unreachable());
+    return etag;
   });
 
 /** Conditional save guarded by `If-Match`: 412 maps to `Conflict`. */
@@ -528,12 +576,18 @@ export const putObjectIfNoneMatch = (
   body: UploadBody,
   contentType: string,
   collisionMessage: string,
+  metadata?: Readonly<Record<string, string>>,
 ): Effect.Effect<string, StoreFailure | NameExists, S3R> =>
   Effect.gen(function* () {
+    const headers: Record<string, string> = {
+      "content-type": contentType,
+      "if-none-match": "*",
+    };
+    applyUserMetadata(headers, metadata);
     const signed = yield* signS3Request(config, {
       method: "PUT",
       key,
-      headers: { "content-type": contentType, "if-none-match": "*" },
+      headers,
     });
     const res = yield* sendRequest(buildPutRequest(signed, body));
     if (res.status === 412 || res.status === 409) {

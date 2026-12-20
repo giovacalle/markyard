@@ -567,8 +567,8 @@ export async function moveFile(
 export interface FolderBatchOptions {
   /** Resume a batched S3 folder operation from a previously received cursor. */
   readonly cursor?: string;
-  /** Called each time a 202 batch response delivers a new cursor. */
-  readonly onCursor?: (cursor: string, processed: number) => void;
+  /** Called each time a 202 batch response delivers a new cursor (awaited when async). */
+  readonly onCursor?: (cursor: string, processed: number) => unknown;
   /** Override backoff between transient retries in milliseconds (primarily for tests). */
   readonly retryDelayMs?: number;
 }
@@ -624,7 +624,7 @@ async function runBatchedFolderRequest(
         cursor = batch.cursor;
         retries = 0;
         progress.update(batch.processed);
-        options?.onCursor?.(batch.cursor, batch.processed);
+        await options?.onCursor?.(batch.cursor, batch.processed);
         continue;
       }
 

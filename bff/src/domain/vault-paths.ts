@@ -101,11 +101,15 @@ export const isValidTrashFolderName = (candidate: string, baseName: string): boo
 export interface FolderBatchCursor {
   readonly destRel: string;
   readonly processed: number;
+  readonly claim: string;
 }
 
+/** Header-safe ASCII claim identifier tying a destination marker to its source folder. */
+export const folderClaim = (sourceRel: string): string => encodeVaultPath(sourceRel);
+
 /** Encodes an opaque continuation cursor for a batched S3 folder operation. */
-export const encodeFolderCursor = (destRel: string, processed: number): string =>
-  base64UrlNoPad(utf8(JSON.stringify({ d: destRel, p: processed })));
+export const encodeFolderCursor = (destRel: string, processed: number, claim: string): string =>
+  base64UrlNoPad(utf8(JSON.stringify({ d: destRel, p: processed, c: claim })));
 
 /** Decodes and structurally validates a batched S3 folder continuation cursor. */
 export const decodeFolderCursor = (raw: string): FolderBatchCursor | undefined => {
@@ -122,9 +126,11 @@ export const decodeFolderCursor = (raw: string): FolderBatchCursor | undefined =
   const record = parsed as Record<string, unknown>;
   const d = record["d"];
   const p = record["p"];
+  const c = record["c"];
   if (typeof d !== "string" || !isValidRelativePath(d)) return undefined;
   if (typeof p !== "number" || !Number.isInteger(p) || p < 0) return undefined;
-  return { destRel: d, processed: p };
+  if (typeof c !== "string" || !isValidId(c)) return undefined;
+  return { destRel: d, processed: p, claim: c };
 };
 
 /** Encodes a validated relative path into its opaque base64url ID. */

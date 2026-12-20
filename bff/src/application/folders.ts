@@ -128,11 +128,13 @@ const rename = (
     }
     const folder = yield* liveFolder(id);
     if (folder.name === name) return { done: true as const, value: nodeOf(folder) };
-    const parent = parentOf(folder);
-    if (parent !== undefined && isValidId(parent)) {
-      const siblings = yield* store.listChildren(parent);
-      if (siblings.some((c) => c.id !== id && c.name === name)) {
-        return yield* Effect.fail(nameExists(NAME_TAKEN));
+    if (!store.atomicFolderDestination) {
+      const parent = parentOf(folder);
+      if (parent !== undefined && isValidId(parent)) {
+        const siblings = yield* store.listChildren(parent);
+        if (siblings.some((c) => c.id !== id && c.name === name)) {
+          return yield* Effect.fail(nameExists(NAME_TAKEN));
+        }
       }
     }
     return yield* store.updateFolder(id, { name });
@@ -143,7 +145,7 @@ export const remove = (
   rootFolderId: string,
   id: string,
   cursor?: string,
-): FolderEffect<FolderStep<void>, StoreFailure | InvalidRequest | Conflict> =>
+): FolderEffect<FolderStep<void>, StoreFailure | InvalidRequest | NameExists | Conflict> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     if (id === rootFolderId) {
