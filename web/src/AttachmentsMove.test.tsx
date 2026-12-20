@@ -414,6 +414,7 @@ describe("moving attachments when the Attachments path changes", () => {
       await screen.findByText("2 attachments will move to Media once Drive responds"),
     ).toBeInTheDocument();
     expect(screen.queryByText(/when you are back online/)).toBeNull();
+    expect(screen.queryByText(/will move once the server responds/)).toBeNull();
     expect(calls).not.toContain("trash:att");
   });
 
