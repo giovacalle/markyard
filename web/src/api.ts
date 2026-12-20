@@ -602,7 +602,11 @@ async function runBatchedFolderRequest(
       try {
         response = await request(path, init);
       } catch (err) {
-        if (isTransientError(err) && retries < MAX_BATCH_TRANSIENT_RETRIES) {
+        if (
+          cursor !== undefined &&
+          isTransientError(err) &&
+          retries < MAX_BATCH_TRANSIENT_RETRIES
+        ) {
           retries += 1;
           const delayMs =
             options?.retryDelayMs ??

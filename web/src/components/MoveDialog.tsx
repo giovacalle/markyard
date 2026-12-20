@@ -16,6 +16,7 @@ import {
 } from "@ui-sdk/react/command";
 import { useId, useMemo, useState } from "react";
 import { type DriveNode } from "../api";
+import { useBackend, usesDriveWording } from "../capabilities";
 import { fuzzyMatch } from "../commandSearch";
 import { moveErrorMessage, useMoveNode } from "../moveItem";
 import { useOptionalOpsQueue } from "../opsQueue";
@@ -71,6 +72,7 @@ function OpenMoveDialog({
 }) {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
+  const driveWording = usesDriveWording(useBackend());
   const online = useOnlineStatus();
   const moveNode = useMoveNode({ onNotice });
   const inputId = useId();
@@ -199,7 +201,7 @@ function OpenMoveDialog({
         )}
         {mutation.isError && (
           <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
-            {moveErrorMessage(mutation.error)}
+            {moveErrorMessage(mutation.error, driveWording)}
           </p>
         )}
         <div className="mt-3 flex justify-end">

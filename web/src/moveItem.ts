@@ -46,7 +46,7 @@ import {
 } from "./treeCache";
 import { vaultIndexQueryOptions } from "./useAttachmentRefs";
 
-export function moveErrorMessage(error: unknown): string {
+export function moveErrorMessage(error: unknown, driveWording = true): string {
   if (error instanceof FolderMutationBlockedError) {
     return error.message;
   }
@@ -60,7 +60,9 @@ export function moveErrorMessage(error: unknown): string {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return driveWording
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "The item or the destination folder could not be found.";

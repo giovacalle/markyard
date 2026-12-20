@@ -631,4 +631,183 @@ describe("S3 batched folder operations (#118)", () => {
     expect(collision.status).toBe(409);
     expect((await collision.json()) as { code: string }).toMatchObject({ code: "name_exists" });
   });
+
+  it("replays_plan_step_idempotently_for_patch_rename_move_and_delete_without_orphans", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/`, "");
+    await s3.seed(`${PREFIX}/Vault/A/n.md`, "# note");
+    await s3.seed(`${PREFIX}/Vault/Dest/`, "");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+
+    // 1. Replay PATCH rename plan step (simulating lost first 202 response).
+    const aId = pathId("Vault/A");
+    const renameBody = JSON.stringify({ name: "B" });
+    const renamePlan1 = await send(
+      request("PATCH", `/api/folders/${aId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: renameBody,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(renamePlan1.status).toBe(202);
+    const cursor1 = ((await renamePlan1.json()) as { cursor: string; processed: number }).cursor;
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(false);
+
+    const renamePlan2 = await send(
+      request("PATCH", `/api/folders/${aId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: renameBody,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(renamePlan2.status).toBe(202);
+    expect(await renamePlan2.json()).toEqual({ cursor: cursor1, processed: 0 });
+
+    const renameFinish = await send(
+      request("PATCH", `/api/folders/${aId}?cursor=${encodeURIComponent(cursor1)}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: renameBody,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(renameFinish.status).toBe(200);
+    expect(s3.objects.has(`${PREFIX}/Vault/A/`)).toBe(false);
+    expect(new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/B/n.md`)!.bytes)).toBe(
+      "# note",
+    );
+
+    // 2. Replay PATCH move plan step.
+    const bId = pathId("Vault/B");
+    const moveBody = JSON.stringify({ parentId: pathId("Vault/Dest") });
+    const movePlan1 = await send(
+      request("PATCH", `/api/folders/${bId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: moveBody,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(movePlan1.status).toBe(202);
+    const moveCursor = ((await movePlan1.json()) as { cursor: string }).cursor;
+    expect(s3.objects.has(`${PREFIX}/Vault/Dest/B/`)).toBe(false);
+
+    const movePlan2 = await send(
+      request("PATCH", `/api/folders/${bId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: moveBody,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(movePlan2.status).toBe(202);
+    expect(await movePlan2.json()).toEqual({ cursor: moveCursor, processed: 0 });
+
+    const moveFinish = await send(
+      request("PATCH", `/api/folders/${bId}?cursor=${encodeURIComponent(moveCursor)}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: moveBody,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(moveFinish.status).toBe(200);
+    expect(s3.objects.has(`${PREFIX}/Vault/B/`)).toBe(false);
+    expect(new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/Dest/B/n.md`)!.bytes)).toBe(
+      "# note",
+    );
+
+    // 3. Replay DELETE folder plan step: must return the same trash cursor and leave no orphan.
+    const movedBId = pathId("Vault/Dest/B");
+    const delPlan1 = await send(request("DELETE", `/api/folders/${movedBId}`, { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(delPlan1.status).toBe(202);
+    const delCursor = ((await delPlan1.json()) as { cursor: string }).cursor;
+    expect(s3.objects.has(`${PREFIX}/Vault/.trash/Dest/B/`)).toBe(false);
+
+    const delPlan2 = await send(request("DELETE", `/api/folders/${movedBId}`, { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(delPlan2.status).toBe(202);
+    expect(await delPlan2.json()).toEqual({ cursor: delCursor, processed: 0 });
+
+    const delFinish = await send(
+      request("DELETE", `/api/folders/${movedBId}?cursor=${encodeURIComponent(delCursor)}`, {
+        cookie,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(delFinish.status).toBe(204);
+    expect(
+      new TextDecoder().decode(s3.objects.get(`${PREFIX}/Vault/.trash/Dest/B/n.md`)!.bytes),
+    ).toBe("# note");
+    expect(
+      [...s3.objects.keys()].filter((k) => k.startsWith(`${PREFIX}/Vault/.trash/Dest/B 1`)),
+    ).toEqual([]);
+  });
+
+  it("renames_and_deletes_an_empty_folder", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/Empty/`, "");
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+
+    const emptyId = pathId("Vault/Empty");
+    const body = JSON.stringify({ name: "StillEmpty" });
+    const planRes = await send(
+      request("PATCH", `/api/folders/${emptyId}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(planRes.status).toBe(202);
+    const { cursor } = (await planRes.json()) as { cursor: string };
+
+    const doneRes = await send(
+      request("PATCH", `/api/folders/${emptyId}?cursor=${encodeURIComponent(cursor)}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(doneRes.status).toBe(200);
+    expect(s3.objects.has(`${PREFIX}/Vault/Empty/`)).toBe(false);
+    expect(s3.objects.has(`${PREFIX}/Vault/StillEmpty/`)).toBe(true);
+
+    const stillEmptyId = pathId("Vault/StillEmpty");
+    const delPlan = await send(request("DELETE", `/api/folders/${stillEmptyId}`, { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(delPlan.status).toBe(202);
+    const delCursor = ((await delPlan.json()) as { cursor: string }).cursor;
+    const delDone = await send(
+      request("DELETE", `/api/folders/${stillEmptyId}?cursor=${encodeURIComponent(delCursor)}`, {
+        cookie,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(delDone.status).toBe(204);
+    expect(s3.objects.has(`${PREFIX}/Vault/StillEmpty/`)).toBe(false);
+    expect(s3.objects.has(`${PREFIX}/Vault/.trash/StillEmpty/`)).toBe(true);
+  });
 });

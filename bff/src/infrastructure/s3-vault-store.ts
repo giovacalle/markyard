@@ -79,7 +79,6 @@ const JSON_MIME = "application/json; charset=utf-8";
 const MAX_SIDECAR_ATTEMPTS = 3;
 const FOLDER_BATCH_KEYS = 10;
 const MAX_SUBREQUESTS_PER_BATCH = 44;
-const MAX_TRASH_CREATE_ATTEMPTS = 3;
 const INVALID_CURSOR = "Invalid continuation cursor.";
 const PROBE_NAME = "conditional-write-probe";
 const PROBE_WRONG_ETAG_A = '"00000000000000000000000000000000"';
@@ -491,6 +490,20 @@ export const s3VaultStore = (
         let callsUsed = 1;
         let processedThisBatch = 0;
 
+        if (priorProcessed === 0) {
+          yield* S3.putObjectIfNoneMatch(
+            config,
+            destPrefix,
+            new Uint8Array(0),
+            NON_NATIVE_FILE_MIME,
+            "An item with this name already exists in this folder.",
+          ).pipe(
+            Effect.asVoid,
+            Effect.catch((err) => (err instanceof NameExists ? Effect.void : Effect.fail(err))),
+          );
+          callsUsed += 1;
+        }
+
         for (const obj of childKeys) {
           if (processedThisBatch >= FOLDER_BATCH_KEYS) break;
           if (processedThisBatch > 0 && callsUsed + 4 > MAX_SUBREQUESTS_PER_BATCH) break;
@@ -783,13 +796,6 @@ export const s3VaultStore = (
             }
 
             if (cursor === undefined) {
-              yield* S3.putObjectIfNoneMatch(
-                config,
-                `${acctPrefix}${destRel}/`,
-                new Uint8Array(0),
-                NON_NATIVE_FILE_MIME,
-                "An item with this name already exists in this folder.",
-              );
               return {
                 done: false as const,
                 cursor: encodeFolderCursor(destRel, 0),
@@ -871,7 +877,8 @@ export const s3VaultStore = (
               return { done: true as const, value: undefined };
             }
 
-            // Plan step for batched folder trash: pick a free `.trash/` folder name and write its marker.
+            // Plan step for batched folder trash: pick a free `.trash/` folder name without writing
+            // a marker yet so replaying a lost 202 response stays idempotent and leaves no orphan.
             const trashParent = parentRelPath(desiredRel);
             const baseName = baseNameOfRelPath(desiredRel);
             let destRel = desiredRel;
@@ -895,33 +902,11 @@ export const s3VaultStore = (
               destRel = joined;
             }
 
-            for (let attempt = 1; attempt <= MAX_TRASH_CREATE_ATTEMPTS; attempt++) {
-              const created = yield* S3.putObjectIfNoneMatch(
-                config,
-                `${acctPrefix}${destRel}/`,
-                new Uint8Array(0),
-                NON_NATIVE_FILE_MIME,
-                "Trash destination already exists.",
-              ).pipe(
-                Effect.as(true),
-                Effect.catch((err) =>
-                  err instanceof NameExists ? Effect.succeed(false) : Effect.fail(err),
-                ),
-              );
-              if (created) {
-                return {
-                  done: false as const,
-                  cursor: encodeFolderCursor(destRel, 0),
-                  processed: 0,
-                };
-              }
-              const taken = yield* listDirectNames(acctPrefix, trashParent);
-              const freeName = uniqueFolderTrashName(baseName, taken);
-              const joined = joinRelPath(trashParent, freeName);
-              if (joined === undefined) return yield* Effect.fail(s3Unreachable());
-              destRel = joined;
-            }
-            return yield* Effect.fail(s3Unreachable());
+            return {
+              done: false as const,
+              cursor: encodeFolderCursor(destRel, 0),
+              processed: 0,
+            };
           }),
         ),
 

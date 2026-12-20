@@ -3,6 +3,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { ApiError, deleteFolder, moveFolder, renameFolder, type DriveNode } from "./api";
 import { getFolderProgressSnapshot, resetFolderProgress } from "./folderProgress";
+import { moveErrorMessage } from "./moveItem";
 
 const server = setupServer();
 
@@ -169,5 +170,49 @@ describe("batched folder operations in api.ts", () => {
     await deleteFolder("drive-folder");
     expect(progressDuringRequest).toBeNull();
     expect(getFolderProgressSnapshot()).toBeNull();
+  });
+
+  it("does not retry transient errors on the initial request when no cursor exists", async () => {
+    let patchCalls = 0;
+    let deleteCalls = 0;
+
+    server.use(
+      http.patch("/api/folders/drive-folder", () => {
+        patchCalls += 1;
+        return HttpResponse.json(
+          { code: "rate_limited", message: "Too many requests" },
+          { status: 429 },
+        );
+      }),
+      http.delete("/api/folders/drive-folder", () => {
+        deleteCalls += 1;
+        return HttpResponse.json(
+          { code: "upstream_error", message: "Backend down" },
+          { status: 502 },
+        );
+      }),
+    );
+
+    await expect(
+      moveFolder("drive-folder", "dest-parent", { retryDelayMs: 0 }),
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(patchCalls).toBe(1);
+
+    await expect(
+      renameFolder("drive-folder", "Renamed", { retryDelayMs: 0 }),
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(patchCalls).toBe(2);
+
+    await expect(deleteFolder("drive-folder", { retryDelayMs: 0 })).rejects.toBeInstanceOf(
+      ApiError,
+    );
+    expect(deleteCalls).toBe(1);
+  });
+
+  it("uses neutral storage wording in moveErrorMessage for rate-limited S3 moves", () => {
+    const rateLimited = new ApiError(429, "rate_limited", "Too many requests");
+    expect(moveErrorMessage(rateLimited)).toBe("Google Drive is busy. Try again shortly.");
+    expect(moveErrorMessage(rateLimited, true)).toBe("Google Drive is busy. Try again shortly.");
+    expect(moveErrorMessage(rateLimited, false)).toBe("Storage is busy. Try again shortly.");
   });
 });

@@ -601,4 +601,51 @@ describe("folder actions popover and dialogs", () => {
 
     syncQueue.dispose();
   });
+
+  it("shows neutral storage busy wording in MoveDialog when rate-limited on S3", async () => {
+    signedInWithRoot(
+      [node("s3-proj", "Projects", "folder"), node("s3-dest", "Archive", "folder")],
+      {
+        backend: "s3",
+        capabilities: {
+          revisions: false,
+          thumbnails: false,
+          fullTextSearch: false,
+          tags: true,
+          trash: true,
+          changes: "snapshot",
+        },
+      },
+    );
+
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+            { id: "s3-proj", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "s3-dest", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+      http.patch("/api/folders/s3-proj", () =>
+        HttpResponse.json({ code: "rate_limited", message: "Slow down" }, { status: 429 }),
+      ),
+    );
+
+    render(<App />);
+    const folderLabel = await screen.findByText("Projects");
+    fireEvent.contextMenu(folderLabel);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+
+    const moveDialog = await screen.findByRole("dialog", { name: "Move to…" });
+    const destOption = await within(moveDialog).findByText("Notes / Archive");
+    fireEvent.click(destOption);
+
+    const alert = await within(moveDialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Storage is busy. Try again shortly.");
+    expect(alert).not.toHaveTextContent(/Google Drive/i);
+  });
 });

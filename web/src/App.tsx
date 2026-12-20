@@ -33,7 +33,12 @@ import {
   type DriveNode,
   type Session,
 } from "./api";
-import { BackendContext, CapabilitiesContext, capabilitiesOf } from "./capabilities";
+import {
+  BackendContext,
+  CapabilitiesContext,
+  capabilitiesOf,
+  usesDriveWording,
+} from "./capabilities";
 import {
   clearRecentFiles,
   recordRecentFile,
@@ -1278,7 +1283,9 @@ function SessionContent({
 
     const handleDropMove = (node: DriveNode, targetFolderId: string) => {
       setMoveError(null);
-      moveNode(node, targetFolderId).catch((err: unknown) => setMoveError(moveErrorMessage(err)));
+      moveNode(node, targetFolderId).catch((err: unknown) =>
+        setMoveError(moveErrorMessage(err, usesDriveWording(session.backend))),
+      );
     };
 
     const syncInspectorProps = {
