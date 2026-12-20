@@ -2,9 +2,13 @@ import { IMAGE_CACHE_LIMITS, IMAGE_CACHES } from "./imageCache";
 
 export const SHELL_CACHE_PREFIX = "markyard-shell-";
 
+export const PLUGIN_SANDBOX_URL = "/plugin-sandbox/";
+export const PLUGIN_SANDBOX_RUNTIME_PATTERN = /^assets\/plugin-sandbox-[0-9a-f]+\.js$/;
+
 export const STATIC_SHELL_URLS = [
   "/",
   "/index.html",
+  PLUGIN_SANDBOX_URL,
   "/manifest.webmanifest",
   "/icons/icon.svg",
   "/icons/icon-192.png",
@@ -75,6 +79,14 @@ export function collectPrecacheUrls(bundle: Record<string, PrecacheBundleItem>):
     }
     pending.push(...item.imports);
   }
+
+  const sandboxRuntime = Object.keys(bundle).find((fileName) =>
+    PLUGIN_SANDBOX_RUNTIME_PATTERN.test(fileName),
+  );
+  if (sandboxRuntime === undefined) {
+    throw new Error("No asset found for plugin-sandbox runtime; sandbox precaching would break.");
+  }
+  urls.add(`/${sandboxRuntime}`);
 
   return Array.from(urls).sort();
 }
@@ -192,6 +204,27 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (request.mode === "navigate") {
+    if (url.pathname === "/plugin-sandbox/" || url.pathname === "/plugin-sandbox/index.html") {
+      event.respondWith(
+        self
+          .fetch(request)
+          .then((response) => {
+            if (response.ok && response.type === "basic") {
+              const copy = response.clone();
+              void self.caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put("/plugin-sandbox/", copy));
+            }
+            return response;
+          })
+          .catch(async () => {
+            const cache = await self.caches.open(CACHE_NAME);
+            return (await cache.match("/plugin-sandbox/")) ?? Response.error();
+          }),
+      );
+      return;
+    }
+
     event.respondWith(
       self
         .fetch(request)

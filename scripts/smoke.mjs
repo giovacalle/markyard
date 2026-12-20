@@ -4,7 +4,7 @@ import { request as httpRequest } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { SECURITY_HEADERS } from "../host-node/static-host.mjs";
+import { SANDBOX_SECURITY_HEADERS, SECURITY_HEADERS } from "../host-node/static-host.mjs";
 import { isMainEntry } from "./mock-api.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -181,6 +181,31 @@ export async function runMatrix(
       },
     ],
     [
+      "sandbox",
+      async () => {
+        const res = await fetch(`${baseUrl}/plugin-sandbox/`);
+        assert.equal(res.status, 200, `expected 200, got ${res.status}`);
+        assert.match(res.headers.get("content-type") ?? "", /^text\/html\b/);
+        let expectedSandboxCsp = null;
+        for (const [name, value] of SANDBOX_SECURITY_HEADERS) {
+          assert.equal(res.headers.get(name), value, `sandbox header ${name} mismatch`);
+          if (name === "content-security-policy") expectedSandboxCsp = value;
+        }
+        assert.equal(
+          res.headers.get("content-security-policy-report-only"),
+          `${expectedSandboxCsp}; report-uri ${CSP_REPORT_PATH}`,
+        );
+        const html = await res.text();
+        assert.doesNotMatch(html, /type="module"|crossorigin|<style/i);
+        const runtimePath = html.match(/<script\s+src="(\/assets\/plugin-sandbox-[0-9a-f]+\.js)"\s*><\/script>/)?.[1];
+        assert.ok(runtimePath, "sandbox page must load classic /assets/plugin-sandbox-<hash>.js runtime");
+        const runtimeRes = await fetch(`${baseUrl}${runtimePath}`);
+        assert.equal(runtimeRes.status, 200, `expected 200 for ${runtimePath}, got ${runtimeRes.status}`);
+        assert.match(runtimeRes.headers.get("content-type") ?? "", /^text\/javascript\b/);
+        await runtimeRes.arrayBuffer();
+      },
+    ],
+    [
       "session",
       async () => {
         const res = await fetch(`${baseUrl}/api/session`);
@@ -325,9 +350,9 @@ async function runSteps(steps, out) {
   }
 }
 
-function assertSecurityHeaders(headers) {
+function assertSecurityHeaders(headers, expected = SECURITY_HEADERS) {
   const get = (name) => (headers instanceof Headers ? headers.get(name) : headers[name]);
-  for (const [name, value] of SECURITY_HEADERS) {
+  for (const [name, value] of expected) {
     assert.equal(get(name), value, `header ${name} mismatch`);
   }
 }
@@ -373,6 +398,26 @@ export async function runHostMatrix(baseUrl, { out = process.stderr } = {}) {
         assert.equal(res.headers.get("cache-control"), "public, max-age=31536000, immutable");
         assertSecurityHeaders(res.headers);
         await res.arrayBuffer();
+      },
+    ],
+    [
+      "sandbox",
+      async () => {
+        const res = await fetch(`${baseUrl}/plugin-sandbox/`);
+        assert.equal(res.status, 200, `expected 200, got ${res.status}`);
+        assert.match(res.headers.get("content-type") ?? "", /^text\/html\b/);
+        assertSecurityHeaders(res.headers, SANDBOX_SECURITY_HEADERS);
+        assert.equal(res.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+        const html = await res.text();
+        assert.doesNotMatch(html, /type="module"|crossorigin|<style/i);
+        const runtimePath = html.match(/<script\s+src="(\/assets\/plugin-sandbox-[0-9a-f]+\.js)"\s*><\/script>/)?.[1];
+        assert.ok(runtimePath, "sandbox page must load classic /assets/plugin-sandbox-<hash>.js runtime");
+        const runtimeRes = await fetch(`${baseUrl}${runtimePath}`);
+        assert.equal(runtimeRes.status, 200, `expected 200 for ${runtimePath}, got ${runtimeRes.status}`);
+        assert.match(runtimeRes.headers.get("content-type") ?? "", /^text\/javascript\b/);
+        assert.equal(runtimeRes.headers.get("cache-control"), "public, max-age=31536000, immutable");
+        assertSecurityHeaders(runtimeRes.headers);
+        await runtimeRes.arrayBuffer();
       },
     ],
     [

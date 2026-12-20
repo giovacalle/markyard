@@ -57,6 +57,8 @@ import { RevisionContentLive } from "./routes/revision-content.ts";
 
 export const CSP =
   "default-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+export const SANDBOX_CSP =
+  "default-src 'none'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-ancestors 'self'";
 export const NOSNIFF = "nosniff";
 export const REFERRER_POLICY = "no-referrer";
 export const PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";

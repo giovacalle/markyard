@@ -7,6 +7,13 @@ import { syncThemeColor } from "./theme";
 // `/api/state` by `cloudState.ts`.
 
 export const SETTINGS_STORAGE_KEY = "markyard:settings";
+/** Device-local map from plugin note id to its last seen approved hash (cleared with settings). */
+export const PLUGIN_APPROVAL_SEEN_KEY = "markyard:plugin-approval-seen";
+/** Maximum number of approved user plugin hashes stored in settings and synced to Cloud State. */
+export const MAX_APPROVED_PLUGINS = 64;
+
+const PLUGIN_HASH_RE = /^[0-9a-fA-F]{64}$/;
+const EMPTY_APPROVED_PLUGINS: readonly string[] = Object.freeze([]);
 
 export type DefaultMode = "preview" | "edit";
 export type LayoutPreference = "default" | "borderless";
@@ -24,6 +31,12 @@ export interface AppSettings {
   stylesFolder: string;
   /** Whether custom CSS from `stylesFolder` is applied. */
   customCss: boolean;
+  /** Vault-relative folder path whose notes define user fence plugins (e.g. `_plugins`). */
+  pluginsFolder: string;
+  /** Master switch for user plugins from `pluginsFolder`. */
+  userPlugins: boolean;
+  /** Sorted, unique lower-case 64-hex SHA-256 hashes of approved plugins (at most 64). */
+  approvedPlugins: readonly string[];
   /** Chrome framing preset: edge-to-edge (`default`) or inset stage (`borderless`). */
   layout: LayoutPreference;
   /** How a note opens when read-only mode is off. */
@@ -39,6 +52,9 @@ export const DEFAULT_SETTINGS: Readonly<AppSettings> = Object.freeze({
   templatesFolder: "Templates",
   stylesFolder: "_styles",
   customCss: true,
+  pluginsFolder: "_plugins",
+  userPlugins: true,
+  approvedPlugins: EMPTY_APPROVED_PLUGINS,
   layout: "default",
   defaultMode: "preview",
   linkPreviewsEnabled: true,
@@ -51,7 +67,8 @@ export type FolderSettingKey =
   | "attachmentsFolder"
   | "dailyNotesFolder"
   | "templatesFolder"
-  | "stylesFolder";
+  | "stylesFolder"
+  | "pluginsFolder";
 
 export interface FolderSettingRule {
   /** Whether an empty value (the vault root) is accepted. */
@@ -68,6 +85,7 @@ export const FOLDER_SETTING_RULES: Readonly<Record<FolderSettingKey, FolderSetti
     dailyNotesFolder: { allowEmpty: true },
     templatesFolder: { allowEmpty: false },
     stylesFolder: { allowEmpty: false },
+    pluginsFolder: { allowEmpty: false },
   });
 
 const FOLDER_SETTING_KEYS = Object.keys(FOLDER_SETTING_RULES) as FolderSettingKey[];
@@ -90,6 +108,9 @@ export const SYNCED_SETTINGS_KEYS = [
   "templatesFolder",
   "stylesFolder",
   "customCss",
+  "pluginsFolder",
+  "userPlugins",
+  "approvedPlugins",
   "layout",
   "defaultMode",
   "linkPreviewsEnabled",
@@ -160,6 +181,33 @@ export function applyLayout(layout: LayoutPreference): void {
   syncThemeColor();
 }
 
+function sanitizeApprovedPlugins(raw: unknown): readonly string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const unique = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === "string" && PLUGIN_HASH_RE.test(item)) {
+      unique.add(item.toLowerCase());
+    }
+  }
+  const sorted = Array.from(unique).sort();
+  if (sorted.length > MAX_APPROVED_PLUGINS) {
+    sorted.length = MAX_APPROVED_PLUGINS;
+  }
+  return Object.freeze(sorted);
+}
+
+function settingValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((value, index) => value === b[index]);
+  }
+  return false;
+}
+
 /** The valid fields of `raw`, normalized; anything else is dropped. */
 export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
   if (typeof raw !== "object" || raw === null) {
@@ -179,6 +227,13 @@ export function sanitizeSettings(raw: unknown): Partial<AppSettings> {
   }
   if (typeof input.customCss === "boolean") {
     out.customCss = input.customCss;
+  }
+  if (typeof input.userPlugins === "boolean") {
+    out.userPlugins = input.userPlugins;
+  }
+  const approvedPlugins = sanitizeApprovedPlugins(input.approvedPlugins);
+  if (approvedPlugins !== undefined) {
+    out.approvedPlugins = approvedPlugins;
   }
   if (isLayoutPreference(input.layout)) {
     out.layout = input.layout;
@@ -233,7 +288,7 @@ export function updateSettings(
 ): void {
   const prev = getSettings();
   const next = { ...prev, ...sanitizeSettings(patch) };
-  if (SETTINGS_KEYS.every((key) => prev[key] === next[key])) {
+  if (SETTINGS_KEYS.every((key) => settingValuesEqual(prev[key], next[key]))) {
     return;
   }
   current = next;
@@ -257,6 +312,7 @@ export function resetSettings({ keepStorage = false }: { keepStorage?: boolean }
   if (!keepStorage) {
     try {
       window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      window.localStorage.removeItem(PLUGIN_APPROVAL_SEEN_KEY);
     } catch {
       // Ignore storage errors.
     }

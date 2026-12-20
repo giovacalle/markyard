@@ -160,6 +160,8 @@ describe("collectPrecacheUrls", () => {
 
   const bundle: Record<string, PrecacheBundleItem> = {
     "index.html": { type: "asset" },
+    "plugin-sandbox/index.html": { type: "asset" },
+    "assets/plugin-sandbox-a1b2c3d4.js": { type: "asset" },
     "assets/index-a.js": chunk(true, ["assets/vendor-b.js"], ["assets/index-a.css"]),
     "assets/vendor-b.js": chunk(false, [], [], ["assets/logo-c.svg"]),
     "assets/index-a.css": { type: "asset" },
@@ -205,7 +207,9 @@ describe("collectPrecacheUrls", () => {
     "assets/index-a.js.map": { type: "asset" },
   };
 
-  it("precaches the shell, entry chunks, and the Editor and Preview chunks with their static deps", () => {
+  it("precaches the shell, entry chunks, sandbox runtime, and the Editor and Preview chunks with their static deps", () => {
+    expect(STATIC_SHELL_URLS).toContain("/plugin-sandbox/");
+    expect(STATIC_SHELL_URLS).not.toContain("/plugin-sandbox/index.html");
     expect(collectPrecacheUrls(bundle)).toEqual(
       [
         ...STATIC_SHELL_URLS,
@@ -217,6 +221,7 @@ describe("collectPrecacheUrls", () => {
         "/assets/index-a.js",
         "/assets/logo-c.svg",
         "/assets/markdown-j.js",
+        "/assets/plugin-sandbox-a1b2c3d4.js",
         "/assets/vendor-b.js",
       ].sort(),
     );
@@ -227,16 +232,27 @@ describe("collectPrecacheUrls", () => {
     expect(urls).not.toMatch(/mermaid|mathPlugins|KaTeX|highlightPlugin|ConflictMerge|richHtml/);
   });
 
-  it("fails the build when the Editor or Preview chunk cannot be found", () => {
+  it("fails the build when the Editor, Preview, or sandbox runtime asset cannot be found", () => {
     const withoutPreview = { ...bundle };
     delete withoutPreview["assets/Preview-i.js"];
     expect(() => collectPrecacheUrls(withoutPreview)).toThrow(/Preview/);
+
+    const withoutSandboxRuntime = { ...bundle };
+    delete withoutSandboxRuntime["assets/plugin-sandbox-a1b2c3d4.js"];
+    expect(() => collectPrecacheUrls(withoutSandboxRuntime)).toThrow(/plugin-sandbox|sandbox/i);
   });
 });
 
 describe("app-shell service worker", () => {
   const CACHE_V2 = `${SHELL_CACHE_PREFIX}v2`;
-  const PRECACHE = ["/", "/index.html", "/manifest.webmanifest", "/assets/index-abc.js"];
+  const PRECACHE = [
+    "/",
+    "/index.html",
+    "/plugin-sandbox/",
+    "/manifest.webmanifest",
+    "/assets/index-abc.js",
+    "/assets/plugin-sandbox-a1b2c3d4.js",
+  ];
 
   it("precaches the app shell on install and deletes stale shell caches on activate", async () => {
     const env = createMockSwEnv(CACHE_V2, PRECACHE);
@@ -394,5 +410,44 @@ describe("app-shell service worker", () => {
     });
     expect(offline.intercepted).toBe(true);
     expect(await offline.response?.text()).toBe("<html>fresh</html>");
+  });
+
+  it("caches /plugin-sandbox/ navigations under their own key and never poisons /index.html", async () => {
+    const env = createMockSwEnv(CACHE_V2, PRECACHE);
+    await env.dispatchExtendable("install");
+
+    // Seed /index.html with a known app shell body.
+    env.fetchMock.mockResolvedValueOnce(basicResponse("<html>app-shell</html>"));
+    await env.dispatchFetch("https://notes.example.com/", { mode: "navigate" });
+
+    // Online navigation to /plugin-sandbox/ returns the fresh sandbox page and stores it under /plugin-sandbox/.
+    env.fetchMock.mockResolvedValueOnce(basicResponse("<html>sandbox-fresh</html>"));
+    const onlineSandbox = await env.dispatchFetch("https://notes.example.com/plugin-sandbox/", {
+      mode: "navigate",
+    });
+    expect(onlineSandbox.intercepted).toBe(true);
+    expect(await onlineSandbox.response?.text()).toBe("<html>sandbox-fresh</html>");
+
+    // /index.html in the shell cache was NOT overwritten by the sandbox page.
+    const shellCache = env.stores.get(CACHE_V2);
+    expect(await shellCache?.get("/index.html")?.clone().text()).toBe("<html>app-shell</html>");
+    expect(await shellCache?.get("/plugin-sandbox/")?.clone().text()).toBe(
+      "<html>sandbox-fresh</html>",
+    );
+
+    // Offline navigation to /plugin-sandbox/ falls back to cached /plugin-sandbox/.
+    env.fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const offlineSandbox = await env.dispatchFetch("https://notes.example.com/plugin-sandbox/", {
+      mode: "navigate",
+    });
+    expect(offlineSandbox.intercepted).toBe(true);
+    expect(await offlineSandbox.response?.text()).toBe("<html>sandbox-fresh</html>");
+
+    // Offline navigation to / still gets the app shell.
+    env.fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const offlineApp = await env.dispatchFetch("https://notes.example.com/", {
+      mode: "navigate",
+    });
+    expect(await offlineApp.response?.text()).toBe("<html>app-shell</html>");
   });
 });

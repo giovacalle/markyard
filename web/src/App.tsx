@@ -43,6 +43,11 @@ import {
 } from "./commandSearch";
 import { useCloudStateSync } from "./cloudState";
 import { setCustomCss, setCustomCssLoadedNotes, useCustomCss } from "./customCss";
+import {
+  clearPluginApprovalSeen,
+  subscribeOpenPluginSettings,
+  useUserPluginsSync,
+} from "./userPlugins";
 import { AccountPopover } from "./components/AccountPopover";
 import { CommandPalette, type FolderTarget } from "./components/CommandPalette";
 import { DeleteFileDialog } from "./components/DeleteFileDialog";
@@ -59,7 +64,7 @@ import {
   dismissAttachmentsMoveNotices,
   showAttachmentsFolderKept,
 } from "./components/MoveAttachmentsDialog";
-import { SettingsDialog } from "./components/SettingsDialog";
+import { SettingsDialog, type SettingsSection } from "./components/SettingsDialog";
 import { VaultOnboarding, VaultPickerDialog } from "./components/VaultPickerDialog";
 import { SyncInspector } from "./components/SyncInspector";
 import { TasksView } from "./components/TasksView";
@@ -516,8 +521,18 @@ function SessionContent({
   } | null>(null);
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>(undefined);
   const [vaultPickerOpen, setVaultPickerOpen] = useState(false);
   const settings = useSettings();
+
+  useEffect(
+    () =>
+      subscribeOpenPluginSettings(() => {
+        setSettingsSection("plugins");
+        setSettingsOpen(true);
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (linkNotice === null) {
@@ -798,6 +813,7 @@ function SessionContent({
   const handleVaultPicked = (root: DriveNode) => {
     setVaultPickerOpen(false);
     setSettingsOpen(false);
+    setSettingsSection(undefined);
     void resetVault(root);
   };
 
@@ -814,6 +830,7 @@ function SessionContent({
     forgetLastOpenFile();
     clearExpandedFolders();
     resetSettings();
+    clearPluginApprovalSeen();
     setCustomCss("");
     setCustomCssLoadedNotes([]);
     setPaletteOpen(false);
@@ -882,6 +899,11 @@ function SessionContent({
     signedOut: isSignedOut,
   });
 
+  useUserPluginsSync({
+    accountEmail: session?.email,
+    signedOut: isSignedOut,
+  });
+
   useEffect(() => {
     if (isSignedOut) {
       opsQueue.resetAll();
@@ -894,6 +916,7 @@ function SessionContent({
       forgetLastOpenFile();
       clearExpandedFolders();
       resetSettings();
+      clearPluginApprovalSeen();
       setPaletteOpen(false);
       setPaletteInitialQuery("");
       setNewFromTemplateOpen(false);
@@ -1563,7 +1586,10 @@ function SessionContent({
                       ? () => signOutMutation.mutate(true)
                       : undefined
                   }
-                  onOpenSettings={() => setSettingsOpen(true)}
+                  onOpenSettings={() => {
+                    setSettingsSection(undefined);
+                    setSettingsOpen(true);
+                  }}
                 />
 
                 {signOutMutation.isError &&
@@ -1733,7 +1759,10 @@ function SessionContent({
               onOpenTodayNote={() => void handleOpenTodayNote()}
               onOpenTasks={() => setOpenPanel("tasks")}
               onOpenAttachments={handleOpenAttachments}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => {
+                setSettingsSection(undefined);
+                setSettingsOpen(true);
+              }}
               onRenameCurrent={() => documentRef.current?.startRename()}
               onDeleteCurrent={() => {
                 if (openFileNode) {
@@ -1804,11 +1833,16 @@ function SessionContent({
 
             <SettingsDialog
               open={settingsOpen}
-              onClose={() => setSettingsOpen(false)}
+              initialSection={settingsSection}
+              onClose={() => {
+                setSettingsOpen(false);
+                setSettingsSection(undefined);
+              }}
               backend={session.backend}
               vaultName={rootQuery.data?.name}
               onChangeVault={() => {
                 setSettingsOpen(false);
+                setSettingsSection(undefined);
                 setVaultPickerOpen(true);
               }}
               theme={theme}

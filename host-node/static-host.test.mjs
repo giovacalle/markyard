@@ -5,10 +5,17 @@ import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CSP, NOSNIFF, PERMISSIONS_POLICY, REFERRER_POLICY } from "../bff/src/http/app.ts";
+import {
+  CSP,
+  NOSNIFF,
+  PERMISSIONS_POLICY,
+  REFERRER_POLICY,
+  SANDBOX_CSP,
+} from "../bff/src/http/app.ts";
 import {
   CACHE_IMMUTABLE,
   CACHE_REVALIDATE,
+  SANDBOX_SECURITY_HEADERS,
   SECURITY_HEADERS,
   createStaticHandler,
   isNavigation,
@@ -16,16 +23,20 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const INDEX = "<!doctype html><html><body>ok</body></html>";
+const SANDBOX_INDEX =
+  '<!doctype html><html><body><div id="plugin-root"></div><script src="/assets/plugin-sandbox-deadbeef.js"></script></body></html>';
 
 function makeDist() {
   const parent = mkdtempSync(join(tmpdir(), "markyard-static-host-"));
   const dir = join(parent, "dist");
   mkdirSync(join(dir, "assets"), { recursive: true });
   mkdirSync(join(dir, "icons"), { recursive: true });
+  mkdirSync(join(dir, "plugin-sandbox"), { recursive: true });
   writeFileSync(join(parent, "secret.txt"), "TOP_SECRET_OUTSIDE_DIST");
   mkdirSync(join(parent, "outside"));
   writeFileSync(join(parent, "outside", "leak.js"), "TOP_SECRET_OUTSIDE_DIST");
   writeFileSync(join(dir, "index.html"), INDEX);
+  writeFileSync(join(dir, "plugin-sandbox/index.html"), SANDBOX_INDEX);
   writeFileSync(join(dir, "sw.js"), "self.addEventListener('install', () => {});");
   writeFileSync(join(dir, "_headers"), "/*\n  X-From-Headers-File: yes\n");
   writeFileSync(join(dir, "_redirects"), "/old /new 301\n");
@@ -76,6 +87,49 @@ describe("static host", () => {
       for (const [name, value] of SECURITY_HEADERS) assert.equal(res.headers.get(name), value);
       assert.equal(res.headers.get("x-from-headers-file"), null, "_headers is never parsed");
     }
+  });
+
+  it("serves /plugin-sandbox/ with SANDBOX_CSP only, and keeps app CSP everywhere else", async () => {
+    assert.deepEqual(SANDBOX_SECURITY_HEADERS, [
+      ["content-security-policy", SANDBOX_CSP],
+      ["x-content-type-options", NOSNIFF],
+      ["referrer-policy", REFERRER_POLICY],
+      ["permissions-policy", PERMISSIONS_POLICY],
+    ]);
+
+    const res = await get("/plugin-sandbox/", NAV);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), SANDBOX_INDEX);
+    assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(res.headers.get("cache-control"), CACHE_REVALIDATE);
+    for (const [name, value] of SANDBOX_SECURITY_HEADERS) {
+      assert.equal(res.headers.get(name), value, name);
+    }
+
+    const head = await get("/plugin-sandbox/", FETCH, "HEAD");
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(head.body, null);
+
+    const etag = res.headers.get("etag");
+    const notModified = await get("/plugin-sandbox/", { ...FETCH, "if-none-match": etag });
+    assert.equal(notModified.status, 304);
+    assert.equal(notModified.headers.get("content-security-policy"), SANDBOX_CSP);
+
+    // Without the trailing slash, /plugin-sandbox is a directory, so navigations get the SPA shell with app CSP.
+    const noSlashNav = await get("/plugin-sandbox", NAV);
+    assert.equal(noSlashNav.status, 200);
+    assert.equal(await noSlashNav.text(), INDEX);
+    assert.equal(noSlashNav.headers.get("content-security-policy"), CSP);
+    assert.equal(await get("/plugin-sandbox", FETCH), undefined);
+
+    // Error responses keep the app CSP.
+    const badReq = await get("/%E0%A4%A");
+    assert.equal(badReq.status, 400);
+    assert.equal(badReq.headers.get("content-security-policy"), CSP);
+    const forbidden = await get("/..%2fsecret.txt", NAV);
+    assert.equal(forbidden.status, 403);
+    assert.equal(forbidden.headers.get("content-security-policy"), CSP);
   });
 
   it("serves files with their MIME type and exact length", async () => {
