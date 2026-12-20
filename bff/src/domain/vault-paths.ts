@@ -79,6 +79,54 @@ export const trashRelPath = (itemRelPath: string, rootRelPath: string): string =
   return `${TRASH_DIR_NAME}/${itemRelPath}`;
 };
 
+/**
+ * Picks a free folder name in `taken` for `.trash/`: `name` if unused, else `<name> 1`,
+ * `<name> 2`, …
+ */
+export const uniqueFolderTrashName = (name: string, taken: ReadonlySet<string>): string => {
+  if (!taken.has(name)) return name;
+  for (let n = 1; ; n++) {
+    const candidate = `${name} ${n}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+};
+
+/** Whether `candidate` is `baseName` or `<baseName> <positive integer>`. */
+export const isValidTrashFolderName = (candidate: string, baseName: string): boolean => {
+  if (candidate === baseName) return true;
+  const prefix = `${baseName} `;
+  return candidate.startsWith(prefix) && /^[1-9][0-9]*$/.test(candidate.slice(prefix.length));
+};
+
+export interface FolderBatchCursor {
+  readonly destRel: string;
+  readonly processed: number;
+}
+
+/** Encodes an opaque continuation cursor for a batched S3 folder operation. */
+export const encodeFolderCursor = (destRel: string, processed: number): string =>
+  base64UrlNoPad(utf8(JSON.stringify({ d: destRel, p: processed })));
+
+/** Decodes and structurally validates a batched S3 folder continuation cursor. */
+export const decodeFolderCursor = (raw: string): FolderBatchCursor | undefined => {
+  if (raw === "" || raw.length > 4096) return undefined;
+  const bytes = decodeBase64UrlNoPad(raw);
+  if (bytes === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8Fatal.decode(bytes));
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const d = record["d"];
+  const p = record["p"];
+  if (typeof d !== "string" || !isValidRelativePath(d)) return undefined;
+  if (typeof p !== "number" || !Number.isInteger(p) || p < 0) return undefined;
+  return { destRel: d, processed: p };
+};
+
 /** Encodes a validated relative path into its opaque base64url ID. */
 export const encodeVaultPath = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 

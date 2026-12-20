@@ -10,6 +10,7 @@ import {
   invalidRequest,
   nameExists,
   notFound,
+  type Conflict,
   type InvalidRequest,
   type NameExists,
 } from "../domain/errors.ts";
@@ -17,10 +18,10 @@ import { decodeFolderNameBody, folderNameProblem, rustTrim } from "../domain/fol
 import { decodePatchBody } from "../domain/move.ts";
 import { isLiveFolderItem, nodeOf, parentOf } from "../domain/vault.ts";
 import { badMoveBody, checkDestinationId, planMove, ROOT_MOVE } from "./move.ts";
-import { VaultStore, type StoreFailure } from "./ports.ts";
+import { VaultStore, type FolderStep, type StoreFailure } from "./ports.ts";
 
 type FolderEffect<A, E = StoreFailure> = Effect.Effect<A, E, VaultStore>;
-type WriteFailure = StoreFailure | InvalidRequest | NameExists;
+type WriteFailure = StoreFailure | InvalidRequest | NameExists | Conflict;
 
 const BAD_BODY = 'The request body must be JSON with a "name".';
 const NAME_TAKEN = "An item with this name already exists in this folder.";
@@ -78,25 +79,34 @@ export const create = (
 
 /**
  * `PATCH /api/folders/{id}`: rename and/or move a folder. A body without a `parentId` is a
- * rename, decoded as it always was.
+ * rename, decoded as it always was. When `cursor` is present, resumes an in-progress batched move
+ * or rename without re-running sibling collision or ancestor I/O checks.
  */
 export const update = (
   rootFolderId: string,
   id: string,
   body: Uint8Array,
-): FolderEffect<Node, WriteFailure> =>
+  cursor?: string,
+): FolderEffect<FolderStep<Node>, WriteFailure> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     const patch = decodePatchBody(body);
-    if (patch.kind === "rename") return yield* rename(rootFolderId, id, body);
+    if (patch.kind === "rename") return yield* rename(rootFolderId, id, body, cursor);
     if (id === rootFolderId) return yield* Effect.fail(invalidMove(ROOT_MOVE));
     if (patch.kind === "invalid") return yield* badMoveBody();
     yield* checkDestinationId(patch.parentId);
     const name = patch.name === undefined ? undefined : yield* validFolderName(patch.name);
+    if (cursor !== undefined) {
+      return yield* (yield* VaultStore).updateFolder(
+        id,
+        { name, move: { to: patch.parentId, from: [] } },
+        cursor,
+      );
+    }
     const folder = yield* liveFolder(id);
     const change = yield* planMove(rootFolderId, folder, patch.parentId, name);
     return change === undefined
-      ? nodeOf(folder)
+      ? { done: true as const, value: nodeOf(folder) }
       : yield* (yield* VaultStore).updateFolder(id, change);
   });
 
@@ -105,15 +115,19 @@ const rename = (
   rootFolderId: string,
   id: string,
   body: Uint8Array,
-): FolderEffect<Node, WriteFailure> =>
+  cursor?: string,
+): FolderEffect<FolderStep<Node>, WriteFailure> =>
   Effect.gen(function* () {
     if (id === rootFolderId) {
       return yield* Effect.fail(invalidRequest("The root folder cannot be renamed."));
     }
     const name = yield* folderName(body);
-    const folder = yield* liveFolder(id);
-    if (folder.name === name) return nodeOf(folder);
     const store = yield* VaultStore;
+    if (cursor !== undefined) {
+      return yield* store.updateFolder(id, { name }, cursor);
+    }
+    const folder = yield* liveFolder(id);
+    if (folder.name === name) return { done: true as const, value: nodeOf(folder) };
     const parent = parentOf(folder);
     if (parent !== undefined && isValidId(parent)) {
       const siblings = yield* store.listChildren(parent);
@@ -128,12 +142,15 @@ const rename = (
 export const remove = (
   rootFolderId: string,
   id: string,
-): FolderEffect<void, StoreFailure | InvalidRequest> =>
+  cursor?: string,
+): FolderEffect<FolderStep<void>, StoreFailure | InvalidRequest | Conflict> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
     if (id === rootFolderId) {
       return yield* Effect.fail(invalidRequest("The root folder cannot be deleted."));
     }
-    yield* liveFolder(id);
-    yield* (yield* VaultStore).trash(id);
+    if (cursor === undefined) {
+      yield* liveFolder(id);
+    }
+    return yield* (yield* VaultStore).trash(id, { rootFolderId, cursor });
   });

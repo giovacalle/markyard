@@ -425,18 +425,7 @@ describe("S3 streaming and error mapping (AC5)", () => {
 
   it("answers_501_for_unimplemented_s3_operations", async () => {
     const s3 = new FakeS3();
-    await s3.seed(`vaults/${EMAIL}/Sub/`, "");
     const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
-
-    const renameFolder = await send(
-      request("PATCH", `/api/folders/${pathId("Sub")}`, {
-        cookie,
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: "Renamed" }),
-      }),
-      { env: s3Env(), upstream: s3 },
-    );
-    expect(renameFolder.status).toBe(501);
 
     const startToken = await send(get("/api/changes/start-token", { cookie }), {
       env: s3Env(),

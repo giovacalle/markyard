@@ -44,6 +44,9 @@ export const pathToRoot = (
 ): Effect.Effect<ReadonlyArray<string>, StoreFailure, VaultStore> =>
   Effect.gen(function* () {
     const store = yield* VaultStore;
+    if (store.pathToRoot !== undefined) {
+      return yield* store.pathToRoot(rootFolderId, folderId);
+    }
     const path: Array<string> = [];
     let current: string | undefined = folderId;
     while (

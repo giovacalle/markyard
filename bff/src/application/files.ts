@@ -11,15 +11,15 @@ import {
   type Node,
 } from "../domain/drive.ts";
 import {
+  Conflict,
   driveUnreachable,
   invalidName,
+  InvalidRequest,
   invalidRequest,
   nameExists,
   notFound,
   preconditionRequired,
   tooLarge,
-  type Conflict,
-  type InvalidRequest,
   type NameExists,
   type NotFound,
   type PreconditionRequired,
@@ -210,5 +210,13 @@ export const trashFile = (
     const store = yield* VaultStore;
     const file = yield* store.getItem(id);
     if (!isLiveFileItem(file)) return yield* Effect.fail(notFound());
-    yield* store.trash(id, rootFolderId === undefined ? undefined : { rootFolderId });
+    yield* store
+      .trash(id, rootFolderId === undefined ? undefined : { rootFolderId })
+      .pipe(
+        Effect.catch((err) =>
+          err instanceof InvalidRequest || err instanceof Conflict
+            ? Effect.fail(driveUnreachable())
+            : Effect.fail(err),
+        ),
+      );
   });

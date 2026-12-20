@@ -155,7 +155,13 @@ export type StoreFailure =
 
 export interface TrashOptions {
   readonly rootFolderId?: string;
+  readonly cursor?: string;
 }
+
+/** Result of one step of a folder rename, move, or trash operation. */
+export type FolderStep<A> =
+  | { readonly done: true; readonly value: A }
+  | { readonly done: false; readonly cursor: string; readonly processed: number };
 
 /**
  * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
@@ -173,6 +179,14 @@ export interface VaultStoreService {
   readonly uploadNeedsContentLength: boolean;
   /** Optional backend probe run before selecting a vault root (for example S3 `If-Match` check). */
   readonly selfTest?: Effect.Effect<void, StoreFailure>;
+  /**
+   * Optional backend-native ancestor chain from `folderId` up to `rootFolderId` (inclusive),
+   * avoiding per-ancestor upstream calls on path-based stores.
+   */
+  readonly pathToRoot?: (
+    rootFolderId: string,
+    folderId: string,
+  ) => Effect.Effect<ReadonlyArray<string>, StoreFailure>;
   readonly getItem: (id: string) => Effect.Effect<VaultItem, StoreFailure>;
   readonly listChildren: (
     folderId: string,
@@ -206,8 +220,15 @@ export interface VaultStoreService {
     id: string,
     change: ItemChange,
   ) => Effect.Effect<NodeWithEtag, StoreFailure>;
-  readonly updateFolder: (id: string, change: ItemChange) => Effect.Effect<Node, StoreFailure>;
-  readonly trash: (id: string, options?: TrashOptions) => Effect.Effect<void, StoreFailure>;
+  readonly updateFolder: (
+    id: string,
+    change: ItemChange,
+    cursor?: string,
+  ) => Effect.Effect<FolderStep<Node>, StoreFailure | InvalidRequest | NameExists | Conflict>;
+  readonly trash: (
+    id: string,
+    options?: TrashOptions,
+  ) => Effect.Effect<FolderStep<void>, StoreFailure | InvalidRequest | Conflict>;
   readonly blobMeta: (id: string) => Effect.Effect<BlobItem, StoreFailure>;
   /**
    * Stores an attachment in `folderId` under a free name (appending a numeric suffix when `name`

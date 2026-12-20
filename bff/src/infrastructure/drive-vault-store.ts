@@ -99,10 +99,14 @@ const discard = (response: Response): void => {
 /** Builds a Drive-backed `VaultStore` bound to `accessToken` and the current request context. */
 export const driveVaultStore = (
   accessToken: string,
-): Effect.Effect<Required<Omit<VaultStoreService, "selfTest">>, never, Drive.DriveR> =>
+): Effect.Effect<
+  Required<Omit<VaultStoreService, "selfTest" | "pathToRoot">>,
+  never,
+  Drive.DriveR
+> =>
   Effect.map(
     Effect.context<Drive.DriveR>(),
-    (ctx): Required<Omit<VaultStoreService, "selfTest">> => {
+    (ctx): Required<Omit<VaultStoreService, "selfTest" | "pathToRoot">> => {
       const run = <A, E>(effect: Effect.Effect<A, E, Drive.DriveR>): Effect.Effect<A, E> =>
         Effect.flatMap(Effect.serviceOption(ResponseSink), (sink) =>
           Effect.provideContext(
@@ -140,9 +144,22 @@ export const driveVaultStore = (
         createFolder: (parentId, name) => run(Drive.createFolder(accessToken, parentId, name)),
         updateNote: (id, change) =>
           run(Drive.updateMarkdown(accessToken, id, toFileUpdate(change))),
-        updateFolder: (id, change) =>
-          run(Drive.updateFolder(accessToken, id, toFileUpdate(change))),
-        trash: (id) => run(Drive.trashFile(accessToken, id)),
+        updateFolder: (id, change, cursor) =>
+          cursor !== undefined
+            ? Effect.fail(invalidRequest("Invalid continuation cursor."))
+            : run(
+                Drive.updateFolder(accessToken, id, toFileUpdate(change)).pipe(
+                  Effect.map((value) => ({ done: true as const, value })),
+                ),
+              ),
+        trash: (id, options) =>
+          options?.cursor !== undefined
+            ? Effect.fail(invalidRequest("Invalid continuation cursor."))
+            : run(
+                Drive.trashFile(accessToken, id).pipe(
+                  Effect.as({ done: true as const, value: undefined }),
+                ),
+              ),
         blobMeta: (id) => run(Drive.getBlobMeta(accessToken, id).pipe(Effect.map(toBlobItem))),
         // Lists live siblings (1000 per page to the end) on every upload before reading `body`;
         // exact, case-sensitive match, with the narrow concurrent-upload race on Drive accepted.

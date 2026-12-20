@@ -28,6 +28,8 @@ export interface FakeS3Options {
   readonly forcePathStyle?: boolean;
   /** Cap ListObjectsV2 page size to exercise continuation-token pagination. */
   readonly maxKeysCap?: number;
+  /** Omit `<ETag>` from ListObjectsV2 entries to test the fallback source-HEAD budget. */
+  readonly omitListEtag?: boolean;
   /** How conditional write headers are handled (`enforce` by default). */
   readonly conditional?: "enforce" | "ignore" | "reject501";
   /** Override status for the next matching request (for error mapping tests). */
@@ -75,9 +77,20 @@ export class FakeS3 {
   readonly endpointHost: string;
   readonly forcePathStyle: boolean;
   readonly maxKeysCap: number;
+  readonly omitListEtag: boolean;
   conditional: "enforce" | "ignore" | "reject501";
   failNext:
     | { readonly status: number; readonly body?: string; readonly headers?: Record<string, string> }
+    | undefined;
+  /** One-shot failure triggered on the next call matching `method` and `key`. */
+  failOnceOn:
+    | {
+        readonly method: string;
+        readonly key: string;
+        readonly status: number;
+        readonly body?: string;
+        readonly headers?: Record<string, string>;
+      }
     | undefined;
   private tick = 0;
 
@@ -86,6 +99,7 @@ export class FakeS3 {
     this.endpointHost = new URL(options.endpoint ?? "https://s3.fake.test").host;
     this.forcePathStyle = options.forcePathStyle ?? true;
     this.maxKeysCap = options.maxKeysCap ?? 1000;
+    this.omitListEtag = options.omitListEtag ?? false;
     this.conditional = options.conditional ?? "enforce";
     this.failNext = options.failNext;
   }
@@ -153,6 +167,16 @@ export class FakeS3 {
     if (this.failNext !== undefined) {
       const { status, body: failBody, headers } = this.failNext;
       this.failNext = undefined;
+      return new Response(failBody ?? "", { status, headers });
+    }
+
+    if (
+      this.failOnceOn !== undefined &&
+      request.method === this.failOnceOn.method &&
+      target?.key === this.failOnceOn.key
+    ) {
+      const { status, body: failBody, headers } = this.failOnceOn;
+      this.failOnceOn = undefined;
       return new Response(failBody ?? "", { status, headers });
     }
 
@@ -365,7 +389,7 @@ export class FakeS3 {
       .filter((e): e is Extract<Entry, { kind: "content" }> => e.kind === "content")
       .map(
         ({ key, obj }) =>
-          `<Contents><Key>${xmlEscape(key)}</Key><LastModified>${xmlEscape(obj.lastModified)}</LastModified><ETag>${xmlEscape(obj.etag)}</ETag><Size>${obj.bytes.byteLength}</Size></Contents>`,
+          `<Contents><Key>${xmlEscape(key)}</Key><LastModified>${xmlEscape(obj.lastModified)}</LastModified>${this.omitListEtag ? "" : `<ETag>${xmlEscape(obj.etag)}</ETag>`}<Size>${obj.bytes.byteLength}</Size></Contents>`,
       )
       .join("");
     const prefixesXml = page
