@@ -918,6 +918,59 @@ describe("moving notes and folders", () => {
     );
   });
 
+  it("shows a queued notice after a 503 S3 folder move and clears it once the op syncs", async () => {
+    let failMove = true;
+    vault();
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({ email: "owner@example.com", backend: "s3" }),
+      ),
+    );
+    const folderPatches: { id: string; idempotencyKey: string | null }[] = [];
+    server.use(
+      http.patch("/api/folders/:id", ({ params, request }) => {
+        const id = String(params.id);
+        folderPatches.push({ id, idempotencyKey: request.headers.get("Idempotency-Key") });
+        if (failMove && id === "projects") {
+          // Retry-After: 0 keeps the client's in-request S3 plan retries instant.
+          return HttpResponse.json(
+            { code: "s3_unreachable", message: "Service unavailable" },
+            { status: 503, headers: { "Retry-After": "0" } },
+          );
+        }
+        return HttpResponse.json(node(id, id === "projects" ? "Projects" : id, "folder"));
+      }),
+    );
+
+    render(<App />);
+    await screen.findByText("Projects");
+    const dialog = await openMovePicker("Projects");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Archive" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(
+      await screen.findByText("“Projects” will move once the server responds"),
+    ).toBeInTheDocument();
+    const failed = folderPatches.length;
+    expect(failed).toBeGreaterThan(0);
+    const planKey = folderPatches[0]!.idempotencyKey;
+    expect(planKey).toEqual(expect.any(String));
+
+    failMove = false;
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+
+    // The drained op replays the same S3 plan under the same Idempotency-Key.
+    await vi.waitFor(() => expect(folderPatches).toHaveLength(failed + 1));
+    expect(folderPatches[failed]).toEqual({ id: "projects", idempotencyKey: planKey });
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByText("“Projects” will move once the server responds"),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
   it("clears the queued move notice when the queued op is discarded", async () => {
     vault((patch) =>
       patch.kind === "files" && patch.id === "note-a"
