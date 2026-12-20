@@ -113,6 +113,7 @@ export const driveVaultStore = (
       return {
         capabilities: DRIVE_CAPABILITIES,
         accountRootName: "My Drive",
+        uploadNeedsContentLength: false,
         getItem: (id) => run(Drive.getFile(accessToken, id).pipe(Effect.map(toVaultItem))),
         listChildren: (folderId) =>
           run(

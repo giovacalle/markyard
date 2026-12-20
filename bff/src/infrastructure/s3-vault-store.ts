@@ -13,6 +13,7 @@ import {
   type StoreFailure,
   type VaultStoreService,
 } from "../application/ports.ts";
+import { imageMimeOf, imageMimeOfName, uniqueAttachmentName } from "../domain/attachments.ts";
 import { kindOf } from "../domain/drive.ts";
 import {
   conditionalWritesUnsupported,
@@ -69,6 +70,9 @@ const nowIso: Effect.Effect<string, never, Entropy> = Effect.map(
   Effect.flatMap(Entropy, (e) => e.nowSeconds),
   (seconds) => new Date(seconds * 1000).toISOString(),
 );
+
+const resolvedBlobMime = (name: string, contentType: string | undefined): string =>
+  imageMimeOf(contentType) ?? imageMimeOfName(name) ?? contentType ?? NON_NATIVE_FILE_MIME;
 
 /** Builds an S3-backed `VaultStore` confined to `email`'s prefix, with zero upstream I/O up front. */
 export const s3VaultStore = (
@@ -200,6 +204,7 @@ export const s3VaultStore = (
     return {
       capabilities: S3_CAPABILITIES,
       accountRootName: ACCOUNT_ROOT_NAME,
+      uploadNeedsContentLength: true,
       selfTest: selfTestImpl,
 
       getItem: (id) =>
@@ -409,8 +414,49 @@ export const s3VaultStore = (
 
       updateFolder: () => unimplemented,
       trash: () => unimplemented,
-      blobMeta: () => unimplemented,
-      uploadBlob: () => unimplemented,
+
+      blobMeta: (id) =>
+        run(
+          Effect.gen(function* () {
+            const { prefix: acctPrefix, relPath } = yield* resolveNonRoot(id);
+            const head = yield* S3.headObject(config, `${acctPrefix}${relPath}`);
+            const name = baseNameOfRelPath(relPath);
+            return {
+              id,
+              mimeType: resolvedBlobMime(name, head.contentType),
+              size: head.contentLength,
+              parents: [parentIdOfRelPath(relPath)],
+              live: true,
+              blob: true,
+            };
+          }),
+        ),
+
+      uploadBlob: (folderId, name, mimeType, body) =>
+        run(
+          Effect.gen(function* () {
+            const { prefix: acctPrefix, relPath: folderRel } = yield* resolveAny(folderId);
+            const siblings = yield* listChildrenImpl(folderId);
+            const finalName = uniqueAttachmentName(
+              name,
+              new Set(siblings.map((sibling) => sibling.name)),
+            );
+            const childRel = joinRelPath(folderRel, finalName);
+            if (childRel === undefined || isHiddenPath(childRel)) {
+              return yield* Effect.fail(notFound());
+            }
+            yield* S3.putObjectIfNoneMatch(
+              config,
+              `${acctPrefix}${childRel}`,
+              body,
+              mimeType,
+              "An attachment with this name already exists in this folder.",
+            );
+            const size = body instanceof Uint8Array ? body.byteLength : body.length;
+            return { id: encodeVaultPath(childRel), name: finalName, size };
+          }),
+        ),
+
       listAttachments: () => unimplemented,
       attachment: () => unimplemented,
     };

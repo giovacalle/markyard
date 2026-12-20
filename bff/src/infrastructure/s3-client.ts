@@ -491,7 +491,7 @@ export const putObjectIfMatch = (
 export const putObjectIfNoneMatch = (
   config: S3Config,
   key: string,
-  body: Uint8Array,
+  body: UploadBody,
   contentType: string,
   collisionMessage: string,
 ): Effect.Effect<string, StoreFailure | NameExists, S3R> =>

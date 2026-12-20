@@ -90,11 +90,20 @@ export const attachmentRenameExtensionProblem = (
   return undefined;
 };
 
-/** Whether `name` ends with an allowlisted image extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). */
-export const isAllowlistedImageName = (name: string): boolean => {
+/** The allowlisted image MIME inferred from a file name's extension, or `undefined`. */
+export const imageMimeOfName = (name: string): ImageMime | undefined => {
   const dot = name.lastIndexOf(".");
-  return dot > 0 && ALLOWLISTED_IMAGE_EXTENSIONS.has(asciiLower(name.slice(dot + 1)));
+  if (dot <= 0) return undefined;
+  const ext = asciiLower(name.slice(dot + 1));
+  for (const mime of IMAGE_MIMES) {
+    if (EXTENSIONS[mime].includes(ext)) return mime;
+  }
+  return undefined;
 };
+
+/** Whether `name` ends with an allowlisted image extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). */
+export const isAllowlistedImageName = (name: string): boolean =>
+  imageMimeOfName(name) !== undefined;
 
 /** Image extensions a name may carry that do not match its type; they are replaced. */
 const IMAGE_EXTENSIONS = new Set([
