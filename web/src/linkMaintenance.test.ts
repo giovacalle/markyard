@@ -475,6 +475,8 @@ describe("linkMaintenance", () => {
             "![vr](_attachments/x.png)",
             "![af](x.png)",
             "![un](solo.png)",
+            "![rooted-af](/old/x.png)",
+            "![rooted-un](/old/solo.png)",
             "![rooted](/_attachments/x.png)",
             "![legacy](/api/files/img-x/blob)",
           ].join("\n"),
@@ -508,12 +510,15 @@ describe("linkMaintenance", () => {
     });
     expect(first.status).toBe("completed");
     expect(first.notesUpdated).toBe(1);
-    expect(first.linksUpdated).toBe(3);
+    expect(first.linksUpdated).toBe(5);
+    expect(formatLinkMaintenanceSummary(first)).toBe("Repaired 5 links in 1 note.");
     expect(puts).toEqual([
       [
         "![vr](../_attachments/x.png)",
         "![af](../_attachments/x.png)",
         "![un](../Other/solo.png)",
+        "![rooted-af](../_attachments/x.png)",
+        "![rooted-un](../Other/solo.png)",
         "![rooted](/_attachments/x.png)",
         "![legacy](/api/files/img-x/blob)",
       ].join("\n"),

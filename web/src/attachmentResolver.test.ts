@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { VaultImageEntry, VaultIndex } from "./api";
 import {
   collectLegacyAttachmentIds,
+  compareOldestFirst,
   convertLegacyAttachmentRefs,
   formatImageReference,
   hasImageEmbed,
@@ -708,6 +709,16 @@ describe("pickOldest and collectLegacyAttachmentIds", () => {
       ]).id,
     ).toBe("a");
     expect(pickOldest([{ id: "z" }, { id: "m" }]).id).toBe("m");
+    expect(
+      [
+        { id: "z" },
+        { id: "b", createdTime: "2026-01-02T00:00:00.000Z" },
+        { id: "m" },
+        { id: "a", createdTime: "2026-01-01T00:00:00.000Z" },
+      ]
+        .sort(compareOldestFirst)
+        .map((e) => e.id),
+    ).toEqual(["a", "b", "m", "z"]);
   });
 
   it("collects legacy blob and thumb image ids outside code blocks and inline code", () => {
@@ -914,7 +925,21 @@ describe("repairAttachmentRefs", () => {
       expectedRepaired: 1,
     },
     {
-      name: "leaves note_relative, rooted, legacy, external, broken, and code untouched",
+      name: "repairs /-rooted reference that only resolves via attachments_folder fallback",
+      noteDir: ["Notes"],
+      input: "![old](/old/x.png)\n![bare](/x.png)",
+      expectedText: "![old](../_attachments/x.png)\n![bare](../_attachments/x.png)",
+      expectedRepaired: 2,
+    },
+    {
+      name: "repairs /-rooted reference that only resolves via unique_name fallback",
+      noteDir: ["Notes"],
+      input: "![old](/old/solo.png)\n![bare](/solo.png)",
+      expectedText: "![old](../Other/solo.png)\n![bare](../Other/solo.png)",
+      expectedRepaired: 2,
+    },
+    {
+      name: "leaves note_relative, valid vault_root /-rooted, legacy, external, broken, and code untouched",
       noteDir: ["Notes"],
       input: [
         "![ok](../_attachments/x.png)",

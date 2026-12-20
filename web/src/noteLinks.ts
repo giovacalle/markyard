@@ -2,6 +2,7 @@
 // Shares path normalization, destination formatting, and Markdown scanning with attachmentResolver.
 
 import {
+  applyReplacements,
   findMarkdownDestinations,
   formatDestination,
   isExternalRef,
@@ -9,6 +10,7 @@ import {
   relativeReference,
   safePercentDecode,
   sameSegments,
+  type TextReplacement,
   unwrapAngleBrackets,
 } from "./attachmentResolver";
 import { maskInlineCode, sourceLines, type VaultNote } from "./wikilinks";
@@ -207,23 +209,6 @@ export function hasRelativeNoteLink(text: string): boolean {
   return false;
 }
 
-function applyReplacements(
-  text: string,
-  replacements: readonly { from: number; to: number; insert: string }[],
-): RewriteNoteLinksResult {
-  if (replacements.length === 0) {
-    return { text, count: 0 };
-  }
-  let out = "";
-  let cursor = 0;
-  for (const edit of replacements) {
-    out += text.slice(cursor, edit.from) + edit.insert;
-    cursor = edit.to;
-  }
-  out += text.slice(cursor);
-  return { text: out, count: replacements.length };
-}
-
 /**
  * Rewrites Markdown links inside another note (at `docDir`) that resolved to `targetId` under
  * `notesBefore`, pointing them at `targetId`'s location/name in `notesAfter`. Skips code blocks
@@ -241,7 +226,7 @@ export function rewriteIncomingNoteLinks(
     return { text, count: 0 };
   }
   const targetAfterSegments = [...targetAfter.path, targetAfter.name];
-  const replacements: Array<{ from: number; to: number; insert: string }> = [];
+  const replacements: TextReplacement[] = [];
 
   for (const line of sourceLines(text)) {
     if (line.inFence || !line.text.includes("](")) {
@@ -280,7 +265,7 @@ export function rewriteIncomingNoteLinks(
     }
   }
 
-  return applyReplacements(text, replacements);
+  return { text: applyReplacements(text, replacements), count: replacements.length };
 }
 
 /**
@@ -299,7 +284,7 @@ export function rewriteOutgoingNoteLinks(
   const notesAfter = notes.map((note) => (note.id === noteId ? { ...note, path: toDir } : note));
   const afterById = new Map(notesAfter.map((note) => [note.id, note]));
 
-  const replacements: Array<{ from: number; to: number; insert: string }> = [];
+  const replacements: TextReplacement[] = [];
   for (const line of sourceLines(text)) {
     if (line.inFence || !line.text.includes("](")) {
       continue;
@@ -344,5 +329,5 @@ export function rewriteOutgoingNoteLinks(
     }
   }
 
-  return applyReplacements(text, replacements);
+  return { text: applyReplacements(text, replacements), count: replacements.length };
 }

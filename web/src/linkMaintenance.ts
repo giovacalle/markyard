@@ -18,6 +18,7 @@ import {
 } from "./api";
 import {
   collectLegacyAttachmentIds,
+  compareOldestFirst,
   convertLegacyAttachmentRefs,
   indexFolderSegmentsOfNote,
   pickOldest,
@@ -101,22 +102,6 @@ function describeMaintenanceError(error: unknown): string {
 
 function displayPathOf(dir: readonly string[], name: string): string {
   return dir.length === 0 ? name : `${dir.join("/")}/${name}`;
-}
-
-function createdTimeOrder(entry: VaultImageEntry): number {
-  if (entry.createdTime === undefined) {
-    return Number.POSITIVE_INFINITY;
-  }
-  const ms = Date.parse(entry.createdTime);
-  return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
-}
-
-function compareAttachmentsOldestFirst(a: VaultImageEntry, b: VaultImageEntry): number {
-  const diff = createdTimeOrder(a) - createdTimeOrder(b);
-  if (diff !== 0) {
-    return diff;
-  }
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 function makeEmptyResult(
@@ -220,9 +205,7 @@ function planDuplicateRenames(
       continue;
     }
     const keeper = pickOldest(group);
-    const others = group
-      .filter((entry) => entry.id !== keeper.id)
-      .sort(compareAttachmentsOldestFirst);
+    const others = group.filter((entry) => entry.id !== keeper.id).sort(compareOldestFirst);
     toRename.push(...others);
   }
   return toRename;
@@ -522,9 +505,9 @@ export async function runConvertLegacyLinks(
 }
 
 /**
- * Repairs non-`/`, non-legacy image references that only resolve through a fallback
- * (`vault_root`, `attachments_folder`, or `unique_name`) into note-relative paths, saving through
- * `SyncQueue.saveAndSettle`.
+ * Repairs non-legacy image references that only resolve through a fallback
+ * (`vault_root` for non-`/` paths, `attachments_folder`, or `unique_name`) into note-relative
+ * paths, saving through `SyncQueue.saveAndSettle`.
  */
 export async function runRepairLinks(ctx: LinkMaintenanceContext): Promise<LinkMaintenanceResult> {
   const loaded = await loadFreshIndexAndNotes("repair", ctx);

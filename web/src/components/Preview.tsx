@@ -155,7 +155,7 @@ export function bareUrlOf(paragraph: HastNode | undefined): string | null {
     return null;
   }
   const href = link.properties?.href;
-  if (!isExternalHref(href)) {
+  if (typeof href !== "string" || !isExternalHref(href)) {
     return null;
   }
   const label = hastText(link).trim();

@@ -41,7 +41,7 @@ export interface RewriteAttachmentResult {
   readonly count: number;
 }
 
-export interface ConvertLegacyAttachmentOptions {
+export interface NoteAttachmentOptions {
   readonly noteDir: readonly string[];
   readonly index: VaultIndex;
   readonly attachmentsFolder: string;
@@ -51,12 +51,6 @@ export interface ConvertLegacyAttachmentResult {
   readonly text: string;
   readonly converted: number;
   readonly unresolved: readonly string[];
-}
-
-export interface RepairAttachmentOptions {
-  readonly noteDir: readonly string[];
-  readonly index: VaultIndex;
-  readonly attachmentsFolder: string;
 }
 
 export interface RepairAttachmentResult {
@@ -306,18 +300,27 @@ function createdTimeMs(entry: Pick<VaultImageEntry, "createdTime">): number {
   return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
 }
 
+/** Comparator ordering entries oldest-first by `createdTime` (missing last), breaking ties by `id`. */
+export function compareOldestFirst<T extends Pick<VaultImageEntry, "id" | "createdTime">>(
+  a: T,
+  b: T,
+): number {
+  const aMs = createdTimeMs(a);
+  const bMs = createdTimeMs(b);
+  if (aMs !== bMs) {
+    return aMs < bMs ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 /** Picks the oldest entry by `createdTime` (missing sorted last), breaking ties by `id`. */
 export function pickOldest<T extends Pick<VaultImageEntry, "id" | "createdTime">>(
   candidates: readonly T[],
 ): T {
   let best = candidates[0];
-  let bestMs = createdTimeMs(best);
   for (let i = 1; i < candidates.length; i += 1) {
-    const candidate = candidates[i];
-    const ms = createdTimeMs(candidate);
-    if (ms < bestMs || (ms === bestMs && candidate.id < best.id)) {
-      best = candidate;
-      bestMs = ms;
+    if (compareOldestFirst(candidates[i], best) < 0) {
+      best = candidates[i];
     }
   }
   return best;
@@ -814,14 +817,14 @@ function encodePathForRef(path: string): string {
   return path.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
 }
 
-function applyReplacements(
-  text: string,
-  replacements: ReadonlyArray<{
-    readonly from: number;
-    readonly to: number;
-    readonly insert: string;
-  }>,
-): string {
+export interface TextReplacement {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
+}
+
+/** Applies sorted, non-overlapping character-range replacements to `text`. */
+export function applyReplacements(text: string, replacements: readonly TextReplacement[]): string {
   if (replacements.length === 0) {
     return text;
   }
@@ -863,7 +866,7 @@ export function collectLegacyAttachmentIds(text: string): string[] {
  */
 export function convertLegacyAttachmentRefs(
   text: string,
-  { noteDir, index, attachmentsFolder }: ConvertLegacyAttachmentOptions,
+  { noteDir, index, attachmentsFolder }: NoteAttachmentOptions,
 ): ConvertLegacyAttachmentResult {
   if (!text.includes("![") || !text.includes("/api/files/")) {
     return { text, converted: 0, unresolved: [] };
@@ -917,18 +920,19 @@ export function convertLegacyAttachmentRefs(
 }
 
 /**
- * Rewrites non-`/`, non-legacy, non-external Markdown image references that only resolve through a
- * fallback (`vault_root`, `attachments_folder`, or `unique_name`) into a note-relative path that
- * re-resolves to the same id with step `note_relative`.
+ * Rewrites non-legacy, non-external Markdown image references that only resolve through a
+ * fallback (`vault_root` for non-`/` paths, `attachments_folder`, or `unique_name`) into a
+ * note-relative path that re-resolves to the same id with step `note_relative`. Valid `/`-rooted
+ * references that resolve directly at `vault_root` are left untouched.
  */
 export function repairAttachmentRefs(
   text: string,
-  { noteDir, index, attachmentsFolder }: RepairAttachmentOptions,
+  { noteDir, index, attachmentsFolder }: NoteAttachmentOptions,
 ): RepairAttachmentResult {
   if (!text.includes("![")) {
     return { text, repaired: 0, skipped: [] };
   }
-  const replacements: Array<{ from: number; to: number; insert: string }> = [];
+  const replacements: TextReplacement[] = [];
   const skipped: string[] = [];
 
   for (const line of sourceLines(text)) {
@@ -938,12 +942,7 @@ export function repairAttachmentRefs(
     const masked = maskInlineCode(line.text);
     for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
       const unwrapped = unwrapAngleBrackets(dest.rawDest);
-      if (
-        unwrapped.length === 0 ||
-        unwrapped.startsWith("/") ||
-        isExternalRef(unwrapped) ||
-        matchLegacy(unwrapped) !== null
-      ) {
+      if (unwrapped.length === 0 || isExternalRef(unwrapped) || matchLegacy(unwrapped) !== null) {
         continue;
       }
       const resolved = resolveInternal({
@@ -955,10 +954,12 @@ export function repairAttachmentRefs(
       if (resolved.status !== "resolved" || resolved.targetSegments === undefined) {
         continue;
       }
+      const isRootedVaultRoot = unwrapped.startsWith("/") && resolved.step === "vault_root";
       if (
-        resolved.step !== "vault_root" &&
-        resolved.step !== "attachments_folder" &&
-        resolved.step !== "unique_name"
+        isRootedVaultRoot ||
+        (resolved.step !== "vault_root" &&
+          resolved.step !== "attachments_folder" &&
+          resolved.step !== "unique_name")
       ) {
         continue;
       }

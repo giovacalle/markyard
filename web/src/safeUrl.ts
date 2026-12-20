@@ -21,7 +21,7 @@ export function safeImageSrc(src: unknown): string | null {
 }
 
 /** Whether `href` is an absolute `http(s)://` URL to another site (not a wikilink or anchor). */
-export function isExternalHref(href: unknown): href is string {
+export function isExternalHref(href: unknown): boolean {
   if (typeof href !== "string" || !/^https?:\/\//i.test(href.trim())) {
     return false;
   }

@@ -93,16 +93,23 @@ export function MarkdownLink({
   const pkm = usePkm();
   const sourceId = useContext(WikilinkSourceContext);
 
-  const targetHref = href;
-  if (isExternalHref(targetHref)) {
+  if (typeof href !== "string") {
     return (
-      <ExternalLink {...props} href={targetHref}>
+      <a {...props} href={href}>
+        {children}
+      </a>
+    );
+  }
+
+  if (isExternalHref(href)) {
+    return (
+      <ExternalLink {...props} href={href}>
         {children}
       </ExternalLink>
     );
   }
 
-  if (pkm === null || typeof href !== "string") {
+  if (pkm === null) {
     return (
       <a {...props} href={href}>
         {children}
