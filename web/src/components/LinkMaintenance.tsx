@@ -29,6 +29,9 @@ export function LinkMaintenance({
   const [progress, setProgress] = useState<LinkMaintenanceProgress | null>(null);
   const [result, setResult] = useState<LinkMaintenanceResult | null>(null);
   const mountedRef = useRef(true);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRefs = useRef<Partial<Record<ActionKind, HTMLButtonElement | null>>>({});
+  const returnFocusTo = useRef<ActionKind | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -36,6 +39,18 @@ export function LinkMaintenance({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (confirming !== null || running !== null || returnFocusTo.current === null) {
+      return;
+    }
+    const target = returnFocusTo.current;
+    returnFocusTo.current = null;
+    const active = document.activeElement;
+    if (active === null || active === document.body || containerRef.current?.contains(active)) {
+      triggerRefs.current[target]?.focus();
+    }
+  }, [confirming, running]);
 
   const isBusy = running !== null;
   const disabled = !online || isBusy;
@@ -82,7 +97,10 @@ export function LinkMaintenance({
         : null;
 
   return (
-    <div className="space-y-3 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+    <div
+      ref={containerRef}
+      className="space-y-3 border-t border-neutral-200 pt-3 dark:border-neutral-800"
+    >
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-3">
           <span className="min-w-0">
@@ -97,10 +115,14 @@ export function LinkMaintenance({
           </span>
           {confirming !== "convert" && (
             <button
+              ref={(el) => {
+                triggerRefs.current.convert = el;
+              }}
               type="button"
               disabled={disabled}
               title={!online ? "Connect to the internet to run this action." : undefined}
               onClick={() => {
+                returnFocusTo.current = "convert";
                 setResult(null);
                 setConfirming("convert");
               }}
@@ -122,6 +144,7 @@ export function LinkMaintenance({
             <span className="flex shrink-0 gap-1.5">
               <button
                 type="button"
+                autoFocus
                 disabled={isBusy}
                 onClick={() => setConfirming(null)}
                 className="rounded-md px-2 py-1 font-medium hover:bg-amber-100 disabled:opacity-50 dark:hover:bg-amber-900/50"
@@ -132,7 +155,7 @@ export function LinkMaintenance({
                 type="button"
                 disabled={disabled}
                 onClick={() => void runAction("convert")}
-                className="rounded-md bg-amber-600 px-2 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                className="rounded-md bg-amber-700 px-2 py-1 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
               >
                 Convert links
               </button>
@@ -155,10 +178,14 @@ export function LinkMaintenance({
           </span>
           {confirming !== "repair" && (
             <button
+              ref={(el) => {
+                triggerRefs.current.repair = el;
+              }}
               type="button"
               disabled={disabled}
               title={!online ? "Connect to the internet to run this action." : undefined}
               onClick={() => {
+                returnFocusTo.current = "repair";
                 setResult(null);
                 setConfirming("repair");
               }}
@@ -180,6 +207,7 @@ export function LinkMaintenance({
             <span className="flex shrink-0 gap-1.5">
               <button
                 type="button"
+                autoFocus
                 disabled={isBusy}
                 onClick={() => setConfirming(null)}
                 className="rounded-md px-2 py-1 font-medium hover:bg-amber-100 disabled:opacity-50 dark:hover:bg-amber-900/50"
@@ -190,7 +218,7 @@ export function LinkMaintenance({
                 type="button"
                 disabled={disabled}
                 onClick={() => void runAction("repair")}
-                className="rounded-md bg-amber-600 px-2 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                className="rounded-md bg-amber-700 px-2 py-1 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
               >
                 Repair now
               </button>

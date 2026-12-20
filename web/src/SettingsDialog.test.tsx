@@ -1201,5 +1201,111 @@ describe("folder picker", () => {
     expect(within(dialog).getByRole("button", { name: "Convert legacy links" })).toBeDisabled();
     expect(within(dialog).getByRole("button", { name: "Repair links" })).toBeDisabled();
     Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+  });
+
+  it("uses AA-contrast amber confirm buttons in LinkMaintenance", async () => {
+    vault();
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
+    );
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    const confirmConvert = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    const convertConfirm = within(confirmConvert).getByRole("button", { name: "Convert links" });
+    expect(convertConfirm).toHaveClass("bg-amber-700", "hover:bg-amber-800");
+    expect(convertConfirm).not.toHaveClass("bg-amber-600");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Repair links" }));
+    const confirmRepair = within(dialog).getByRole("group", {
+      name: "Confirm repairing attachment links",
+    });
+    const repairConfirm = within(confirmRepair).getByRole("button", { name: "Repair now" });
+    expect(repairConfirm).toHaveClass("bg-amber-700", "hover:bg-amber-800");
+    expect(repairConfirm).not.toHaveClass("bg-amber-600");
+  });
+
+  it("moves focus into LinkMaintenance confirm groups and restores it to the trigger", async () => {
+    vault();
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
+    );
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    const dialog = await openSettingsFromAccount();
+    showSection(dialog, "Vault");
+
+    // Convert: opening confirm moves focus to Cancel instead of dropping to body.
+    const convertTrigger = within(dialog).getByRole("button", { name: "Convert legacy links" });
+    convertTrigger.focus();
+    fireEvent.click(convertTrigger);
+    const confirmConvert = within(dialog).getByRole("group", {
+      name: "Confirm converting legacy attachment links",
+    });
+    const convertCancel = within(confirmConvert).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(convertCancel);
+
+    // Cancelling returns focus to the trigger button.
+    fireEvent.click(convertCancel);
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Convert legacy links" }),
+    );
+
+    // Running convert returns focus to the trigger button once finished.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", {
+          name: "Confirm converting legacy attachment links",
+        }),
+      ).getByRole("button", { name: "Convert links" }),
+    );
+    const status = await within(dialog).findByTestId("link-maintenance-status");
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/No legacy links needed conversion/i);
+    });
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Convert legacy links" }),
+    );
+
+    // Repair: opening confirm moves focus to Cancel, cancel and completion restore Repair links.
+    const repairTrigger = within(dialog).getByRole("button", { name: "Repair links" });
+    repairTrigger.focus();
+    fireEvent.click(repairTrigger);
+    const confirmRepair = within(dialog).getByRole("group", {
+      name: "Confirm repairing attachment links",
+    });
+    const repairCancel = within(confirmRepair).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(repairCancel);
+
+    fireEvent.click(repairCancel);
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Repair links" }),
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Repair links" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", {
+          name: "Confirm repairing attachment links",
+        }),
+      ).getByRole("button", { name: "Repair now" }),
+    );
+    await vi.waitFor(() => {
+      expect(status).toHaveTextContent(/No fallback image links needed repair/i);
+    });
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Repair links" }),
+    );
   });
 });
