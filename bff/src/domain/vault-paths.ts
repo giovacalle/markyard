@@ -11,7 +11,8 @@ export const ACCOUNT_ROOT_ID = "root";
 /** Internal directory reserved for BFF probes and metadata; hidden from user listings and access. */
 export const HIDDEN_DIR_NAME = ".markyard";
 
-const hasControlChar = (s: string): boolean => {
+/** Whether `s` contains any ASCII/C1 control character (`<= 0x1f` or `0x7f..0x9f`). */
+export const hasControlChar = (s: string): boolean => {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
     if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;

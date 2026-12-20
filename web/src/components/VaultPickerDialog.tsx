@@ -18,12 +18,14 @@ import {
   isNameExists,
   setVaultRoot,
 } from "../api";
+import { usesDriveWording, type VaultBackend } from "../capabilities";
 import { validateFolderSetting } from "../settings";
 import { CheckIcon, ChevronIcon, FolderIcon, FolderPlusIcon, LogOutIcon, NotesLogo } from "./icons";
 import { IconTooltip } from "./IconTooltip";
 
-/** My Drive's top level: browsable, and pickable when the whole drive is the vault. */
+/** Account top level: browsable, and pickable when the whole storage root is the vault. */
 const MY_DRIVE = { id: "root", name: "My Drive" } as const;
+const MY_FILES = { id: "root", name: "My files" } as const;
 
 interface Crumb {
   id: string;
@@ -48,20 +50,25 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 /**
- * Browses the user's Google Drive folders and makes the chosen one the vault root
+ * Browses the user's storage folders and makes the chosen one the vault root
  * (`PUT /api/vault/root`). `onPicked` receives the new root once the server accepted it.
  */
 export function VaultPicker({
+  backend,
   currentRootId,
   onPicked,
 }: {
+  backend?: VaultBackend;
   /** The active vault folder, marked in the list. */
   currentRootId?: string;
   onPicked: (root: DriveNode) => void;
 }) {
+  const drive = usesDriveWording(backend);
+  const rootCrumb: Crumb = drive ? MY_DRIVE : MY_FILES;
   const queryClient = useQueryClient();
   const newFolderId = useId();
-  const [trail, setTrail] = useState<Crumb[]>([MY_DRIVE]);
+  const [subTrail, setSubTrail] = useState<Crumb[]>([]);
+  const trail: Crumb[] = [rootCrumb, ...subTrail];
   const [selected, setSelected] = useState<DriveNode | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
@@ -104,7 +111,7 @@ export function VaultPicker({
   const busy = pick.isPending || create.isPending;
 
   const navigate = (nextTrail: Crumb[]) => {
-    setTrail(nextTrail);
+    setSubTrail(nextTrail.slice(1));
     setSelected(null);
     setNewFolderOpen(false);
     setNewFolderError(null);
@@ -181,7 +188,10 @@ export function VaultPicker({
         {folders.isError && (
           <div className="flex items-center justify-between gap-2 px-2.5 py-2 text-sm">
             <span role="alert" className="text-red-600 dark:text-red-400">
-              {errorMessage(folders.error, "Unable to load your Drive folders.")}
+              {errorMessage(
+                folders.error,
+                drive ? "Unable to load your Drive folders." : "Unable to load your folders.",
+              )}
             </span>
             <button
               type="button"
@@ -336,11 +346,13 @@ export function VaultPicker({
 /** "Change vault…" from Settings. */
 export function VaultPickerDialog({
   open,
+  backend,
   currentRootId,
   onClose,
   onPicked,
 }: {
   open: boolean;
+  backend?: VaultBackend;
   currentRootId?: string;
   onClose: () => void;
   onPicked: (root: DriveNode) => void;
@@ -348,6 +360,7 @@ export function VaultPickerDialog({
   if (!open) {
     return null;
   }
+  const drive = usesDriveWording(backend);
   return (
     <Dialog
       open
@@ -362,10 +375,12 @@ export function VaultPickerDialog({
         <div className="mb-3 space-y-1">
           <DialogTitle className="text-base font-semibold">Choose vault folder</DialogTitle>
           <DialogDescription className="text-sm text-neutral-500 dark:text-neutral-400">
-            Pick the Google Drive folder that holds your notes, or use My Drive itself.
+            {drive
+              ? "Pick the Google Drive folder that holds your notes, or use My Drive itself."
+              : "Pick the folder that holds your notes, or use My files itself."}
           </DialogDescription>
         </div>
-        <VaultPicker currentRootId={currentRootId} onPicked={onPicked} />
+        <VaultPicker backend={backend} currentRootId={currentRootId} onPicked={onPicked} />
         <div className="mt-3 flex justify-end">
           <DialogClose
             type="button"
@@ -381,18 +396,21 @@ export function VaultPickerDialog({
 
 /** Full-page first run: a signed-in account without a vault picks or creates its folder. */
 export function VaultOnboarding({
+  backend,
   email,
   name,
   signingOut,
   onSignOut,
   onPicked,
 }: {
+  backend?: VaultBackend;
   email: string;
   name?: string;
   signingOut: boolean;
   onSignOut: () => void;
   onPicked: (root: DriveNode) => void;
 }) {
+  const drive = usesDriveWording(backend);
   const displayName = name?.trim() || undefined;
   return (
     <main className="flex min-h-dvh flex-col bg-neutral-50 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
@@ -425,10 +443,11 @@ export function VaultOnboarding({
             Choose your vault folder
           </h1>
           <p className="mt-1 mb-4 text-sm text-neutral-500 dark:text-neutral-400">
-            Your notes live in a Google Drive folder. Pick an existing folder, use My Drive itself,
-            or create a new one.
+            {drive
+              ? "Your notes live in a Google Drive folder. Pick an existing folder, use My Drive itself, or create a new one."
+              : "Your notes live in a folder in your storage. Pick an existing folder, use My files itself, or create a new one."}
           </p>
-          <VaultPicker onPicked={onPicked} />
+          <VaultPicker backend={backend} onPicked={onPicked} />
         </section>
       </div>
     </main>

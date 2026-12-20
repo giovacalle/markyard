@@ -18,7 +18,6 @@ import { isLiveFolderItem, nodeOf } from "../domain/vault.ts";
 import { VaultStore, type StoreFailure } from "./ports.ts";
 
 export const MY_DRIVE = "root";
-const MY_DRIVE_NAME = "My Drive";
 const BAD_BODY = 'The request body must be JSON with a "name" and an optional "parentId".';
 const NAME_TAKEN = "An item with this name already exists in this folder.";
 
@@ -27,14 +26,15 @@ export interface FolderListing {
   readonly folders: ReadonlyArray<Node>;
 }
 
-/** The `{id, name}` of a picker parent: My Drive as is, any other id a live folder (else 404). */
+/** The `{id, name}` of a picker parent: the account root as is, any other id a live folder (else 404). */
 const pickerParent = (
   id: string,
 ): Effect.Effect<{ id: string; name: string }, StoreFailure, VaultStore> =>
   Effect.gen(function* () {
-    if (id === MY_DRIVE) return { id: MY_DRIVE, name: MY_DRIVE_NAME };
+    const store = yield* VaultStore;
+    if (id === MY_DRIVE) return { id: MY_DRIVE, name: store.accountRootName };
     if (!isValidId(id)) return yield* Effect.fail(notFound());
-    const folder = yield* (yield* VaultStore).getItem(id);
+    const folder = yield* store.getItem(id);
     return isLiveFolderItem(folder)
       ? { id: folder.id, name: folder.name }
       : yield* Effect.fail(notFound());

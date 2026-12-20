@@ -88,6 +88,11 @@ describe("vault onboarding", () => {
     const onboarding = await screen.findByRole("region", { name: "Choose your vault folder" });
     expect(screen.getByText("New User (new@example.com)")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(
+      within(onboarding).getByText(
+        "Your notes live in a Google Drive folder. Pick an existing folder, use My Drive itself, or create a new one.",
+      ),
+    ).toBeInTheDocument();
     // My Drive itself can be the vault.
     expect(within(onboarding).getByRole("button", { name: "Use “My Drive”" })).toBeEnabled();
 
@@ -170,6 +175,73 @@ describe("vault onboarding", () => {
     expect(picks).toEqual([{ folderId: "root" }]);
     expect(screen.queryByRole("region", { name: "Choose your vault folder" })).toBeNull();
   });
+
+  it("uses Drive fallback wording when loading folders fails on Drive", async () => {
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({
+          email: "new@example.com",
+          name: "New User",
+          needsVaultSetup: true,
+          backend: "drive",
+        }),
+      ),
+      http.get("/api/drive/folders", () =>
+        HttpResponse.json({ code: "upstream_error", message: "" }, { status: 500 }),
+      ),
+    );
+    render(<App />);
+
+    const onboarding = await screen.findByRole("region", { name: "Choose your vault folder" });
+    expect(await within(onboarding).findByRole("alert")).toHaveTextContent(
+      "Unable to load your Drive folders.",
+    );
+  });
+
+  it("uses neutral wording for an S3 vault-less account", async () => {
+    let attempts = 0;
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({
+          email: "new@example.com",
+          name: "New User",
+          needsVaultSetup: true,
+          backend: "s3",
+        }),
+      ),
+      http.get("/api/drive/folders", () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json({ code: "upstream_error", message: "" }, { status: 500 });
+        }
+        return HttpResponse.json({
+          parent: { id: "root", name: "My files" },
+          folders: [node("work-id", "Work", "folder")],
+        });
+      }),
+    );
+    render(<App />);
+
+    const onboarding = await screen.findByRole("region", { name: "Choose your vault folder" });
+    expect(
+      within(onboarding).getByText(
+        "Your notes live in a folder in your storage. Pick an existing folder, use My files itself, or create a new one.",
+      ),
+    ).toBeInTheDocument();
+    const path = within(onboarding).getByRole("navigation", { name: "Folder path" });
+    expect(within(path).getByText("My files")).toHaveAttribute("aria-current", "location");
+    expect(within(onboarding).getByRole("button", { name: "Use “My files”" })).toBeEnabled();
+    expect(await within(onboarding).findByRole("alert")).toHaveTextContent(
+      "Unable to load your folders.",
+    );
+    expect(onboarding.textContent).not.toMatch(/Google Drive|My Drive/i);
+
+    fireEvent.click(within(onboarding).getByRole("button", { name: "Retry" }));
+    expect(
+      await within(onboarding).findByRole("listbox", { name: "Folders in My files" }),
+    ).toBeInTheDocument();
+    expect(onboarding.textContent).not.toMatch(/Google Drive|My Drive/i);
+  });
 });
 
 describe("changing vault from Settings", () => {
@@ -210,6 +282,11 @@ describe("changing vault from Settings", () => {
     fireEvent.click(within(settings).getByRole("button", { name: "Change vault…" }));
 
     const picker = await screen.findByRole("dialog", { name: "Choose vault folder" });
+    expect(
+      within(picker).getByText(
+        "Pick the Google Drive folder that holds your notes, or use My Drive itself.",
+      ),
+    ).toBeInTheDocument();
     const oldRow = await within(picker).findByRole("option", { name: /^Old vault/ });
     expect(within(oldRow).getByText("Current vault")).toBeInTheDocument();
     fireEvent.click(within(picker).getByRole("button", { name: "Open Work" }));
@@ -222,5 +299,43 @@ describe("changing vault from Settings", () => {
     expect(screen.queryByRole("dialog", { name: "Choose vault folder" })).toBeNull();
     await vi.waitFor(() => expect(new URLSearchParams(location.search).get("file")).toBeNull());
     expect(screen.queryByRole("heading", { name: "Old" })).toBeNull();
+  });
+
+  it("uses neutral wording in the S3 change-vault dialog", async () => {
+    server.use(
+      http.get("/api/session", () =>
+        HttpResponse.json({ email: "owner@example.com", backend: "s3" }),
+      ),
+      http.get("/api/root", () => HttpResponse.json(node("old-id", "Old vault", "folder"))),
+      http.get("/api/folders/old-id/children", () =>
+        HttpResponse.json({ nodes: [node("old-note", "old.md", "markdown")] }),
+      ),
+      http.get("/api/drive/folders", () =>
+        HttpResponse.json({
+          parent: { id: "root", name: "My files" },
+          folders: [node("old-id", "Old vault", "folder")],
+        }),
+      ),
+    );
+    render(<App />);
+
+    await screen.findByRole("treeitem", { name: /old\.md/ });
+    fireEvent.click(screen.getByRole("button", { name: /Account:/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const settings = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.click(within(settings).getByRole("tab", { name: "Vault" }));
+    fireEvent.click(within(settings).getByRole("button", { name: "Change vault…" }));
+
+    const picker = await screen.findByRole("dialog", { name: "Choose vault folder" });
+    expect(
+      within(picker).getByText("Pick the folder that holds your notes, or use My files itself."),
+    ).toBeInTheDocument();
+    const path = within(picker).getByRole("navigation", { name: "Folder path" });
+    expect(within(path).getByText("My files")).toHaveAttribute("aria-current", "location");
+    expect(within(picker).getByRole("button", { name: "Use “My files”" })).toBeEnabled();
+    expect(
+      await within(picker).findByRole("listbox", { name: "Folders in My files" }),
+    ).toBeInTheDocument();
+    expect(picker.textContent).not.toMatch(/Google Drive|My Drive/i);
   });
 });

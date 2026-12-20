@@ -57,7 +57,7 @@ export const S3_SESSION_FIELDS = {
     revisions: false,
     thumbnails: false,
     fullTextSearch: false,
-    tags: false,
+    tags: true,
     trash: false,
     changes: "snapshot",
   },

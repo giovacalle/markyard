@@ -30,11 +30,13 @@ import { isValidId } from "../domain/drive.ts";
 import {
   driveUnreachable,
   invalidRequest,
+  lengthRequired,
   notFound,
   notImplemented,
   tooLarge,
   type Forbidden,
   type InvalidRequest,
+  type LengthRequired,
   type NameExists,
   type NotImplemented,
   type TooLarge,
@@ -172,10 +174,15 @@ export const uploadAttachment = (
   contentType: string | null,
   filename: string | null,
   body: SaveBody,
-): Effect.Effect<Attachment, AttachmentFailure | NameExists, VaultStore | Entropy> =>
+): Effect.Effect<
+  Attachment,
+  AttachmentFailure | NameExists | LengthRequired,
+  VaultStore | Entropy
+> =>
   Effect.gen(function* () {
     const mimeType = imageMimeOf(contentType);
     if (mimeType === undefined) return yield* Effect.fail(invalidRequest(NOT_AN_IMAGE));
+    const store = yield* VaultStore;
     let upload: UploadBody;
     let length: number;
     if (body.contentLength !== undefined) {
@@ -185,6 +192,7 @@ export const uploadAttachment = (
       upload = { stream: body.stream, length: body.contentLength };
       length = body.contentLength;
     } else {
+      if (store.uploadNeedsContentLength) return yield* Effect.fail(lengthRequired());
       const bytes =
         body.stream === null
           ? new Uint8Array(0)
@@ -196,7 +204,7 @@ export const uploadAttachment = (
     }
     const name = attachmentName(filename, mimeType, yield* (yield* Entropy).nowSeconds);
     const folderId = yield* attachmentsFolder(location);
-    const created = yield* (yield* VaultStore).uploadBlob(folderId, name, mimeType, upload);
+    const created = yield* store.uploadBlob(folderId, name, mimeType, upload);
     if (!isValidId(created.id)) return yield* Effect.fail(driveUnreachable());
     return {
       id: created.id,
@@ -357,7 +365,12 @@ export const renameAttachment = (
     if (finalName === record.name) return toAttachmentItem(record, mimeType);
     const updated = yield* store.updateNote(record.id, { name: finalName });
     return toAttachmentItem(
-      { ...record, name: updated.node.name, modifiedTime: updated.node.modifiedTime },
+      {
+        ...record,
+        id: updated.node.id,
+        name: updated.node.name,
+        modifiedTime: updated.node.modifiedTime,
+      },
       mimeType,
     );
   });

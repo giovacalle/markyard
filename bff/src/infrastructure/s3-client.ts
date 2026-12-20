@@ -418,6 +418,40 @@ export const getObject = (
     return res.body;
   });
 
+export interface ObjectTextWithEtag {
+  readonly text: string;
+  readonly etag: string;
+}
+
+/**
+ * Fetches a bounded UTF-8 text object together with its ETag (used for small metadata sidecars).
+ * Answers `undefined` when the key does not exist (404).
+ */
+export const getObjectTextWithEtag = (
+  config: S3Config,
+  key: string,
+  maxBytes: number,
+): Effect.Effect<ObjectTextWithEtag | undefined, StoreFailure, S3R> =>
+  Effect.gen(function* () {
+    const signed = yield* signS3Request(config, { method: "GET", key });
+    const res = yield* sendRequest(
+      new Request(signed.url, { method: "GET", headers: signed.headers }),
+    );
+    if (res.status === 404) {
+      discard(res);
+      return undefined;
+    }
+    if (!res.ok) return yield* mapS3Failure(res);
+    const etag = normalizeEtag(res.headers.get("etag"));
+    if (etag === undefined) {
+      discard(res);
+      return yield* Effect.fail(s3Unreachable());
+    }
+    const text = yield* readBoundedText(res, maxBytes);
+    if (text === undefined) return yield* Effect.fail(s3Unreachable());
+    return { text, etag };
+  });
+
 export interface PutOptions {
   readonly contentType?: string;
   readonly ifMatch?: string;
@@ -491,7 +525,7 @@ export const putObjectIfMatch = (
 export const putObjectIfNoneMatch = (
   config: S3Config,
   key: string,
-  body: Uint8Array,
+  body: UploadBody,
   contentType: string,
   collisionMessage: string,
 ): Effect.Effect<string, StoreFailure | NameExists, S3R> =>

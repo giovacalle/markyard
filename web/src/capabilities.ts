@@ -31,6 +31,11 @@ export function capabilitiesOf(
   return session?.capabilities ?? DEFAULT_CAPABILITIES;
 }
 
+/** Whether UI copy should name Google Drive (`true` for `"drive"` or when `backend` is omitted). */
+export function usesDriveWording(backend?: VaultBackend): boolean {
+  return backend === undefined || backend === "drive";
+}
+
 export const CapabilitiesContext = createContext<VaultCapabilities>(DEFAULT_CAPABILITIES);
 
 export function useCapabilities(): VaultCapabilities {
