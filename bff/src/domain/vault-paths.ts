@@ -99,14 +99,25 @@ export const isValidTrashFolderName = (candidate: string, baseName: string): boo
 };
 
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const FOLDER_CLAIM_RE = /^([A-Za-z0-9_-]{8,64})\.([0-9a-f]{32})$/;
 
-/** Validates a per-operation `Idempotency-Key` header or folder destination claim token. */
+/** Validates a per-operation `Idempotency-Key` header. */
 export const isValidIdempotencyKey = (value: string): boolean => IDEMPOTENCY_KEY_RE.test(value);
+
+/** Parses a source-bound folder claim `<key>.<32-hex-source-hash>`, or returns `undefined`. */
+const parseFolderClaim = (
+  value: string,
+): { readonly key: string; readonly sourceHash: string } | undefined => {
+  const match = FOLDER_CLAIM_RE.exec(value);
+  if (match === null) return undefined;
+  return { key: match[1]!, sourceHash: match[2]! };
+};
 
 export interface FolderBatchCursor {
   readonly destRel: string;
   readonly processed: number;
   readonly claim: string;
+  readonly key: string;
 }
 
 /** Encodes an opaque continuation cursor for a batched S3 folder operation. */
@@ -131,8 +142,10 @@ export const decodeFolderCursor = (raw: string): FolderBatchCursor | undefined =
   const c = record["c"];
   if (typeof d !== "string" || !isValidRelativePath(d)) return undefined;
   if (typeof p !== "number" || !Number.isInteger(p) || p < 0) return undefined;
-  if (typeof c !== "string" || !isValidIdempotencyKey(c)) return undefined;
-  return { destRel: d, processed: p, claim: c };
+  if (typeof c !== "string") return undefined;
+  const parsedClaim = parseFolderClaim(c);
+  if (parsedClaim === undefined) return undefined;
+  return { destRel: d, processed: p, claim: c, key: parsedClaim.key };
 };
 
 /** Encodes a validated relative path into its opaque base64url ID. */

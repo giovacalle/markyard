@@ -36,6 +36,7 @@ import {
   type SidecarEntry,
 } from "../domain/attachments.ts";
 import { kindOf } from "../domain/drive.ts";
+import { hex, utf8 } from "../domain/encoding.ts";
 import {
   conditionalWritesUnsupported,
   conflict,
@@ -59,7 +60,6 @@ import {
   HIDDEN_DIR_NAME,
   isHiddenPath,
   isHiddenSegment,
-  isValidIdempotencyKey,
   isValidTrashFolderName,
   joinRelPath,
   parentIdOfRelPath,
@@ -87,6 +87,7 @@ const TRASH_CALLER_OVERHEAD_CALLS = 3;
 // Reserve room to claim a fresh `.trash/` slot (up to 3 raced PUT+HEAD pairs or 5 PUTs).
 const TRASH_CLAIM_RESERVE = 6;
 const CLAIM_META_KEY = "markyard-claim";
+const SOURCE_HASH_BYTES = 16;
 const MAX_TRASH_CLAIM_ATTEMPTS = 5;
 const NAME_TAKEN = "An item with this name already exists in this folder.";
 const INVALID_CURSOR = "Invalid continuation cursor.";
@@ -125,6 +126,12 @@ const nowIso: Effect.Effect<string, never, Entropy> = Effect.map(
 
 const resolvedBlobMime = (name: string, contentType: string | undefined): string =>
   imageMimeOf(contentType) ?? imageMimeOfName(name) ?? contentType ?? NON_NATIVE_FILE_MIME;
+
+/** Binds an op key to the account-relative source path as `<key>.<16-byte SHA-256 hex>`. */
+const folderClaim = (key: string, sourceRel: string): Effect.Effect<string> =>
+  Effect.promise(() => crypto.subtle.digest("SHA-256", utf8(sourceRel) as BufferSource)).pipe(
+    Effect.map((digest) => `${key}.${hex(new Uint8Array(digest, 0, SOURCE_HASH_BYTES))}`),
+  );
 
 /** Builds an S3-backed `VaultStore` confined to `email`'s prefix, with zero upstream I/O up front. */
 export const s3VaultStore = (
@@ -810,12 +817,6 @@ export const s3VaultStore = (
       updateFolder: (id, change, options) =>
         run(
           Effect.gen(function* () {
-            if (
-              options?.idempotencyKey !== undefined &&
-              !isValidIdempotencyKey(options.idempotencyKey)
-            ) {
-              return yield* Effect.fail(invalidRequest(BAD_IDEMPOTENCY_KEY));
-            }
             const { prefix: acctPrefix, relPath: sourceRel } = yield* resolveNonRoot(id);
             const newName = change.name ?? baseNameOfRelPath(sourceRel);
             const destParentRel =
@@ -834,11 +835,12 @@ export const s3VaultStore = (
               ) {
                 return yield* Effect.fail(notFound());
               }
+              const expectedClaim = yield* folderClaim(options.idempotencyKey, sourceRel);
               const destPrefix = `${acctPrefix}${destRel}/`;
               const destMarker = yield* headOrUndefined(destPrefix);
               if (
                 destMarker !== undefined &&
-                destMarker.metadata[CLAIM_META_KEY] === options.idempotencyKey
+                destMarker.metadata[CLAIM_META_KEY] === expectedClaim
               ) {
                 yield* S3.putObject(config, destPrefix, new Uint8Array(0), NON_NATIVE_FILE_MIME);
                 return {
@@ -859,7 +861,10 @@ export const s3VaultStore = (
 
             if (options?.cursor === undefined) {
               const hasClientKey = options?.idempotencyKey !== undefined;
-              const claim = options?.idempotencyKey ?? crypto.randomUUID();
+              const claim = yield* folderClaim(
+                options?.idempotencyKey ?? crypto.randomUUID(),
+                sourceRel,
+              );
               const destKey = `${acctPrefix}${destRel}`;
               const destPrefix = `${destKey}/`;
               const [existingFile, destHasObjects] = yield* Effect.all([
@@ -909,8 +914,12 @@ export const s3VaultStore = (
             if (decoded === undefined || decoded.destRel !== destRel) {
               return yield* Effect.fail(invalidRequest(INVALID_CURSOR));
             }
-            if (options.idempotencyKey !== undefined && options.idempotencyKey !== decoded.claim) {
+            if (options.idempotencyKey !== undefined && options.idempotencyKey !== decoded.key) {
               return yield* Effect.fail(invalidRequest(BAD_IDEMPOTENCY_KEY));
+            }
+            const expectedClaim = yield* folderClaim(decoded.key, sourceRel);
+            if (decoded.claim !== expectedClaim) {
+              return yield* Effect.fail(nameExists(NAME_TAKEN));
             }
 
             const step = yield* runFolderBatch(
@@ -918,7 +927,7 @@ export const s3VaultStore = (
               sourceRel,
               destRel,
               decoded.processed,
-              decoded.claim,
+              expectedClaim,
             );
             if (!step.done) return step;
             return {
@@ -936,12 +945,6 @@ export const s3VaultStore = (
       trash: (id, options) =>
         run(
           Effect.gen(function* () {
-            if (
-              options?.idempotencyKey !== undefined &&
-              !isValidIdempotencyKey(options.idempotencyKey)
-            ) {
-              return yield* Effect.fail(invalidRequest(BAD_IDEMPOTENCY_KEY));
-            }
             const { prefix: acctPrefix, relPath } = yield* resolveNonRoot(id);
             const rootRel = resolveRootRel(options?.rootFolderId);
             const desiredRel = trashRelPath(relPath, rootRel);
@@ -957,18 +960,19 @@ export const s3VaultStore = (
               ) {
                 return yield* Effect.fail(invalidRequest(INVALID_CURSOR));
               }
-              if (
-                options.idempotencyKey !== undefined &&
-                options.idempotencyKey !== decoded.claim
-              ) {
+              if (options.idempotencyKey !== undefined && options.idempotencyKey !== decoded.key) {
                 return yield* Effect.fail(invalidRequest(BAD_IDEMPOTENCY_KEY));
+              }
+              const expectedClaim = yield* folderClaim(decoded.key, relPath);
+              if (decoded.claim !== expectedClaim) {
+                return yield* Effect.fail(nameExists(NAME_TAKEN));
               }
               const step = yield* runFolderBatch(
                 acctPrefix,
                 relPath,
                 decoded.destRel,
                 decoded.processed,
-                decoded.claim,
+                expectedClaim,
               );
               return step.done ? { done: true as const, value: undefined } : step;
             }
@@ -980,6 +984,7 @@ export const s3VaultStore = (
               if (options.idempotencyKey === undefined) {
                 return yield* Effect.fail(notFound());
               }
+              const expectedClaim = yield* folderClaim(options.idempotencyKey, relPath);
               let callsUsed = TRASH_CALLER_OVERHEAD_CALLS;
               const { names: taken, calls: listCalls } = yield* listDirectNamesCounted(
                 acctPrefix,
@@ -996,10 +1001,7 @@ export const s3VaultStore = (
                 callsUsed += 1;
                 const candidatePrefix = `${acctPrefix}${candidateRel}/`;
                 const marker = yield* headOrUndefined(candidatePrefix);
-                if (
-                  marker !== undefined &&
-                  marker.metadata[CLAIM_META_KEY] === options.idempotencyKey
-                ) {
+                if (marker !== undefined && marker.metadata[CLAIM_META_KEY] === expectedClaim) {
                   yield* S3.putObject(
                     config,
                     candidatePrefix,
@@ -1039,7 +1041,10 @@ export const s3VaultStore = (
             // atomically claim a fresh slot. An orphan empty slot inside hidden `.trash/` is
             // acceptable when budget prevents probing every candidate.
             const hasClientKey = options?.idempotencyKey !== undefined;
-            const claim = options?.idempotencyKey ?? crypto.randomUUID();
+            const claim = yield* folderClaim(
+              options?.idempotencyKey ?? crypto.randomUUID(),
+              relPath,
+            );
             const { names: taken, calls: listCalls } = yield* listDirectNamesCounted(
               acctPrefix,
               trashParent,

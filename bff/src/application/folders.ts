@@ -59,6 +59,23 @@ const liveFolder = (id: string) =>
     return isLiveFolderItem(file) ? file : yield* Effect.fail(notFound());
   });
 
+/**
+ * The folder `id`, or `undefined` when it is already gone on an idempotent replay against a store
+ * whose destination marker tracks the operation claim.
+ */
+const liveFolderOrMissing = (
+  store: VaultStoreService,
+  id: string,
+  idempotencyKey: string | undefined,
+) =>
+  liveFolder(id).pipe(
+    Effect.catch((err) =>
+      err instanceof NotFound && store.atomicFolderDestination && idempotencyKey !== undefined
+        ? Effect.succeed(undefined)
+        : Effect.fail(err),
+    ),
+  );
+
 /** `GET /api/root`: the account's vault root folder as a node, whatever it is. */
 export const root = (rootFolderId: string): FolderEffect<Node> =>
   Effect.gen(function* () {
@@ -120,13 +137,7 @@ export const update = (
         { cursor, idempotencyKey },
       );
     }
-    const folder = yield* liveFolder(id).pipe(
-      Effect.catch((err) =>
-        err instanceof NotFound && store.atomicFolderDestination && idempotencyKey !== undefined
-          ? Effect.succeed(undefined)
-          : Effect.fail(err),
-      ),
-    );
+    const folder = yield* liveFolderOrMissing(store, id, idempotencyKey);
     if (folder === undefined) {
       const path = yield* pathToRoot(rootFolderId, patch.parentId);
       if (path.includes(id)) return yield* Effect.fail(invalidMove(CYCLE));
@@ -160,13 +171,7 @@ const rename = (
     if (cursor !== undefined) {
       return yield* store.updateFolder(id, { name }, { cursor, idempotencyKey });
     }
-    const folder = yield* liveFolder(id).pipe(
-      Effect.catch((err) =>
-        err instanceof NotFound && store.atomicFolderDestination && idempotencyKey !== undefined
-          ? Effect.succeed(undefined)
-          : Effect.fail(err),
-      ),
-    );
+    const folder = yield* liveFolderOrMissing(store, id, idempotencyKey);
     if (folder === undefined) {
       return yield* store.updateFolder(id, { name }, { idempotencyKey, sourceMissing: true });
     }
@@ -198,18 +203,11 @@ export const remove = (
     const store = yield* VaultStore;
     yield* validateIdempotencyKey(store, idempotencyKey);
     if (cursor === undefined) {
-      const sourceFound = yield* liveFolder(id).pipe(
-        Effect.as(true),
-        Effect.catch((err) =>
-          err instanceof NotFound && store.atomicFolderDestination && idempotencyKey !== undefined
-            ? Effect.succeed(false)
-            : Effect.fail(err),
-        ),
-      );
+      const folder = yield* liveFolderOrMissing(store, id, idempotencyKey);
       return yield* store.trash(id, {
         rootFolderId,
         idempotencyKey,
-        ...(sourceFound ? {} : { sourceMissing: true }),
+        ...(folder === undefined ? { sourceMissing: true } : {}),
       });
     }
     return yield* store.trash(id, { rootFolderId, cursor, idempotencyKey });
