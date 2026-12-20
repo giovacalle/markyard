@@ -40,7 +40,7 @@ Every host must send **exactly one** `Content-Security-Policy` header equal to `
 
 ### Service worker cache isolation
 
-`web/src/sw-source.ts` precaches `/plugin-sandbox/` (never `/plugin-sandbox/index.html`, which Cloudflare redirects) and the hashed runtime asset `/assets/plugin-sandbox-<hash>.js` (failing the build if missing). Navigations matching `/plugin-sandbox/` use their own cache key and offline fallback instead of writing to `/index.html`, preventing a sandbox navigation from poisoning the cached app shell.
+`web/src/sw-source.ts` precaches `/plugin-sandbox/` (never `/plugin-sandbox/index.html`, which Cloudflare redirects) and the hashed runtime asset `/assets/plugin-sandbox-<hash>.js` (failing the build if missing). Navigations matching `/plugin-sandbox/` use their own cache key and offline fallback instead of writing to `/index.html`, preventing a sandbox navigation from poisoning the cached app shell. This is a defensive guard for the app's own requests: browsers do not send the opaque-origin sandbox iframe's navigation through the service worker at all, so this precache does not make plugins work offline (see **Offline rendering limitation** below).
 
 ## Approval model and settings
 
