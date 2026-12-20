@@ -41,7 +41,7 @@ const MARKDOWN_MIME = "text/markdown; charset=utf-8";
 const PROBE_NAME = "conditional-write-probe";
 const PROBE_WRONG_ETAG_A = '"00000000000000000000000000000000"';
 const PROBE_WRONG_ETAG_B = '"11111111111111111111111111111111"';
-const MY_DRIVE_NAME = "My Drive";
+const ACCOUNT_ROOT_NAME = "My files";
 
 export const S3_CAPABILITIES: VaultCapabilities = {
   revisions: false,
@@ -57,7 +57,7 @@ const byName = (a: VaultItem, b: VaultItem): number =>
 
 const rootItem: VaultItem = {
   id: ACCOUNT_ROOT_ID,
-  name: MY_DRIVE_NAME,
+  name: ACCOUNT_ROOT_NAME,
   kind: "folder",
   modifiedTime: S3.EPOCH_ISO,
   parents: [],
@@ -199,6 +199,7 @@ export const s3VaultStore = (
 
     return {
       capabilities: S3_CAPABILITIES,
+      accountRootName: ACCOUNT_ROOT_NAME,
       selfTest: selfTestImpl,
 
       getItem: (id) =>

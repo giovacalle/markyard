@@ -994,6 +994,7 @@ function SessionContent({
   if (session?.needsVaultSetup === true) {
     return (
       <VaultOnboarding
+        backend={session.backend}
         email={session.email}
         name={session.name}
         signingOut={signOutMutation.isPending}
@@ -1803,6 +1804,7 @@ function SessionContent({
             <SettingsDialog
               open={settingsOpen}
               onClose={() => setSettingsOpen(false)}
+              backend={session.backend}
               vaultName={rootQuery.data?.name}
               onChangeVault={() => {
                 setSettingsOpen(false);
@@ -1820,6 +1822,7 @@ function SessionContent({
 
             <VaultPickerDialog
               open={vaultPickerOpen}
+              backend={session.backend}
               currentRootId={rootQuery.data?.id}
               onClose={() => setVaultPickerOpen(false)}
               onPicked={handleVaultPicked}

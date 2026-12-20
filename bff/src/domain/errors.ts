@@ -121,10 +121,12 @@ export const stateStoreUnreachable = (): UpstreamError =>
   });
 
 /** The account has no vault folder of its own and the instance configures none. */
-export const vaultNotConfigured = (): InvalidRequest =>
+export const vaultNotConfigured = (drive = true): InvalidRequest =>
   new InvalidRequest({
     code: "vault_not_configured",
-    message: "No Google Drive vault folder is selected yet.",
+    message: drive
+      ? "No Google Drive vault folder is selected yet."
+      : "No vault folder is selected yet.",
   });
 
 /** An S3 call failed in a way the web app can only retry (including credential errors). */

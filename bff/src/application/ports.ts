@@ -163,6 +163,8 @@ export type StoreFailure =
  */
 export interface VaultStoreService {
   readonly capabilities: VaultCapabilities;
+  /** Display name for the account root folder (`"My Drive"` on Drive, `"My files"` on S3). */
+  readonly accountRootName: string;
   /** Optional backend probe run before selecting a vault root (for example S3 `If-Match` check). */
   readonly selfTest?: Effect.Effect<void, StoreFailure>;
   readonly getItem: (id: string) => Effect.Effect<VaultItem, StoreFailure>;

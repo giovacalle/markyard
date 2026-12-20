@@ -16,6 +16,7 @@ import {
 import { parseJson, type AnySession } from "../domain/session.ts";
 import { isLiveFolderItem, nodeOf } from "../domain/vault.ts";
 import { resealSession } from "./auth.ts";
+import type { VaultBackend } from "./config.ts";
 import {
   CookieSealer,
   Entropy,
@@ -30,9 +31,12 @@ export const effectiveRootFolderId = (session: AnySession): string | undefined =
   session.rootFolderId;
 
 /** The vault root of a route that needs one, or 400 `vault_not_configured`. */
-export const requireVaultRoot = (session: AnySession): Effect.Effect<string, InvalidRequest> =>
+export const requireVaultRoot = (
+  session: AnySession,
+  vaultBackend: VaultBackend = "drive",
+): Effect.Effect<string, InvalidRequest> =>
   session.rootFolderId === undefined
-    ? Effect.fail(vaultNotConfigured())
+    ? Effect.fail(vaultNotConfigured(vaultBackend === "drive"))
     : Effect.succeed(session.rootFolderId);
 
 /**

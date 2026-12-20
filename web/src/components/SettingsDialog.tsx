@@ -26,6 +26,7 @@ import {
   inspectAttachmentsMove,
   mayHaveAttachmentsToMove,
 } from "../attachmentsMove";
+import { usesDriveWording, type VaultBackend } from "../capabilities";
 import { useCustomCssStatus } from "../customCss";
 import { useOptionalOpsQueue } from "../opsQueue";
 import {
@@ -273,6 +274,7 @@ const VIEW_TOGGLES: readonly { key: ViewPrefKey; label: string; description: str
 export function SettingsDialog({
   open,
   onClose,
+  backend,
   vaultName,
   onChangeVault,
   theme,
@@ -285,6 +287,7 @@ export function SettingsDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  backend?: VaultBackend;
   /** The active vault folder's name, when known. */
   vaultName?: string;
   onChangeVault: () => void;
@@ -337,6 +340,7 @@ export function SettingsDialog({
           </Tooltip>
         </div>
         <SettingsBody
+          backend={backend}
           vaultName={vaultName}
           onChangeVault={onChangeVault}
           theme={theme}
@@ -421,6 +425,7 @@ function useAttachmentsMoveOffer(saved: string): {
 }
 
 function SettingsBody({
+  backend,
   vaultName,
   onChangeVault,
   theme,
@@ -431,6 +436,7 @@ function SettingsBody({
   pendingSyncCount,
   onClearCache,
 }: Omit<Parameters<typeof SettingsDialog>[0], "open" | "onClose">) {
+  const storageLabel = usesDriveWording(backend) ? "Drive" : "storage";
   const settings = useSettings();
   const customCssStatus = useCustomCssStatus();
   const viewPrefs = useViewPrefs();
@@ -510,7 +516,7 @@ function SettingsBody({
           disabled={pendingSyncCount > 0}
           title={
             pendingSyncCount > 0
-              ? "Wait until every note is saved to Drive before changing vault."
+              ? `Wait until every note is saved to ${storageLabel} before changing vault.`
               : undefined
           }
           onClick={onChangeVault}
@@ -628,8 +634,8 @@ function SettingsBody({
             </span>
             <span className="block text-xs text-neutral-500 dark:text-neutral-400">
               {pendingSyncCount > 0
-                ? "Wait until every note is saved to Drive before clearing."
-                : "Cached folders and notes on this device; reloaded from Drive."}
+                ? `Wait until every note is saved to ${storageLabel} before clearing.`
+                : `Cached folders and notes on this device; reloaded from ${storageLabel}.`}
             </span>
           </span>
           {!confirmingClear && (
@@ -654,7 +660,7 @@ function SettingsBody({
             aria-label="Confirm clearing the local cache"
             className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
           >
-            <span>Clear the cache and reload the vault from Drive?</span>
+            <span>{`Clear the cache and reload the vault from ${storageLabel}?`}</span>
             <span className="flex shrink-0 gap-1.5">
               <button
                 type="button"

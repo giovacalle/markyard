@@ -85,7 +85,8 @@ export const signedInSession = Effect.flatMap(cookieHeader, authorized);
  */
 export const vaultAccess = Effect.gen(function* () {
   const session = yield* signedInSession;
-  const rootFolderId = yield* requireVaultRoot(session);
+  const { vaultBackend } = yield* AppConfig;
+  const rootFolderId = yield* requireVaultRoot(session, vaultBackend);
   return { session, rootFolderId };
 });
 
