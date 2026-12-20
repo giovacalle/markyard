@@ -29,7 +29,7 @@ import {
   type DriveNode,
   type Revision,
 } from "../api";
-import { useCapabilities } from "../capabilities";
+import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import {
   extractFrontmatterTags,
@@ -847,6 +847,7 @@ function DocumentSession({
   onRetry: OnRetry;
 }) {
   const queryClient = useQueryClient();
+  const backend = useBackend();
   const syncQueue = useSyncQueue();
   const syncState = useFileSyncState(fileId);
   const pendingOps = usePendingOps();
@@ -1326,8 +1327,10 @@ function DocumentSession({
       return;
     }
     void queryClient.invalidateQueries({ queryKey: ["files", fileId, "content"], exact: true });
-    toaster("Updated from Drive", { id: UPDATED_TOAST_ID });
-  }, [externalChange, driveChanges, fileId, queryClient, toaster]);
+    toaster(usesDriveWording(backend) ? "Updated from Drive" : "Updated from storage", {
+      id: UPDATED_TOAST_ID,
+    });
+  }, [backend, externalChange, driveChanges, fileId, queryClient, toaster]);
   const handleExternalReload = () => {
     if (window.confirm(RELOAD_CONFIRM)) {
       setExternalBanner(false);

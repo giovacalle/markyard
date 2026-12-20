@@ -36,6 +36,12 @@ export function usesDriveWording(backend?: VaultBackend): boolean {
   return backend === undefined || backend === "drive";
 }
 
+export const BackendContext = createContext<VaultBackend | undefined>(undefined);
+
+export function useBackend(): VaultBackend | undefined {
+  return useContext(BackendContext);
+}
+
 export const CapabilitiesContext = createContext<VaultCapabilities>(DEFAULT_CAPABILITIES);
 
 export function useCapabilities(): VaultCapabilities {

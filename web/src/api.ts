@@ -373,7 +373,16 @@ export async function uploadAttachment(
   if (custom !== null) {
     headers["X-Attachments-Folder"] = encodeURIComponent(custom);
   }
-  const response = await request("/api/attachments", { method: "POST", headers, body: file });
+  const send = () => request("/api/attachments", { method: "POST", headers, body: file });
+  let response: Response;
+  try {
+    response = await send();
+  } catch (error) {
+    if (!isNameExists(error)) {
+      throw error;
+    }
+    response = await send();
+  }
   const uploaded = (await response.json()) as UploadedAttachment;
   markSelfWrite(uploaded.id);
   return uploaded;
