@@ -12,11 +12,14 @@ import {
   ATTACHMENTS_FOLDER,
   MAX_ATTACHMENT_BYTES,
   attachmentName,
+  attachmentRenameExtensionProblem,
   blobUrl,
+  decodeRenameAttachmentBody,
   decodeUpdateTagsBody,
   imageMimeOf,
   newestAttachmentsFirst,
   toAttachmentItem,
+  uniqueAttachmentName,
   utcInstant,
   type Attachment,
   type AttachmentItem,
@@ -324,6 +327,39 @@ export const getAttachment = (
     const record = yield* (yield* VaultStore).attachment(id);
     const mimeType = yield* checkedImage(rootFolderId, record);
     return toAttachmentItem(record, mimeType);
+  });
+
+/**
+ * `PATCH /api/attachments/{id}`: renames a live allowlisted image attachment inside the root
+ * folder's subtree, disambiguating collisions against live siblings with `uniqueAttachmentName`.
+ */
+export const renameAttachment = (
+  rootFolderId: string,
+  id: string,
+  body: Uint8Array,
+): Effect.Effect<AttachmentItem, StoreFailure | InvalidRequest, VaultStore> =>
+  Effect.gen(function* () {
+    const parsed = decodeRenameAttachmentBody(body);
+    if (!parsed.ok) return yield* Effect.fail(invalidRequest(parsed.message));
+    if (!isValidId(id)) return yield* Effect.fail(notFound());
+    const store = yield* VaultStore;
+    const record = yield* store.attachment(id);
+    const mimeType = yield* checkedImage(rootFolderId, record);
+    const extProblem = attachmentRenameExtensionProblem(parsed.name, mimeType);
+    if (extProblem !== undefined) return yield* Effect.fail(invalidRequest(extProblem));
+    const parent = parentOf(record);
+    if (parent === undefined) return yield* Effect.fail(notFound());
+    const siblings = yield* store.listChildren(parent);
+    const taken = new Set(
+      siblings.filter((sibling) => sibling.live && sibling.id !== record.id).map((s) => s.name),
+    );
+    const finalName = uniqueAttachmentName(parsed.name, taken);
+    if (finalName === record.name) return toAttachmentItem(record, mimeType);
+    const updated = yield* store.updateNote(record.id, { name: finalName });
+    return toAttachmentItem(
+      { ...record, name: updated.node.name, modifiedTime: updated.node.modifiedTime },
+      mimeType,
+    );
   });
 
 /**

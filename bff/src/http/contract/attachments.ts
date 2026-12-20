@@ -1,11 +1,13 @@
-// `GET /api/attachments?folder=&uploadedFrom=&uploadedBefore=`: the images stored in the
-// attachments folder (`_attachments` unless `folder` names another vault-relative folder path such
-// as `Assets/Images`, resolved segment by segment under the vault root case-insensitively with
-// exact case preferred), newest first, optionally only those uploaded in
-// `[uploadedFrom, uploadedBefore)` (UTC RFC 3339 instants). A missing folder path returns
-// `{ folderId: null, attachments: [] }`; an invalid path returns 400 `invalid_request`. Uploading
-// (which accepts the same path form in `X-Attachments-Folder` or `?folder=` and creates missing
-// segments) and serving the bytes stay plain-router routes (`routes/attachments.ts`).
+// `GET /api/attachments?folder=&uploadedFrom=&uploadedBefore=`, `GET /api/attachments/{id}`,
+// `PATCH /api/attachments/{id}` (rename with sibling disambiguation), and
+// `PATCH /api/attachments/{id}/tags`: the images stored in the attachments folder (`_attachments`
+// unless `folder` names another vault-relative folder path such as `Assets/Images`, resolved
+// segment by segment under the vault root case-insensitively with exact case preferred), newest
+// first, optionally only those uploaded in `[uploadedFrom, uploadedBefore)` (UTC RFC 3339
+// instants). A missing folder path returns `{ folderId: null, attachments: [] }`; an invalid path
+// returns 400 `invalid_request`. Uploading (which accepts the same path form in
+// `X-Attachments-Folder` or `?folder=` and creates missing segments) and serving the bytes stay
+// plain-router routes (`routes/attachments.ts`).
 
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -38,6 +40,13 @@ export class AttachmentsGroup extends HttpApiGroup.make("attachments")
   )
   .add(
     HttpApiEndpoint.get("getAttachment", "/api/attachments/:id", {
+      params: IdParams,
+      success: AttachmentItemSchema,
+      error: VaultErrors,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.patch("renameAttachment", "/api/attachments/:id", {
       params: IdParams,
       success: AttachmentItemSchema,
       error: VaultErrors,
