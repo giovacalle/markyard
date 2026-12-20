@@ -14,38 +14,51 @@ import {
   cookieValue,
   decodeSession,
   decodeSignInState,
+  encodeOidcSession,
   encodeSession,
   encodeSignInState,
+  isDriveSession,
   isU64,
   MAX_COOKIE_NAME_VALUE_BYTES,
   normalizeName,
   parseJson,
   SESSION_COOKIE,
   STATE_COOKIE,
+  type AnySession,
   type Session,
 } from "../domain/session.ts";
-import { sessionEnded } from "./failures.ts";
-import { AppConfig, CookieSealer, Entropy, ResponseSink, type Upstream } from "./ports.ts";
+import { SESSION_MAX_AGE, sessionCookieHeader, sessionEnded } from "./failures.ts";
+import { oidcAuthorized, oidcCallback, oidcLogin } from "./oidc.ts";
+import {
+  AppConfig,
+  CookieSealer,
+  Entropy,
+  ResponseSink,
+  type OidcCache,
+  type StateStore,
+  type Upstream,
+} from "./ports.ts";
 import { bearer, formPost, sendBuffered } from "./upstream.ts";
 
+export { SESSION_MAX_AGE, sessionCookieHeader };
+
 const SCOPE = "https://www.googleapis.com/auth/drive";
-export const SESSION_MAX_AGE = 2_592_000;
 export const CLEAR_STATE_COOKIE = `${STATE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 /** An access token counts as expired this many seconds before its `exp`. */
 export const EXPIRY_MARGIN = 60;
 
 const nonceOf = (random: Uint8Array): Uint8Array => random.slice(48, 60);
 
-export const sessionCookieHeader = (sealed: string): string =>
-  `${SESSION_COOKIE}=${sealed}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_MAX_AGE}`;
-
-/** Seals a session, dropping `at` and `exp` (never `name` or `rootFolderId`) when `__Host-s=<value>` would exceed 4096 bytes. */
+/** Seals a session; for Drive sessions, drops `at` and `exp` (never `name` or `rootFolderId`) when `__Host-s=<value>` would exceed 4096 bytes. */
 export const sealSession = (
-  session: Session,
+  session: AnySession,
   nonce: Uint8Array,
 ): Effect.Effect<string, never, CookieSealer> =>
   Effect.gen(function* () {
     const sealer = yield* CookieSealer;
+    if (!isDriveSession(session)) {
+      return yield* sealer.seal(encodeOidcSession(session), nonce);
+    }
     const sealed = yield* sealer.seal(encodeSession(session), nonce);
     if (SESSION_COOKIE.length + 1 + sealed.length <= MAX_COOKIE_NAME_VALUE_BYTES) return sealed;
     return yield* sealer.seal(
@@ -114,6 +127,7 @@ export interface LoginRedirect {
 export const login: Effect.Effect<LoginRedirect, never, AppConfig | Entropy | CookieSealer> =
   Effect.gen(function* () {
     const config = yield* AppConfig;
+    if (config.identity === "oidc") return yield* oidcLogin;
     const random = yield* (yield* Entropy).random64;
     const state = hex(random.slice(0, 16));
     const verifier = base64UrlNoPad(random.slice(16, 48));
@@ -161,9 +175,14 @@ const GOOGLE_FAILED = {
 export const callback = (
   url: URL,
   cookieHeader: string | null,
-): Effect.Effect<CallbackOutcome, never, AppConfig | Entropy | CookieSealer | Upstream> =>
+): Effect.Effect<
+  CallbackOutcome,
+  never,
+  AppConfig | Entropy | CookieSealer | Upstream | StateStore | OidcCache
+> =>
   Effect.gen(function* () {
     const config = yield* AppConfig;
+    if (config.identity === "oidc") return yield* oidcCallback(url, cookieHeader);
     const sealer = yield* CookieSealer;
     const params = new URLSearchParams(url.search);
     const rawState = cookieValue(cookieHeader, STATE_COOKIE);
@@ -243,12 +262,13 @@ export const callback = (
 export const authorized = (
   cookieHeader: string | null,
 ): Effect.Effect<
-  Session,
+  AnySession,
   Unauthenticated | UpstreamError,
-  AppConfig | Entropy | CookieSealer | Upstream | ResponseSink
+  AppConfig | Entropy | CookieSealer | Upstream | ResponseSink | StateStore | OidcCache
 > =>
   Effect.gen(function* () {
     const config = yield* AppConfig;
+    if (config.identity === "oidc") return yield* oidcAuthorized(cookieHeader);
     const raw = cookieValue(cookieHeader, SESSION_COOKIE);
     if (raw === undefined) return yield* Effect.fail(notSignedIn());
     const plaintext = yield* (yield* CookieSealer).unseal(raw);
@@ -298,7 +318,7 @@ export const authorized = (
 
 /** Seals `session` with a fresh nonce and sends it as this response's rewritten session cookie. */
 export const resealSession = (
-  session: Session,
+  session: AnySession,
 ): Effect.Effect<void, never, Entropy | CookieSealer | ResponseSink> =>
   Effect.gen(function* () {
     const random = yield* (yield* Entropy).random64;
@@ -306,9 +326,13 @@ export const resealSession = (
     (yield* ResponseSink).refreshSession(sessionCookieHeader(sealed));
   });
 
+/** The Drive access token of a session, or `""` for an OIDC session (which carries none). */
+export const accessTokenOf = (session: AnySession): string =>
+  isDriveSession(session) ? (session.at ?? "") : "";
+
 /**
- * The session's access token, for routes that call Drive. An authorized session always carries
- * one; an empty one would only earn a Drive 401.
+ * The session's access token, for routes that call Drive. An authorized Drive session always
+ * carries one; an empty one would only earn a Drive 401.
  */
 export const signedIn = (cookieHeader: string | null) =>
-  authorized(cookieHeader).pipe(Effect.map((session) => session.at ?? ""));
+  authorized(cookieHeader).pipe(Effect.map(accessTokenOf));

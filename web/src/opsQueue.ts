@@ -35,6 +35,7 @@ import {
   renameCachedChild,
   restoreDeletedFileInDb,
   restoreDeletedSubtreeInDb,
+  updateCachedVaultIndex,
   writeCachedFile,
   writeCachedFolder,
   type PendingOp,
@@ -57,11 +58,14 @@ import {
   knownParentId,
   moveChild,
   moveInVaultIndex,
+  movedInIndex,
   remapNodeId,
   removeChild,
   removeFromVaultIndex,
+  removedFromIndex,
   renameChild,
   renameInVaultIndex,
+  renamedInIndex,
   upsertVaultIndexNode,
   VAULT_INDEX_KEY,
 } from "./treeCache";
@@ -927,6 +931,9 @@ export class OpsQueue {
         renameChild(this.queryClient, fileId, result.node);
         renameInVaultIndex(this.queryClient, fileId, result.node.name, result.node.modifiedTime);
         void renameCachedChild(fileId, result.node);
+        void updateCachedVaultIndex((index) =>
+          renamedInIndex(index, fileId, result.node.name, result.node.modifiedTime),
+        );
       }
       return { status: "synced", node: result.node, revision: result.revision };
     } catch (err) {
@@ -1011,6 +1018,9 @@ export class OpsQueue {
         renameChild(this.queryClient, folderId, updated);
         renameInVaultIndex(this.queryClient, folderId, updated.name, updated.modifiedTime);
         void renameCachedChild(folderId, updated);
+        void updateCachedVaultIndex((index) =>
+          renamedInIndex(index, folderId, updated.name, updated.modifiedTime),
+        );
       }
       return { status: "synced", node: updated };
     } catch (err) {
@@ -1105,6 +1115,7 @@ export class OpsQueue {
         moveChild(this.queryClient, updated, input.toParentId);
         moveInVaultIndex(this.queryClient, updated.id, input.toParentId);
         void moveCachedChild(updated, input.toParentId);
+        void updateCachedVaultIndex((index) => movedInIndex(index, updated.id, input.toParentId));
       }
       return { status: "synced", node: updated, revision };
     } catch (err) {
@@ -1203,6 +1214,7 @@ export class OpsQueue {
         cleanupLocalFileInMemory(fileId);
         void removeCachedChild(fileId);
         void deleteCachedFile(fileId);
+        void updateCachedVaultIndex((index) => removedFromIndex(index, fileId));
       }
       return { status: "synced" };
     } catch (err) {
@@ -1337,6 +1349,9 @@ export class OpsQueue {
         const allFolders = Array.from(new Set([...descendants.folderIds, ...deleted.folderIds]));
         const allFiles = Array.from(new Set([...descendants.fileIds, ...deleted.fileIds]));
         cleanupLocalSubtreeInMemory(allFolders, allFiles);
+        void updateCachedVaultIndex((index) =>
+          removedFromIndex(index, folderId, { folderIds: allFolders, fileIds: allFiles }),
+        );
       }
       return { status: "synced" };
     } catch (err) {
@@ -1614,6 +1629,9 @@ export class OpsQueue {
                 res.node.modifiedTime,
               );
               await renameCachedChild(op.targetId, res.node);
+              await updateCachedVaultIndex((index) =>
+                renamedInIndex(index, op.targetId, res.node.name, res.node.modifiedTime),
+              );
             }
           });
           return "ok";
@@ -1633,6 +1651,9 @@ export class OpsQueue {
               renameChild(this.queryClient, op.targetId, node);
               renameInVaultIndex(this.queryClient, op.targetId, node.name, node.modifiedTime);
               await renameCachedChild(op.targetId, node);
+              await updateCachedVaultIndex((index) =>
+                renamedInIndex(index, op.targetId, node.name, node.modifiedTime),
+              );
             }
           });
           return "ok";
@@ -1652,6 +1673,9 @@ export class OpsQueue {
               moveChild(this.queryClient, res.node, op.parentId);
               moveInVaultIndex(this.queryClient, res.node.id, op.parentId);
               await moveCachedChild(res.node, op.parentId);
+              await updateCachedVaultIndex((index) =>
+                movedInIndex(index, res.node.id, op.parentId),
+              );
             }
           });
           return "ok";
@@ -1671,6 +1695,7 @@ export class OpsQueue {
               moveChild(this.queryClient, node, op.parentId);
               moveInVaultIndex(this.queryClient, node.id, op.parentId);
               await moveCachedChild(node, op.parentId);
+              await updateCachedVaultIndex((index) => movedInIndex(index, node.id, op.parentId));
             }
           });
           return "ok";
@@ -1689,7 +1714,9 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
-          await this.completeSimpleOp(op.opId);
+          await this.completeSimpleOp(op.opId, async () => {
+            await updateCachedVaultIndex((index) => removedFromIndex(index, op.targetId));
+          });
           return "ok";
         }
 
@@ -1721,7 +1748,13 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
-          await this.completeSimpleOp(op.opId);
+          const folderIds = op.previousSubtree?.folders.map((folder) => folder.folderId);
+          const fileIds = op.previousSubtree?.files.map((file) => file.fileId);
+          await this.completeSimpleOp(op.opId, async () => {
+            await updateCachedVaultIndex((index) =>
+              removedFromIndex(index, op.targetId, { folderIds, fileIds }),
+            );
+          });
           return "ok";
         }
 

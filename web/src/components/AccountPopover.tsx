@@ -29,6 +29,7 @@ export function AccountPopover({
   onThemeChange,
   signingOut,
   onSignOut,
+  onSignOutEverywhere,
   onOpenSettings,
 }: {
   email: string;
@@ -38,6 +39,7 @@ export function AccountPopover({
   onThemeChange: (next: ThemePreference) => void;
   signingOut: boolean;
   onSignOut: () => void;
+  onSignOutEverywhere?: () => void;
   onOpenSettings?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -175,6 +177,21 @@ export function AccountPopover({
           <LogOutIcon className="size-3.5" />
           <span>Sign out</span>
         </button>
+
+        {onSignOutEverywhere && (
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={() => {
+              setOpen(false);
+              onSignOutEverywhere();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-950 disabled:opacity-50 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-50"
+          >
+            <LogOutIcon className="size-3.5" />
+            <span>Sign out everywhere</span>
+          </button>
+        )}
       </PopoverContent>
     </Popover>
   );

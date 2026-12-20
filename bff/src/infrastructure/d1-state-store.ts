@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import type { StateStoreService } from "../application/ports.ts";
 import { asciiLower } from "../domain/drive.ts";
 import { stateStoreUnreachable } from "../domain/errors.ts";
-import { parseJson } from "../domain/session.ts";
+import { isU64, parseJson } from "../domain/session.ts";
 import { decodeUserState, type StoredUserState, type UserState } from "../domain/state.ts";
 
 export interface D1PreparedStatementLike {
@@ -35,15 +35,35 @@ ON CONFLICT(email) DO UPDATE SET
   updated_at = excluded.updated_at
 WHERE excluded.updated_at >= user_state.updated_at`;
 
+/**
+ * The schema of the per-email session epoch table (#114), ensured lazily on first epoch access so
+ * Drive-only deployments never issue epoch DDL. `bff/migrations/0002_session_epoch.sql` must stay
+ * identical; `test/state-schema.test.ts` fails when they drift.
+ */
+export const CREATE_EPOCH_TABLE =
+  "CREATE TABLE IF NOT EXISTS session_epoch (email TEXT PRIMARY KEY, epoch INTEGER NOT NULL)";
+const SELECT_EPOCH = "SELECT epoch FROM session_epoch WHERE email = ?1";
+/** Atomic per-email increment returning the new epoch. */
+const BUMP_EPOCH = `INSERT INTO session_epoch (email, epoch)
+VALUES (?1, 1)
+ON CONFLICT(email) DO UPDATE SET epoch = session_epoch.epoch + 1
+RETURNING epoch`;
+
 interface Row {
   readonly state_json: unknown;
   readonly updated_at: unknown;
+}
+
+interface EpochRow {
+  readonly epoch: unknown;
 }
 
 export const disabledStateStore: StateStoreService = {
   enabled: false,
   get: () => Effect.succeed(null),
   put: () => Effect.succeed(null),
+  getEpoch: () => Effect.succeed(0),
+  bumpEpoch: () => Effect.succeed(null),
 };
 
 const isD1 = (u: unknown): u is D1DatabaseLike =>
@@ -57,23 +77,32 @@ export const stateStoreFromEnv = (env: Readonly<Record<string, unknown>>): State
 
 /** One table check per database per isolate; a failed one is retried by the next request. */
 const ensured = new WeakMap<D1DatabaseLike, Promise<void>>();
+const ensuredEpoch = new WeakMap<D1DatabaseLike, Promise<void>>();
 
-const ensureTable = (db: D1DatabaseLike): Promise<void> => {
-  const cached = ensured.get(db);
+const ensureOnce = (
+  cache: WeakMap<D1DatabaseLike, Promise<void>>,
+  db: D1DatabaseLike,
+  ddl: string,
+): Promise<void> => {
+  const cached = cache.get(db);
   if (cached !== undefined) return cached;
   const pending = db
-    .prepare(CREATE_TABLE)
+    .prepare(ddl)
     .run()
     .then(
       () => undefined,
       (error: unknown) => {
-        ensured.delete(db);
+        cache.delete(db);
         throw error;
       },
     );
-  ensured.set(db, pending);
+  cache.set(db, pending);
   return pending;
 };
+
+const ensureTable = (db: D1DatabaseLike): Promise<void> => ensureOnce(ensured, db, CREATE_TABLE);
+const ensureEpochTable = (db: D1DatabaseLike): Promise<void> =>
+  ensureOnce(ensuredEpoch, db, CREATE_EPOCH_TABLE);
 
 /** A stored row as state; a corrupt one reads as no state. */
 const decodeRow = (row: Row | null): StoredUserState | null => {
@@ -85,10 +114,21 @@ const decodeRow = (row: Row | null): StoredUserState | null => {
   return state === undefined ? null : { state, updatedAt };
 };
 
+const decodeEpoch = (row: EpochRow | null): number => {
+  if (row === null) return 0;
+  if (!isU64(row.epoch)) throw new Error("invalid session_epoch row");
+  return row.epoch;
+};
+
 export const makeD1StateStore = (db: D1DatabaseLike): StateStoreService => {
   const query = <A>(run: () => Promise<A>) =>
     Effect.tryPromise({
       try: () => ensureTable(db).then(run),
+      catch: stateStoreUnreachable,
+    });
+  const queryEpoch = <A>(run: () => Promise<A>) =>
+    Effect.tryPromise({
+      try: () => ensureEpochTable(db).then(run),
       catch: stateStoreUnreachable,
     });
   const read = (key: string) => db.prepare(SELECT_ROW).bind(key).first<Row>().then(decodeRow);
@@ -101,6 +141,20 @@ export const makeD1StateStore = (db: D1DatabaseLike): StateStoreService => {
       return query(async () => {
         await db.prepare(UPSERT).bind(key, JSON.stringify(state), updatedAt).run();
         return read(key);
+      });
+    },
+    getEpoch: (email) => {
+      const key = asciiLower(email);
+      return queryEpoch(() =>
+        db.prepare(SELECT_EPOCH).bind(key).first<EpochRow>().then(decodeEpoch),
+      );
+    },
+    bumpEpoch: (email) => {
+      const key = asciiLower(email);
+      return queryEpoch(async () => {
+        const row = await db.prepare(BUMP_EPOCH).bind(key).first<EpochRow>();
+        if (row === null || !isU64(row.epoch)) throw new Error("invalid bumped session_epoch");
+        return row.epoch;
       });
     },
   };

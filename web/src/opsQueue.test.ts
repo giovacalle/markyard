@@ -16,11 +16,13 @@ import {
   readAllCachedFolders,
   readAllPendingOps,
   readCachedFile,
+  readCachedVaultIndex,
   readPendingWrite,
   upsertPendingWrite,
   writeCachedFile,
   writeCachedFolder,
   writeCachedSession,
+  writeCachedVaultIndex,
   type PendingOp,
 } from "./localCache";
 import { isLocalId, makeLocalId, makeOpId } from "./localIds";
@@ -1186,5 +1188,160 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
 
     h2.opsQueue.dispose();
     h2.syncQueue.dispose();
+  });
+
+  it("persists vaultIndex updates only on server-confirmed renames, moves, and deletes (online and flushed)", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+
+    const initialIndex: VaultIndex = {
+      rootId: "root",
+      folders: [
+        { id: "f-notes", name: "Notes", parentId: "root", modifiedTime: MODIFIED },
+        { id: "f-sub", name: "Sub", parentId: "f-notes", modifiedTime: MODIFIED },
+        { id: "f-archive", name: "Archive", parentId: "root", modifiedTime: MODIFIED },
+        { id: "f-trash", name: "TrashMe", parentId: "root", modifiedTime: MODIFIED },
+        { id: "f-trash-child", name: "Nested", parentId: "f-trash", modifiedTime: MODIFIED },
+      ],
+      files: [
+        { id: "n-1", name: "One.md", parentId: "f-notes", modifiedTime: MODIFIED },
+        { id: "n-2", name: "Two.md", parentId: "f-archive", modifiedTime: MODIFIED },
+        { id: "n-in-trash", name: "Gone.md", parentId: "f-trash-child", modifiedTime: MODIFIED },
+      ],
+      images: [
+        {
+          id: "img-in-trash",
+          name: "pic.png",
+          parentId: "f-trash-child",
+          modifiedTime: MODIFIED,
+        },
+      ],
+      truncated: false,
+    };
+
+    const h = makeHarness();
+    await writeCachedVaultIndex(initialIndex);
+    h.queryClient.setQueryData(VAULT_INDEX_KEY, initialIndex);
+    h.queryClient.setQueryData(childrenKey("root"), [
+      makeNode("f-notes", "Notes", "folder"),
+      makeNode("f-archive", "Archive", "folder"),
+      makeNode("f-trash", "TrashMe", "folder"),
+    ]);
+    h.queryClient.setQueryData(childrenKey("f-notes"), [
+      makeNode("n-1", "One.md", "markdown"),
+      makeNode("f-sub", "Sub", "folder"),
+    ]);
+    h.queryClient.setQueryData(childrenKey("f-archive"), [makeNode("n-2", "Two.md", "markdown")]);
+    await writeCachedFolder("root", [
+      makeNode("f-notes", "Notes", "folder"),
+      makeNode("f-archive", "Archive", "folder"),
+      makeNode("f-trash", "TrashMe", "folder"),
+    ]);
+    await writeCachedFolder("f-notes", [
+      makeNode("n-1", "One.md", "markdown"),
+      makeNode("f-sub", "Sub", "folder"),
+    ]);
+    await writeCachedFolder("f-archive", [makeNode("n-2", "Two.md", "markdown")]);
+
+    server.use(
+      http.patch("/api/files/:id", async ({ params, request }) => {
+        const body = (await request.json()) as { name?: string; parentId?: string };
+        const id = String(params.id);
+        return HttpResponse.json(
+          makeNode(id, body.name ?? (id === "n-1" ? "OneRenamed.md" : "Two.md"), "markdown"),
+          { headers: { ETag: '"e-next"' } },
+        );
+      }),
+      http.patch("/api/folders/:id", async ({ params, request }) => {
+        const body = (await request.json()) as { name?: string; parentId?: string };
+        const id = String(params.id);
+        return HttpResponse.json(
+          makeNode(id, body.name ?? (id === "f-sub" ? "Sub" : "Journal"), "folder"),
+        );
+      }),
+      http.delete("/api/files/:id", () => new HttpResponse(null, { status: 204 })),
+      http.delete("/api/folders/:id", () => new HttpResponse(null, { status: 204 })),
+    );
+
+    // 1. Online server-confirmed operations persist directly to meta["vaultIndex"].
+    await h.opsQueue.renameFile("n-1", "OneRenamed.md");
+    await h.opsQueue.renameFolder("f-notes", "Journal");
+    await h.opsQueue.moveFile("n-1", "f-archive", "f-notes");
+    await h.opsQueue.moveFolder("f-sub", "f-archive", "f-notes");
+    await h.opsQueue.deleteFile("n-2", "f-archive");
+    await h.opsQueue.deleteFolder("f-trash", "root");
+
+    await vi.waitFor(async () => {
+      const persisted = await readCachedVaultIndex();
+      expect(persisted?.files).toEqual([
+        { id: "n-1", name: "OneRenamed.md", parentId: "f-archive", modifiedTime: MODIFIED },
+      ]);
+      expect(persisted?.folders.map((f) => `${f.id}:${f.name}@${f.parentId}`)).toEqual([
+        "f-notes:Journal@root",
+        "f-sub:Sub@f-archive",
+        "f-archive:Archive@root",
+      ]);
+      expect(persisted?.images).toEqual([]);
+    });
+
+    // 2. Queued (offline) operations MUST NOT touch the persisted meta["vaultIndex"].
+    const rawBeforeOffline = await readCachedVaultIndex();
+    setOnline(false);
+    const queuedRename = await h.opsQueue.renameFolder("f-notes", "OfflineJournal");
+    const queuedFileRename = await h.opsQueue.renameFile("n-1", "OfflineOne.md");
+    const queuedMove = await h.opsQueue.moveFile("n-1", "f-notes", "f-archive");
+    const queuedFolderMove = await h.opsQueue.moveFolder("f-sub", "f-notes", "f-archive");
+    const queuedDelete = await h.opsQueue.deleteFolder("f-archive", "root");
+
+    expect(queuedRename.status).toBe("queued");
+    expect(queuedFileRename.status).toBe("queued");
+    expect(queuedMove.status).toBe("queued");
+    expect(queuedFolderMove.status).toBe("queued");
+    expect(queuedDelete.status).toBe("queued");
+    expect(await readCachedVaultIndex()).toEqual(rawBeforeOffline);
+
+    // Discarding a queued op also leaves the persisted index at the raw server state.
+    await h.opsQueue.discardOp(queuedDelete.opId!);
+    expect(await readCachedVaultIndex()).toEqual(rawBeforeOffline);
+
+    // 3. Re-queue delete_folder (with onlyIfEmpty failing with folder_not_empty) + delete_file
+    // and flush: confirmed ops update persisted vaultIndex, while folder_not_empty does not.
+    const queuedEmptyDelete = await h.opsQueue.deleteFolder("f-archive", "root", undefined, {
+      onlyIfEmpty: true,
+    });
+    const queuedFileDelete = await h.opsQueue.deleteFile("n-1", "f-notes");
+    expect(queuedEmptyDelete.status).toBe("queued");
+    expect(queuedFileDelete.status).toBe("queued");
+    expect(await readCachedVaultIndex()).toEqual(rawBeforeOffline);
+
+    server.use(
+      http.get("/api/folders/f-archive/children", () =>
+        HttpResponse.json({ nodes: [makeNode("remote-child", "StillHere.md", "markdown")] }),
+      ),
+    );
+
+    setOnline(true);
+    await h.opsQueue.flushAll();
+
+    const persistedAfterFlush = await readCachedVaultIndex();
+    expect(persistedAfterFlush?.folders.map((f) => `${f.id}:${f.name}@${f.parentId}`)).toEqual([
+      "f-notes:OfflineJournal@root",
+      "f-sub:Sub@f-notes",
+      "f-archive:Archive@root",
+    ]);
+    expect(persistedAfterFlush?.files).toEqual([]);
+
+    // 4. Queued delete_folder that succeeds on flush removes the folder and its subtree.
+    setOnline(false);
+    await h.opsQueue.deleteFolder("f-notes", "root");
+    expect(await readCachedVaultIndex()).toEqual(persistedAfterFlush);
+
+    setOnline(true);
+    await h.opsQueue.flushAll();
+    const persistedAfterFolderDelete = await readCachedVaultIndex();
+    expect(persistedAfterFolderDelete?.folders.map((f) => f.id)).toEqual(["f-archive"]);
+
+    h.opsQueue.dispose();
+    h.syncQueue.dispose();
   });
 });

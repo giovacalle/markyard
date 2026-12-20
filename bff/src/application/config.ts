@@ -6,6 +6,7 @@ export interface GoogleUrls {
   readonly token: string;
   readonly revoke: string;
   readonly drive: string;
+  readonly jwks: string;
 }
 
 export const productionGoogleUrls: GoogleUrls = {
@@ -13,6 +14,7 @@ export const productionGoogleUrls: GoogleUrls = {
   token: "https://oauth2.googleapis.com/token",
   revoke: "https://oauth2.googleapis.com/revoke",
   drive: "https://www.googleapis.com",
+  jwks: "https://www.googleapis.com/oauth2/v3/certs",
 };
 
 /** One AES-256 cookie key and its version byte. */
@@ -24,6 +26,16 @@ export interface CookieKey {
 /** Supported storage backends selected by `VAULT_BACKEND`. */
 export const VAULT_BACKENDS = ["drive"] as const;
 export type VaultBackend = (typeof VAULT_BACKENDS)[number];
+
+/** Identity mode derived from the storage backend (`drive` OAuth vs Google OIDC). */
+export type IdentityMode = "drive" | "oidc";
+
+export const identityFor = (vaultBackend: VaultBackend): IdentityMode => {
+  switch (vaultBackend) {
+    case "drive":
+      return "drive";
+  }
+};
 
 export interface Config {
   readonly publicOrigin: string;
@@ -37,6 +49,7 @@ export interface Config {
   readonly keys: ReadonlyArray<CookieKey>;
   readonly google: GoogleUrls;
   readonly vaultBackend: VaultBackend;
+  readonly identity: IdentityMode;
 }
 
 export type ConfigResult =
@@ -122,6 +135,7 @@ export const parseConfig = (
         keys,
         google,
         vaultBackend,
+        identity: identityFor(vaultBackend),
       },
     };
   } catch (e) {

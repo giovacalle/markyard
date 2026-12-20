@@ -220,7 +220,7 @@ describe("Preview images", () => {
   it("falls back to the alt text when an image cannot load (e.g. offline)", () => {
     render(<Preview text={"![Diagram](/api/files/img-2/blob)\n"} />);
     fireEvent.error(screen.getByRole("img", { name: "Diagram" }));
-    const fallback = screen.getByRole("img", { name: "Diagram" });
+    const fallback = screen.getByRole("img", { name: "Image unavailable: Diagram" });
     expect(fallback.tagName).toBe("SPAN");
     expect(fallback).toHaveTextContent("Image unavailable: Diagram");
   });
@@ -239,9 +239,13 @@ describe("Preview images", () => {
       />,
     );
     expect(container.querySelector("img")).toBeNull();
-    expect(screen.getByRole("img", { name: "c" })).toHaveTextContent("Image blocked: c");
-    expect(screen.getByRole("img", { name: "d" })).toHaveTextContent("Image blocked: d");
-    expect(screen.getByRole("img", { name: "root-non-legacy" })).toHaveTextContent(
+    expect(screen.getByRole("img", { name: "Image blocked: c" })).toHaveTextContent(
+      "Image blocked: c",
+    );
+    expect(screen.getByRole("img", { name: "Image blocked: d" })).toHaveTextContent(
+      "Image blocked: d",
+    );
+    expect(screen.getByRole("img", { name: "Image not found: root-non-legacy" })).toHaveTextContent(
       "Image not found: root-non-legacy",
     );
     expect(screen.getByRole("img", { name: "Uploading shot.png…" })).toHaveTextContent(
@@ -310,27 +314,53 @@ describe("Preview images", () => {
       "/api/files/img-x/blob",
     );
 
-    const missing = screen.getByRole("img", { name: "Missing" });
+    const missing = screen.getByRole("img", { name: "Image not found: Missing" });
     expect(missing.tagName).toBe("SPAN");
     expect(missing).toHaveTextContent("Image not found: Missing");
 
-    const escaped = screen.getByRole("img", { name: "Escaped" });
+    const escaped = screen.getByRole("img", { name: "Image outside vault: Escaped" });
     expect(escaped.tagName).toBe("SPAN");
     expect(escaped).toHaveTextContent("Image outside vault: Escaped");
   });
 
-  it("shows index truncated reason when unresolved against a truncated index", () => {
-    const resolveImage = (ref: string) =>
+  it("exposes truncated, unavailable, and pending image fallbacks by accessible name", () => {
+    const truncated = (ref: string) =>
       resolveAttachmentRef({
         ref,
         noteDir: ["Notes"],
         index: { rootId: "root", folders: [], files: [], images: [], truncated: true },
         attachmentsFolder: "_attachments",
       });
+    const unavailable = (ref: string) =>
+      resolveAttachmentRef({
+        ref,
+        noteDir: ["Notes"],
+        index: undefined,
+        indexUnavailable: true,
+        attachmentsFolder: "_attachments",
+      });
+    const pending = (ref: string) =>
+      resolveAttachmentRef({
+        ref,
+        noteDir: ["Notes"],
+        index: undefined,
+        indexUnavailable: false,
+        attachmentsFolder: "_attachments",
+      });
 
-    render(<Preview resolveImage={resolveImage} text={"![Cut](../_attachments/cut.png)\n"} />);
-    expect(screen.getByRole("img", { name: "Cut" })).toHaveTextContent(
+    const { rerender } = render(
+      <Preview resolveImage={truncated} text={"![Cut](../_attachments/cut.png)\n"} />,
+    );
+    expect(screen.getByRole("img", { name: "Image index truncated: Cut" })).toHaveTextContent(
       "Image index truncated: Cut",
     );
+
+    rerender(<Preview resolveImage={unavailable} text={"![Offline](../_attachments/off.png)\n"} />);
+    expect(screen.getByRole("img", { name: "Image index unavailable: Offline" })).toHaveTextContent(
+      "Image index unavailable: Offline",
+    );
+
+    rerender(<Preview resolveImage={pending} text={"![Waiting](../_attachments/wait.png)\n"} />);
+    expect(screen.getByRole("img", { name: "Waiting" })).toHaveTextContent("Waiting");
   });
 });

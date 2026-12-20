@@ -19,7 +19,12 @@ import {
   rewriteAttachmentRefs,
   sameSegments,
 } from "./attachmentResolver";
-import { moveCachedChild, readCachedFile, readPendingWrite } from "./localCache";
+import {
+  moveCachedChild,
+  readCachedFile,
+  readPendingWrite,
+  updateCachedVaultIndex,
+} from "./localCache";
 import { getOpenDocument } from "./openDocument";
 import { type OpsQueue, useOptionalOpsQueue } from "./opsQueue";
 import { getSettings } from "./settings";
@@ -29,6 +34,7 @@ import {
   knownFolderSegmentsOfFolder,
   moveChild,
   moveInVaultIndex,
+  movedInIndex,
   VAULT_INDEX_KEY,
 } from "./treeCache";
 import { vaultIndexQueryOptions } from "./useAttachmentRefs";
@@ -203,6 +209,7 @@ export function useMoveNode(options?: {
         moveChild(queryClient, updated, targetId);
         void moveCachedChild(updated, targetId);
         moveInVaultIndex(queryClient, updated.id, targetId);
+        void updateCachedVaultIndex((index) => movedInIndex(index, updated.id, targetId));
       } else {
         const res = await syncQueue.moveFile(node.id, targetId);
         updated = res.node;
@@ -210,6 +217,7 @@ export function useMoveNode(options?: {
         moveChild(queryClient, updated, targetId);
         void moveCachedChild(updated, targetId);
         moveInVaultIndex(queryClient, updated.id, targetId);
+        void updateCachedVaultIndex((index) => movedInIndex(index, updated.id, targetId));
       }
 
       if (node.kind === "markdown" && fromDir !== null) {

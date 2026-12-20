@@ -3,7 +3,7 @@
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
-import { authorized, signedIn } from "../application/auth.ts";
+import { accessTokenOf, authorized, signedIn } from "../application/auth.ts";
 import type { VaultBackend } from "../application/config.ts";
 import { readAtMost } from "../application/files.ts";
 import {
@@ -83,7 +83,7 @@ export const signedInSession = Effect.flatMap(cookieHeader, authorized);
 export const vaultAccess = Effect.gen(function* () {
   const session = yield* signedInSession;
   const rootFolderId = yield* requireVaultRoot(session);
-  return { token: session.at ?? "", rootFolderId };
+  return { token: accessTokenOf(session), rootFolderId };
 });
 
 /** The query parameter `name` of the current request URL (first one wins), or `null`. */

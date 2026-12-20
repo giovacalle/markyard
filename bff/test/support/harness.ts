@@ -9,7 +9,12 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 
-import { parseConfig, type CookieKey, type GoogleUrls } from "../../src/application/config.ts";
+import {
+  parseConfig,
+  type CookieKey,
+  type GoogleUrls,
+  type IdentityMode,
+} from "../../src/application/config.ts";
 import { AppConfig, ResponseSink, Upstream } from "../../src/application/ports.ts";
 import { encodeSession, type Session } from "../../src/domain/session.ts";
 import { makeFetch } from "../../src/http/app.ts";
@@ -46,6 +51,7 @@ export const FAKE_GOOGLE: GoogleUrls = {
   token: "https://fake.test/token",
   revoke: "https://fake.test/revoke",
   drive: "https://fake.test",
+  jwks: "https://fake.test/jwks",
 };
 
 /** Rust test `ctx().random`: byte `i` is `i`. */
@@ -201,6 +207,8 @@ export interface SendOptions {
   readonly random?: Uint8Array;
   /** Bound as `STATE_DB` on top of `env` (or `testEnv()`), enabling cloud state sync. */
   readonly stateDb?: unknown;
+  /** Override the derived identity mode for route tests (#114). */
+  readonly identity?: IdentityMode;
 }
 
 /** Runs one request through the real Worker `fetch` with the Rust test context. */
@@ -210,6 +218,7 @@ export const send = (request: Request, options: SendOptions = {}): Promise<Respo
   const handle = makeFetch({
     fetch: google.fetch,
     google: FAKE_GOOGLE,
+    identity: options.identity,
     entropy: {
       nowSeconds: Effect.succeed(options.now ?? NOW),
       random64: Effect.sync(() => random.slice()),

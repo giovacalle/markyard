@@ -25,6 +25,24 @@ export interface Session {
   readonly rootFolderId?: string | undefined;
 }
 
+/**
+ * Signed-in session for non-Drive backends authenticated via Google OpenID Connect (#114).
+ * Carries no Google token: lifetime is sliding from `iat` and revocable via per-email `ep`.
+ */
+export interface OidcSession {
+  readonly email: string;
+  readonly name?: string | undefined;
+  readonly rootFolderId?: string | undefined;
+  /** Unix timestamp in whole seconds when the session was issued or last renewed. */
+  readonly iat: number;
+  /** Per-email session epoch captured at sign-in (`0` when no state database is bound). */
+  readonly ep: number;
+}
+
+export type AnySession = Session | OidcSession;
+
+export const isDriveSession = (session: AnySession): session is Session => "rt" in session;
+
 export interface SignInState {
   readonly state: string;
   readonly verifier: string;
@@ -95,6 +113,32 @@ export const decodeSession = (json: unknown): Session | undefined => {
     name: normalizeName(name.value),
     // A malformed id is dropped (the account must pick a vault root again), not fatal.
     rootFolderId: root.value !== undefined && isValidId(root.value) ? root.value : undefined,
+  };
+};
+
+export const encodeOidcSession = (session: OidcSession): string => {
+  const out: Json = { email: session.email };
+  const name = normalizeName(session.name);
+  if (name !== undefined) out["name"] = name;
+  if (session.rootFolderId !== undefined && isValidId(session.rootFolderId))
+    out["rootFolderId"] = session.rootFolderId;
+  out["iat"] = session.iat;
+  out["ep"] = session.ep;
+  return JSON.stringify(out);
+};
+
+export const decodeOidcSession = (json: unknown): OidcSession | undefined => {
+  if (!isObject(json) || "rt" in json) return undefined;
+  if (!isString(json["email"]) || !isU64(json["iat"]) || !isU64(json["ep"])) return undefined;
+  const name = optional(json, "name", isString);
+  const root = optional(json, "rootFolderId", isString);
+  if (!name.ok || !root.ok) return undefined;
+  return {
+    email: json["email"],
+    name: normalizeName(name.value),
+    rootFolderId: root.value !== undefined && isValidId(root.value) ? root.value : undefined,
+    iat: json["iat"],
+    ep: json["ep"],
   };
 };
 

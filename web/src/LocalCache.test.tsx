@@ -1,11 +1,16 @@
+import { forceParsing } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import { onlineManager } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { Editor } from "./components/Editor";
+import { Preview } from "./components/Preview";
 import {
+  clearLocalCache,
+  hydrateQueryClient,
   readAllCachedFolders,
   readCachedAccount,
   readCachedFile,
@@ -16,8 +21,10 @@ import {
   writeCachedFolder,
   writeCachedRoot,
   writeCachedSession,
+  writeCachedVaultIndex,
 } from "./localCache";
 import { CLOUD_STATE_STAMP_KEY } from "./cloudStateStamp";
+import { useAttachmentRefs } from "./useAttachmentRefs";
 
 const server = setupServer();
 
@@ -487,9 +494,9 @@ describe("local IndexedDB read cache (Dexie)", () => {
       expect(rel.tagName).toBe("IMG");
       expect(rel).toHaveAttribute("src", "/api/files/img-pixel/blob");
     });
-    expect(within(onlinePreview).getByRole("img", { name: "Missing Image" })).toHaveTextContent(
-      "Image not found: Missing Image",
-    );
+    expect(
+      within(onlinePreview).getByRole("img", { name: "Image not found: Missing Image" }),
+    ).toHaveTextContent("Image not found: Missing Image");
 
     // Let background IndexedDB writes settle before simulating an offline reload.
     await vi.waitFor(async () => {
@@ -529,9 +536,9 @@ describe("local IndexedDB read cache (Dexie)", () => {
       "src",
       "/api/files/img-pixel/blob",
     );
-    expect(within(offlinePreview).getByRole("img", { name: "Missing Image" })).toHaveTextContent(
-      "Image not found: Missing Image",
-    );
+    expect(
+      within(offlinePreview).getByRole("img", { name: "Image not found: Missing Image" }),
+    ).toHaveTextContent("Image not found: Missing Image");
 
     // Incremental image upsert/remove and account switch keep the persisted vault index accurate.
     await upsertCachedVaultIndexImage({
@@ -576,9 +583,9 @@ describe("local IndexedDB read cache (Dexie)", () => {
     const preview = await screen.findByRole("region", { name: "Preview" });
 
     await vi.waitFor(() => {
-      expect(within(preview).getByRole("img", { name: "Relative Pixel" })).toHaveTextContent(
-        "Image index unavailable: Relative Pixel",
-      );
+      expect(
+        within(preview).getByRole("img", { name: "Image index unavailable: Relative Pixel" }),
+      ).toHaveTextContent("Image index unavailable: Relative Pixel");
     });
     const legacy = within(preview).getByRole("img", { name: "Legacy Pixel" });
     expect(legacy.tagName).toBe("IMG");
@@ -592,11 +599,343 @@ describe("local IndexedDB read cache (Dexie)", () => {
       const pausedPreview = await screen.findByRole("region", { name: "Preview" });
       await vi.waitFor(() => {
         expect(
-          within(pausedPreview).getByRole("img", { name: "Relative Pixel" }),
+          within(pausedPreview).getByRole("img", {
+            name: "Image index unavailable: Relative Pixel",
+          }),
         ).toHaveTextContent("Image index unavailable: Relative Pixel");
       });
     } finally {
       onlineManager.setOnline(true);
     }
+  });
+
+  it("keeps note-relative images resolving offline after an online folder rename and reload", async () => {
+    const noteText = "![X](img/x.png)\n";
+    let vaultIndexFetches = 0;
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "t-1" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Vault", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [node("notes-id", "Notes", "folder"), node("archive-id", "Archive", "folder")],
+        }),
+      ),
+      http.get("/api/folders/notes-id/children", () =>
+        HttpResponse.json({
+          nodes: [node("img-note", "Images.md", "markdown"), node("notes-img-id", "img", "folder")],
+        }),
+      ),
+      http.get(
+        "/api/files/img-note/content",
+        () => new HttpResponse(noteText, { status: 200, headers: { ETag: '"e-img"' } }),
+      ),
+      http.get("/api/vault/index", () => {
+        vaultIndexFetches += 1;
+        return HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "notes-id", name: "Notes", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "notes-img-id", name: "img", parentId: "notes-id", modifiedTime: MODIFIED },
+            { id: "archive-id", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "archive-img-id", name: "img", parentId: "archive-id", modifiedTime: MODIFIED },
+          ],
+          files: [
+            { id: "img-note", name: "Images.md", parentId: "notes-id", modifiedTime: MODIFIED },
+          ],
+          images: [
+            {
+              id: "img-x",
+              name: "x.png",
+              parentId: "notes-img-id",
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+            },
+            {
+              id: "img-dup",
+              name: "x.png",
+              parentId: "archive-img-id",
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+            },
+          ],
+          truncated: false,
+        });
+      }),
+      http.patch("/api/folders/:id", async ({ params, request }) => {
+        const body = (await request.json()) as { name: string };
+        return HttpResponse.json(node(String(params.id), body.name, "folder"));
+      }),
+    );
+
+    history.replaceState(null, "", "/?file=img-note");
+    const first = render(<App />);
+    const onlinePreview = await screen.findByRole("region", { name: "Preview" });
+    await vi.waitFor(() => {
+      const img = within(onlinePreview).getByRole("img", { name: "X" });
+      expect(img.tagName).toBe("IMG");
+      expect(img).toHaveAttribute("src", "/api/files/img-x/blob");
+    });
+
+    // Wait for initial IndexedDB persistence before renaming so the vault index row exists.
+    await vi.waitFor(async () => {
+      expect(await readCachedFile("img-note")).toEqual({ text: noteText, revision: '"e-img"' });
+      expect(await readCachedVaultIndex()).toBeDefined();
+    });
+
+    // Rename Notes -> Journal online via the folder popover before any index refetch occurs.
+    fireEvent.click(await screen.findByRole("button", { name: "Actions for Notes" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Folder name"), {
+      target: { value: "Journal" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Journal")).toBeInTheDocument();
+    expect(vaultIndexFetches).toBe(1);
+
+    await vi.waitFor(async () => {
+      const persisted = await readCachedVaultIndex();
+      expect(persisted?.folders.find((f) => f.id === "notes-id")?.name).toBe("Journal");
+    });
+    first.unmount();
+
+    // Cold reload while completely offline.
+    server.use(
+      http.get("/api/session", () => HttpResponse.error()),
+      http.get("/api/changes/start-token", () => HttpResponse.error()),
+      http.get("/api/root", () => HttpResponse.error()),
+      http.get("/api/folders/:id/children", () => HttpResponse.error()),
+      http.get("/api/files/:id/content", () => HttpResponse.error()),
+      http.get("/api/vault/index", () => HttpResponse.error()),
+    );
+
+    history.replaceState(null, "", "/?file=img-note");
+    render(<App />);
+    const offlinePreview = await screen.findByRole("region", { name: "Preview" });
+    await vi.waitFor(() => {
+      const img = within(offlinePreview).getByRole("img", { name: "X" });
+      expect(img.tagName).toBe("IMG");
+      expect(img).toHaveAttribute("src", "/api/files/img-x/blob");
+    });
+  });
+
+  describe("offline reload rendering by reference form", () => {
+    function HydratedPreviewAndEditor({ fileId, text }: { fileId: string; text: string }) {
+      const attachments = useAttachmentRefs(fileId, text);
+      return (
+        <div>
+          <div data-testid="offline-preview">
+            <Preview text={text} resolveImage={attachments.resolve} />
+          </div>
+          <div data-testid="offline-editor">
+            <Editor initialText={text} onChange={() => {}} attachments={attachments} />
+          </div>
+        </div>
+      );
+    }
+
+    it.each([
+      {
+        label: "note-relative",
+        markdown: "![Note Rel](../_attachments/pixel.png)",
+        expectedAlt: "Note Rel",
+        expectedPreviewSrc: "/api/files/img-pixel/blob",
+        expectedEditorSrc: "/api/files/img-pixel/thumb?size=800",
+        expectedBrokenText: null,
+      },
+      {
+        label: "root /",
+        markdown: "![Root Rel](/_attachments/pixel.png)",
+        expectedAlt: "Root Rel",
+        expectedPreviewSrc: "/api/files/img-pixel/blob",
+        expectedEditorSrc: "/api/files/img-pixel/thumb?size=800",
+        expectedBrokenText: null,
+      },
+      {
+        label: "<…> with spaces",
+        markdown: "![Spaced](<../_attachments/my shot.png>)",
+        expectedAlt: "Spaced",
+        expectedPreviewSrc: "/api/files/img-spaced/blob",
+        expectedEditorSrc: "/api/files/img-spaced/thumb?size=800",
+        expectedBrokenText: null,
+      },
+      {
+        label: "legacy /api/files/<id>/blob",
+        markdown: "![Legacy](/api/files/img-pixel/blob)",
+        expectedAlt: "Legacy",
+        expectedPreviewSrc: "/api/files/img-pixel/blob",
+        expectedEditorSrc: "/api/files/img-pixel/thumb?size=800",
+        expectedBrokenText: null,
+      },
+      {
+        label: "broken",
+        markdown: "![Missing](../_attachments/missing.png)",
+        expectedAlt: "Missing",
+        expectedPreviewSrc: null,
+        expectedEditorSrc: null,
+        expectedBrokenText: "Image not found: Missing",
+      },
+    ])(
+      "renders $label offline in both Preview and Editor after hydrateQueryClient",
+      async ({
+        markdown,
+        expectedAlt,
+        expectedPreviewSrc,
+        expectedEditorSrc,
+        expectedBrokenText,
+      }) => {
+        const noteText = `Intro\n\n${markdown}\n`;
+        await clearLocalCache();
+        await writeCachedSession("owner@example.com");
+        await writeCachedRoot(node("root-id", "Vault", "folder"));
+        await writeCachedFolder("root-id", [
+          node("notes-id", "Notes", "folder"),
+          node("att-id", "_attachments", "folder"),
+        ]);
+        await writeCachedFolder("notes-id", [node("img-note", "Images.md", "markdown")]);
+        await writeCachedFile("img-note", noteText, '"e-img"');
+        await writeCachedVaultIndex({
+          rootId: "root-id",
+          folders: [
+            { id: "notes-id", name: "Notes", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "att-id", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [
+            { id: "img-note", name: "Images.md", parentId: "notes-id", modifiedTime: MODIFIED },
+          ],
+          images: [
+            {
+              id: "img-pixel",
+              name: "pixel.png",
+              parentId: "att-id",
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+            },
+            {
+              id: "img-spaced",
+              name: "my shot.png",
+              parentId: "att-id",
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+            },
+          ],
+          truncated: false,
+        });
+
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        });
+        await hydrateQueryClient(queryClient, "img-note");
+
+        server.use(http.all("*", () => HttpResponse.error()));
+
+        const hydratedFile = queryClient.getQueryData<{ text: string; revision: string }>([
+          "files",
+          "img-note",
+          "content",
+        ]);
+        expect(hydratedFile?.text).toBe(noteText);
+
+        render(
+          <QueryClientProvider client={queryClient}>
+            <HydratedPreviewAndEditor fileId="img-note" text={hydratedFile!.text} />
+          </QueryClientProvider>,
+        );
+
+        const previewBox = screen.getByTestId("offline-preview");
+        const editorBox = screen.getByTestId("offline-editor");
+        const view = await getEditorView(editorBox);
+        let parsed = false;
+        act(() => {
+          parsed = forceParsing(view, view.state.doc.length, 5_000);
+        });
+        expect(parsed).toBe(true);
+        const shadow = editorBox.querySelector('[data-testid="editor-host"]')!.shadowRoot!;
+
+        if (expectedBrokenText !== null) {
+          const fallback = within(previewBox).getByRole("img", { name: expectedBrokenText });
+          expect(fallback.tagName).toBe("SPAN");
+          expect(fallback).toHaveTextContent(expectedBrokenText);
+
+          expect(shadow.querySelector(".cm-image-preview img")).toBeNull();
+          expect(shadow.querySelector(".cm-image-preview-missing")?.textContent).toBe(
+            expectedBrokenText,
+          );
+        } else {
+          const img = within(previewBox).getByRole("img", { name: expectedAlt });
+          expect(img.tagName).toBe("IMG");
+          expect(img).toHaveAttribute("src", expectedPreviewSrc);
+
+          const editorImg = shadow.querySelector<HTMLImageElement>(".cm-image-preview img");
+          expect(editorImg).not.toBeNull();
+          expect(editorImg?.getAttribute("src")).toBe(expectedEditorSrc);
+          expect(editorImg?.alt).toBe(expectedAlt);
+        }
+
+        queryClient.clear();
+      },
+    );
+  });
+
+  it("hydrateQueryClient seeds every query key read by render paths", async () => {
+    const fileId = "inv-note";
+    const rootId = "inv-root";
+    const folderId = "inv-notes";
+    const expectedIndex = {
+      rootId,
+      folders: [{ id: folderId, name: "Notes", parentId: rootId, modifiedTime: MODIFIED }],
+      files: [{ id: fileId, name: "Doc.md", parentId: folderId, modifiedTime: MODIFIED }],
+      images: [
+        {
+          id: "inv-img",
+          name: "shot.png",
+          parentId: folderId,
+          modifiedTime: MODIFIED,
+          createdTime: MODIFIED,
+        },
+      ],
+      truncated: false,
+    };
+
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com", "Alex");
+    await writeCachedRoot(node(rootId, "Vault", "folder"));
+    await writeCachedFolder(rootId, [node(folderId, "Notes", "folder")]);
+    await writeCachedFolder(folderId, [node(fileId, "Doc.md", "markdown")]);
+    await writeCachedFile(fileId, "# Invariant\n", '"etag-inv"');
+    await writeCachedVaultIndex(expectedIndex);
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await hydrateQueryClient(queryClient, fileId);
+
+    const renderPathQueryKeys: readonly (readonly unknown[])[] = [
+      ["vault", "index"], // useAttachmentRefs
+      ["files", fileId, "content"], // DocumentView
+      ["folders", rootId, "children"], // FileTree
+      ["folders", folderId, "children"], // FileTree
+      ["session"], // App
+      ["root"], // App
+    ];
+
+    for (const key of renderPathQueryKeys) {
+      expect(
+        queryClient.getQueryData(key),
+        `missing hydrated key ${JSON.stringify(key)}`,
+      ).toBeDefined();
+    }
+    expect(queryClient.getQueryData(["vault", "index"])).toEqual(expectedIndex);
+    expect(queryClient.getQueryData(["files", fileId, "content"])).toEqual({
+      text: "# Invariant\n",
+      revision: '"etag-inv"',
+    });
+    expect(queryClient.getQueryData(["session"])).toEqual({
+      email: "owner@example.com",
+      name: "Alex",
+    });
+    expect(queryClient.getQueryData(["root"])).toEqual(node(rootId, "Vault", "folder"));
+
+    queryClient.clear();
   });
 });

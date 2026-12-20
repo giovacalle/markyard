@@ -98,7 +98,7 @@ export class ResponseSink extends Context.Service<
   }
 >()("@markyard/bff/ResponseSink") {}
 
-/** The synced UI state, keyed by account email. Disabled when no database is bound. */
+/** The synced UI state and per-email session epoch, keyed by account email. Disabled when no database is bound. */
 export interface StateStoreService {
   /** `false` when the Worker has no `STATE_DB` binding: reads and writes answer `null`. */
   readonly enabled: boolean;
@@ -112,10 +112,36 @@ export interface StateStoreService {
     state: UserState,
     updatedAt: number,
   ) => Effect.Effect<StoredUserState | null, UpstreamError>;
+  /** Current per-email session epoch (`0` when absent or when the store is disabled). */
+  readonly getEpoch: (email: string) => Effect.Effect<number, UpstreamError>;
+  /** Atomically increments and returns the per-email session epoch, or `null` when disabled. */
+  readonly bumpEpoch: (email: string) => Effect.Effect<number | null, UpstreamError>;
 }
 
 export class StateStore extends Context.Service<StateStore, StateStoreService>()(
   "@markyard/bff/StateStore",
+) {}
+
+export interface CachedJwks {
+  readonly keys: ReadonlyMap<string, CryptoKey>;
+  readonly fetchedAt: number;
+}
+
+export interface CachedEpoch {
+  readonly epoch: number;
+  readonly fetchedAt: number;
+}
+
+/** Per-isolate cache for Google OIDC JWKS keys and per-email session epochs. */
+export interface OidcCacheService {
+  readonly getJwks: () => CachedJwks | undefined;
+  readonly setJwks: (entry: CachedJwks) => void;
+  readonly getEpoch: (email: string) => CachedEpoch | undefined;
+  readonly setEpoch: (email: string, epoch: number, fetchedAt: number) => void;
+}
+
+export class OidcCache extends Context.Service<OidcCache, OidcCacheService>()(
+  "@markyard/bff/OidcCache",
 ) {}
 
 /** Expected storage failures shared across backends. */
@@ -245,4 +271,5 @@ export type RequestServices =
   | Upstream
   | CookieSealer
   | ResponseSink
-  | StateStore;
+  | StateStore
+  | OidcCache;
