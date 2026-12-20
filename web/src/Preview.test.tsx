@@ -467,4 +467,35 @@ describe("Preview images", () => {
       screen.getByRole("img", { name: "Image index truncated: missing.png" }),
     ).toHaveTextContent("Image index truncated: missing.png");
   });
+
+  it("resolves a relative reference to an S3 attachment id", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const s3RootId = "VmF1bHQ";
+    const s3AttFolderId = "VmF1bHQvX2F0dGFjaG1lbnRz";
+    const s3NotesFolderId = "VmF1bHQvTm90ZXM";
+    const s3ShotId = "VmF1bHQvX2F0dGFjaG1lbnRzL3Nob3QucG5n";
+    const index = {
+      rootId: s3RootId,
+      folders: [
+        { id: s3AttFolderId, name: "_attachments", parentId: s3RootId, modifiedTime: T },
+        { id: s3NotesFolderId, name: "Notes", parentId: s3RootId, modifiedTime: T },
+      ],
+      files: [],
+      images: [{ id: s3ShotId, name: "shot.png", parentId: s3AttFolderId, modifiedTime: T }],
+      truncated: false,
+    };
+    const resolveImage = (ref: string) =>
+      resolveAttachmentRef({
+        ref,
+        noteDir: ["Notes"],
+        index,
+        attachmentsFolder: "_attachments",
+      });
+
+    render(<Preview resolveImage={resolveImage} text="![x](../_attachments/shot.png)" />);
+
+    const img = screen.getByRole("img", { name: "x" });
+    expect(img.tagName).toBe("IMG");
+    expect(img).toHaveAttribute("src", `/api/files/${s3ShotId}/blob`);
+  });
 });
