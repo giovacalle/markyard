@@ -108,8 +108,8 @@ export function startSandboxRuntime(options: SandboxRuntimeOptions): () => void 
   if (body) {
     body.style.setProperty("margin", "0");
     body.style.setProperty("background", "transparent");
-    body.style.setProperty("color", "var(--markyard-text, inherit)");
-    body.style.setProperty("font-family", "var(--markyard-font-sans, system-ui, sans-serif)");
+    body.style.setProperty("color", "var(--ui-foreground, inherit)");
+    body.style.setProperty("font-family", "var(--markyard-font-ui, system-ui, sans-serif)");
   }
 
   let stopped = false;

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PluginTheme, SandboxToHostMessage } from "./pluginProtocol";
 import { createBlobModuleLoader, startSandboxRuntime } from "./pluginSandboxRuntime";
+import { PLUGIN_THEME_TOKEN_NAMES } from "./pluginThemeTokens";
 
 interface FakeResizeObserverController {
   ResizeObserver: typeof ResizeObserver;
@@ -132,6 +133,18 @@ describe("pluginSandboxRuntime", () => {
     });
     return { parent, root, resize, stop };
   }
+
+  it("styles document.body using host-provided --ui-foreground and --markyard-font-ui tokens", () => {
+    setup(async () => ({ default: () => {} }));
+
+    const color = document.body.style.getPropertyValue("color");
+    const fontFamily = document.body.style.getPropertyValue("font-family");
+
+    expect(color).toBe("var(--ui-foreground, inherit)");
+    expect(fontFamily).toBe("var(--markyard-font-ui, system-ui, sans-serif)");
+    expect(PLUGIN_THEME_TOKEN_NAMES).toContain("--ui-foreground");
+    expect(PLUGIN_THEME_TOKEN_NAMES).toContain("--markyard-font-ui");
+  });
 
   it("init loads the plugin and calls render with source, theme and propose, then posts ready with the init rev", async () => {
     const renderCalls: Array<{
