@@ -547,6 +547,7 @@ describe("AttachmentsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete shared.png" }));
     const dialog = await screen.findByRole("dialog", { name: "Delete image" });
     expect(dialog).toHaveTextContent("Delete shared.png permanently? This can't be undone.");
+    expect(dialog.textContent?.match(/can't be undone/gi) ?? []).toHaveLength(1);
     expect(dialog).not.toHaveTextContent(/Drive Trash/i);
     expect(within(dialog).queryByRole("button", { name: "Move to Trash" })).toBeNull();
 
