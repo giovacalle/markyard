@@ -15,6 +15,14 @@ const IndexEntry = Schema.Struct({
   modifiedTime: Schema.String,
 });
 
+const ImageIndexEntry = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  parentId: Schema.String,
+  modifiedTime: Schema.String,
+  createdTime: Schema.optionalKey(Schema.String),
+});
+
 export class VaultGroup extends HttpApiGroup.make("vault")
   .add(
     HttpApiEndpoint.get("index", "/api/vault/index", {
@@ -22,6 +30,7 @@ export class VaultGroup extends HttpApiGroup.make("vault")
         rootId: Schema.String,
         folders: Schema.Array(IndexEntry),
         files: Schema.Array(IndexEntry),
+        images: Schema.Array(ImageIndexEntry),
         truncated: Schema.Boolean,
       }),
       error: VaultErrors,

@@ -18,6 +18,7 @@ export interface VaultItem {
   readonly name: string;
   readonly kind: Kind;
   readonly modifiedTime: string;
+  readonly createdTime?: string;
   readonly parents: ReadonlyArray<string>;
   readonly live: boolean;
   readonly blob: boolean;

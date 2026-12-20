@@ -10,6 +10,7 @@ import {
   type UploadedAttachment,
   validateAttachment,
 } from "./api";
+import { escapeAlt } from "./attachmentResolver";
 
 interface Placeholder {
   from: number;
@@ -59,12 +60,7 @@ export function hasUploadPlaceholder(text: string): boolean {
   return UPLOAD_PLACEHOLDER_PATTERN.test(text);
 }
 
-/** Escapes text for a Markdown image alt (`![…]`). */
-function escapeAlt(text: string): string {
-  return text.replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g, " ");
-}
-
-function stem(name: string): string {
+export function stem(name: string): string {
   const base = name.replace(/\.[^.]+$/, "").trim();
   return base.length > 0 ? base : "image";
 }
@@ -117,6 +113,8 @@ let nextId = 1;
 
 export interface UploadCallbacks {
   upload: (file: File) => Promise<UploadedAttachment>;
+  linkFor: (uploaded: UploadedAttachment) => string;
+  onUploaded?: (uploaded: UploadedAttachment) => void;
   onStart: () => void;
   onSettled: () => void;
   onError: (message: string) => void;
@@ -152,8 +150,8 @@ export function insertImages(
     callbacks.onStart();
     callbacks.upload(file).then(
       (uploaded) => {
-        const url = `/api/files/${encodeURIComponent(uploaded.id)}/blob`;
-        replacePlaceholder(view, id, `![${escapeAlt(stem(uploaded.name))}](${url})`, true);
+        callbacks.onUploaded?.(uploaded);
+        replacePlaceholder(view, id, callbacks.linkFor(uploaded), true);
         callbacks.onSettled();
       },
       (error: unknown) => {

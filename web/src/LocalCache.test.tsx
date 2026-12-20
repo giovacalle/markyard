@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
@@ -8,6 +9,9 @@ import {
   readAllCachedFolders,
   readCachedAccount,
   readCachedFile,
+  readCachedVaultIndex,
+  removeCachedVaultIndexImage,
+  upsertCachedVaultIndexImage,
   writeCachedFile,
   writeCachedFolder,
   writeCachedRoot,
@@ -415,5 +419,184 @@ describe("local IndexedDB read cache (Dexie)", () => {
     await writeCachedSession("other@example.com");
     expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBeNull();
     expect((await readCachedAccount())?.name).toBeUndefined();
+  });
+
+  it("renders relative attachment images and broken-ref reasons offline after a reload", async () => {
+    const noteText = [
+      "![Relative Pixel](../_attachments/pixel.png)",
+      "![Root Pixel](/_attachments/pixel.png)",
+      "![Spaced Image](<../_attachments/my shot.png>)",
+      "![Legacy Pixel](/api/files/img-pixel/blob)",
+      "![Missing Image](../_attachments/missing.png)",
+    ].join("\n\n");
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "t-1" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Vault", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [node("notes-id", "Notes", "folder"), node("att-id", "_attachments", "folder")],
+        }),
+      ),
+      http.get("/api/folders/notes-id/children", () =>
+        HttpResponse.json({
+          nodes: [node("img-note", "Images.md", "markdown")],
+        }),
+      ),
+      http.get(
+        "/api/files/img-note/content",
+        () => new HttpResponse(noteText, { status: 200, headers: { ETag: '"e-img"' } }),
+      ),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "notes-id", name: "Notes", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "att-id", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [
+            { id: "img-note", name: "Images.md", parentId: "notes-id", modifiedTime: MODIFIED },
+          ],
+          images: [
+            {
+              id: "img-pixel",
+              name: "pixel.png",
+              parentId: "att-id",
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+            },
+            {
+              id: "img-spaced",
+              name: "my shot.png",
+              parentId: "att-id",
+              modifiedTime: MODIFIED,
+              createdTime: MODIFIED,
+            },
+          ],
+          truncated: false,
+        }),
+      ),
+    );
+
+    history.replaceState(null, "", "/?file=img-note");
+    const first = render(<App />);
+    const onlinePreview = await screen.findByRole("region", { name: "Preview" });
+    await vi.waitFor(() => {
+      const rel = within(onlinePreview).getByRole("img", { name: "Relative Pixel" });
+      expect(rel.tagName).toBe("IMG");
+      expect(rel).toHaveAttribute("src", "/api/files/img-pixel/blob");
+    });
+    expect(within(onlinePreview).getByRole("img", { name: "Missing Image" })).toHaveTextContent(
+      "Image not found: Missing Image",
+    );
+
+    // Let background IndexedDB writes settle before simulating an offline reload.
+    await vi.waitFor(async () => {
+      expect(await readCachedFile("img-note")).toEqual({ text: noteText, revision: '"e-img"' });
+      expect((await readCachedVaultIndex())?.images).toHaveLength(2);
+    });
+    first.unmount();
+
+    // Cold reload while completely offline.
+    server.use(
+      http.get("/api/session", () => HttpResponse.error()),
+      http.get("/api/changes/start-token", () => HttpResponse.error()),
+      http.get("/api/root", () => HttpResponse.error()),
+      http.get("/api/folders/:id/children", () => HttpResponse.error()),
+      http.get("/api/files/:id/content", () => HttpResponse.error()),
+      http.get("/api/vault/index", () => HttpResponse.error()),
+    );
+
+    history.replaceState(null, "", "/?file=img-note");
+    render(<App />);
+    const offlinePreview = await screen.findByRole("region", { name: "Preview" });
+
+    await vi.waitFor(() => {
+      const rel = within(offlinePreview).getByRole("img", { name: "Relative Pixel" });
+      expect(rel.tagName).toBe("IMG");
+      expect(rel).toHaveAttribute("src", "/api/files/img-pixel/blob");
+    });
+    expect(within(offlinePreview).getByRole("img", { name: "Root Pixel" })).toHaveAttribute(
+      "src",
+      "/api/files/img-pixel/blob",
+    );
+    expect(within(offlinePreview).getByRole("img", { name: "Spaced Image" })).toHaveAttribute(
+      "src",
+      "/api/files/img-spaced/blob",
+    );
+    expect(within(offlinePreview).getByRole("img", { name: "Legacy Pixel" })).toHaveAttribute(
+      "src",
+      "/api/files/img-pixel/blob",
+    );
+    expect(within(offlinePreview).getByRole("img", { name: "Missing Image" })).toHaveTextContent(
+      "Image not found: Missing Image",
+    );
+
+    // Incremental image upsert/remove and account switch keep the persisted vault index accurate.
+    await upsertCachedVaultIndexImage({
+      id: "img-new",
+      name: "added.png",
+      parentId: "att-id",
+      modifiedTime: MODIFIED,
+      createdTime: MODIFIED,
+    });
+    expect((await readCachedVaultIndex())?.images?.map((img) => img.id)).toContain("img-new");
+    await removeCachedVaultIndexImage("img-new");
+    expect((await readCachedVaultIndex())?.images?.map((img) => img.id)).not.toContain("img-new");
+    await writeCachedSession("other@example.com");
+    expect(await readCachedVaultIndex()).toBeUndefined();
+  });
+
+  it("shows an unavailable reason instead of staying pending when the vault index fails and nothing is cached", async () => {
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-id", "Vault", "folder"));
+    await writeCachedFolder("root-id", [node("notes-id", "Notes", "folder")]);
+    await writeCachedFolder("notes-id", [node("img-note", "Images.md", "markdown")]);
+    await writeCachedFile(
+      "img-note",
+      [
+        "![Relative Pixel](../_attachments/pixel.png)",
+        "![Legacy Pixel](/api/files/img-pixel/blob)",
+      ].join("\n\n"),
+      '"e-img"',
+    );
+
+    server.use(
+      http.get("/api/session", () => HttpResponse.error()),
+      http.get("/api/changes/start-token", () => HttpResponse.error()),
+      http.get("/api/root", () => HttpResponse.error()),
+      http.get("/api/folders/:id/children", () => HttpResponse.error()),
+      http.get("/api/files/:id/content", () => HttpResponse.error()),
+      http.get("/api/vault/index", () => HttpResponse.error()),
+    );
+
+    history.replaceState(null, "", "/?file=img-note");
+    const rendered = render(<App />);
+    const preview = await screen.findByRole("region", { name: "Preview" });
+
+    await vi.waitFor(() => {
+      expect(within(preview).getByRole("img", { name: "Relative Pixel" })).toHaveTextContent(
+        "Image index unavailable: Relative Pixel",
+      );
+    });
+    const legacy = within(preview).getByRole("img", { name: "Legacy Pixel" });
+    expect(legacy.tagName).toBe("IMG");
+    expect(legacy).toHaveAttribute("src", "/api/files/img-pixel/blob");
+    rendered.unmount();
+
+    // Also verify when React Query pauses the query offline (`navigator.onLine === false`).
+    onlineManager.setOnline(false);
+    try {
+      render(<App />);
+      const pausedPreview = await screen.findByRole("region", { name: "Preview" });
+      await vi.waitFor(() => {
+        expect(
+          within(pausedPreview).getByRole("img", { name: "Relative Pixel" }),
+        ).toHaveTextContent("Image index unavailable: Relative Pixel");
+      });
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 });

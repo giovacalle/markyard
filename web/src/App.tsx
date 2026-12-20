@@ -468,9 +468,9 @@ function SessionContent({
   const driveChanges = useDriveChanges();
   const vaultSync = useVaultSync();
   const vaultState = useVaultSyncState();
-  const moveNode = useMoveNode();
   const [moveTarget, setMoveTarget] = useState<DriveNode | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
+  const moveNode = useMoveNode({ onNotice: setMoveError });
   const pendingOpsCount = usePendingOpsCount();
   const pendingSyncCount = useTotalPendingSyncCount();
   const online = useOnlineStatus();
@@ -1771,6 +1771,7 @@ function SessionContent({
               node={moveTarget}
               rootId={rootQuery.data?.id}
               onClose={() => setMoveTarget(null)}
+              onNotice={setMoveError}
             />
 
             <NewFromTemplateDialog

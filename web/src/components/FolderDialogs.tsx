@@ -368,7 +368,7 @@ function OpenDeleteFolderDialog({
             ) : (
               <>
                 All notes and subfolders inside <span className="font-semibold">{folder.name}</span>{" "}
-                will also be permanently deleted. This can&apos;t be undone.
+                will also be permanently deleted.
               </>
             )}
           </div>

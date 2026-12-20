@@ -648,11 +648,7 @@ export function AttachmentsPanel({
           tagSuggestions={tagSuggestions}
           canEditTags={canDelete}
           editTagsHint={editTagsHint}
-          onFilterTag={(tag) => {
-            if (capabilities.tags) {
-              setSearch(`#${tag}`);
-            }
-          }}
+          onFilterTag={(tag) => setSearch(`#${tag}`)}
           onOpenNote={onOpenNote}
           onClose={() => setInfoOpen(false)}
         />

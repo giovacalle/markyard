@@ -1,10 +1,12 @@
 import { undo } from "@codemirror/commands";
+import { forceParsing } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import { MAX_ATTACHMENT_BYTES } from "./api";
+import { MAX_ATTACHMENT_BYTES, type UploadedAttachment } from "./api";
+import { relativeReference, resolveAttachmentRef } from "./attachmentResolver";
 import { Editor } from "./components/Editor";
 import { resetSettings, updateSettings } from "./settings";
 
@@ -111,11 +113,11 @@ describe("Editor inline images", () => {
     await upload.release();
     await waitFor(() =>
       expect(view.state.doc.toString()).toBe(
-        "# Intro\n![Screen Shot](/api/files/img-1/blob) after",
+        "# Intro\n![Screen Shot](</_attachments/Screen Shot.png>) after",
       ),
     );
     expect(onChange).toHaveBeenLastCalledWith(
-      "# Intro\n![Screen Shot](/api/files/img-1/blob) after",
+      "# Intro\n![Screen Shot](</_attachments/Screen Shot.png>) after",
     );
     expect(upload.requests).toEqual([
       { type: "image/png", filename: "Screen%20Shot.png", folder: null },
@@ -152,7 +154,7 @@ describe("Editor inline images", () => {
 
     await upload.release();
     await waitFor(() =>
-      expect(view.state.doc.toString()).toBe("A\n![diagram](/api/files/img-9/blob)"),
+      expect(view.state.doc.toString()).toBe("A\n![diagram](/_attachments/diagram.webp)"),
     );
     expect(upload.requests[0].type).toBe("image/webp");
   });
@@ -167,7 +169,7 @@ describe("Editor inline images", () => {
     fireEvent.change(input, { target: { files: [image("IMG_0001.jpg", "image/jpeg")] } });
 
     await waitFor(() =>
-      expect(view.state.doc.toString()).toBe("![IMG_0001](/api/files/img-3/blob)"),
+      expect(view.state.doc.toString()).toBe("![IMG_0001](/_attachments/IMG_0001.jpg)"),
     );
   });
 
@@ -227,9 +229,7 @@ describe("Editor inline images", () => {
 
     pasteFiles(view, [image("shot.png")]);
     await upload.release();
-    await waitFor(() =>
-      expect(view.state.doc.toString()).toBe("![shot](/api/files/img-nested/blob)"),
-    );
+    await waitFor(() => expect(view.state.doc.toString()).toBe("![shot](/Assets/Images/shot.png)"));
     expect(upload.requests).toEqual([
       { type: "image/png", filename: "shot.png", folder: encodeURIComponent("Assets/Images") },
     ]);
@@ -245,5 +245,63 @@ describe("Editor inline images", () => {
     await upload.release();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
     expect(view.state.doc.toString()).toBe("rewritten");
+  });
+
+  it("inserts a note-relative reference with angle brackets for spaces and records the upload for live preview", async () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const upload = deferredUpload(() => uploaded("img-rel", "My Shot.png"));
+    const recorded: UploadedAttachment[] = [];
+    const images: Array<{ id: string; name: string; parentId: string; modifiedTime: string }> = [];
+    const makeAttachments = () => ({
+      resolve: (ref: string) =>
+        resolveAttachmentRef({
+          ref,
+          noteDir: ["Notes"],
+          index: {
+            rootId: "root",
+            folders: [{ id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T }],
+            files: [],
+            images: [...images],
+            truncated: false,
+          },
+          attachmentsFolder: "_attachments",
+        }),
+      referenceFor: (u: UploadedAttachment) =>
+        relativeReference(["Notes"], ["_attachments", u.name]),
+      recordUpload: (u: UploadedAttachment) => {
+        recorded.push(u);
+        images.push({ id: u.id, name: u.name, parentId: "f-att", modifiedTime: T });
+      },
+    });
+    const onChange = vi.fn();
+    const result = render(
+      <Editor initialText={"Intro\n"} onChange={onChange} attachments={makeAttachments()} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    act(() => {
+      view.dispatch({ selection: { anchor: 6 } });
+    });
+
+    pasteFiles(view, [image("My Shot.png")]);
+    await upload.release();
+    await waitFor(() =>
+      expect(view.state.doc.toString()).toBe("Intro\n![My Shot](<../_attachments/My Shot.png>)"),
+    );
+    expect(recorded).toHaveLength(1);
+
+    result.rerender(
+      <Editor
+        initialText={"Intro\n"}
+        text={view.state.doc.toString()}
+        onChange={onChange}
+        attachments={makeAttachments()}
+      />,
+    );
+    act(() => {
+      forceParsing(view, view.state.doc.length, 5_000);
+    });
+    const img = root.querySelector<HTMLImageElement>(".cm-image-preview img");
+    expect(img?.getAttribute("src")).toBe("/api/files/img-rel/thumb?size=800");
   });
 });

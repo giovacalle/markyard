@@ -14,6 +14,12 @@ import {
 import Markdown, { type Components } from "react-markdown";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
+import type { VaultIndex } from "../api";
+import {
+  type ImageResolver,
+  resolveAttachmentRef,
+  unresolvedReasonLabel,
+} from "../attachmentResolver";
 import { normalizeFrontmatterFence } from "../frontmatter";
 import { isExternalHref, safeImageSrc } from "../safeUrl";
 import { CALLOUT_LABELS, type CalloutType, remarkCallouts } from "../remarkCallouts";
@@ -156,24 +162,59 @@ export function bareUrlOf(paragraph: HastNode | undefined): string | null {
   return label === href || `${label}/` === href || label === `${href}/` ? href : null;
 }
 
+const EMPTY_VAULT_INDEX: VaultIndex = {
+  rootId: "",
+  folders: [],
+  files: [],
+  images: [],
+  truncated: false,
+};
+
+const defaultResolveImage: ImageResolver = (ref) =>
+  resolveAttachmentRef({
+    ref,
+    noteDir: null,
+    index: EMPTY_VAULT_INDEX,
+    attachmentsFolder: "",
+  });
+
+const PreviewImageResolverContext = createContext<ImageResolver>(defaultResolveImage);
+
+function ImageFallback({ label, title, text }: { label: string; title?: string; text: string }) {
+  return (
+    <span
+      role="img"
+      aria-label={label || "Image"}
+      title={title}
+      className="markdown-image-fallback"
+    >
+      {text}
+    </span>
+  );
+}
+
 function MarkdownImage({ src, alt, title }: { src?: unknown; alt?: string; title?: string }) {
+  const resolveImage = useContext(PreviewImageResolverContext);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const label = alt ?? "";
-  const safe = safeImageSrc(src);
-  const hasSource = typeof src === "string" && src.trim().length > 0;
-  if (safe === null || failedSrc === safe) {
-    const reason = safe !== null ? "Image unavailable: " : hasSource ? "Image blocked: " : "";
+  const raw = typeof src === "string" ? src.trim() : "";
+  if (raw.length === 0) {
+    return <ImageFallback label={label} title={title} text={label || "image"} />;
+  }
+  const resolution = resolveImage(raw);
+  if (resolution.status === "pending") {
+    return <ImageFallback label={label} title={title} text={label || "Loading image…"} />;
+  }
+  if (resolution.status === "unresolved") {
+    const reason = unresolvedReasonLabel(resolution.reason);
     return (
-      <span
-        role="img"
-        aria-label={label || "Image"}
-        title={title}
-        className="markdown-image-fallback"
-      >
-        {reason}
-        {label || "image"}
-      </span>
+      <ImageFallback label={label} title={title} text={label ? `${reason}: ${label}` : reason} />
     );
+  }
+  const safe = resolution.status === "resolved" ? safeImageSrc(resolution.src) : null;
+  if (safe === null || failedSrc === safe) {
+    const reason = safe !== null ? "Image unavailable: " : "Image blocked: ";
+    return <ImageFallback label={label} title={title} text={`${reason}${label || "image"}`} />;
   }
   return (
     <img
@@ -448,6 +489,7 @@ const HIGHLIGHT_OPTIONS = {
 export function Preview({
   text,
   onRewriteNote,
+  resolveImage = defaultResolveImage,
 }: {
   text: string;
   /**
@@ -455,6 +497,8 @@ export function Preview({
    * omit to keep the note read-only.
    */
   onRewriteNote?: (nextText: string) => void;
+  /** Resolves relative or legacy image references for this note. */
+  resolveImage?: ImageResolver;
 }) {
   const markdown = useMemo(() => normalizeFrontmatterFence(text), [text]);
   // Render-time on purpose: an effect would run only after the parse and the code blocks' commit.
@@ -508,12 +552,14 @@ export function Preview({
   );
 
   return (
-    <PreviewNoteContext.Provider value={context}>
-      {hasQueries ? (
-        <QueryVaultDocumentsProvider>{rendered}</QueryVaultDocumentsProvider>
-      ) : (
-        rendered
-      )}
-    </PreviewNoteContext.Provider>
+    <PreviewImageResolverContext.Provider value={resolveImage}>
+      <PreviewNoteContext.Provider value={context}>
+        {hasQueries ? (
+          <QueryVaultDocumentsProvider>{rendered}</QueryVaultDocumentsProvider>
+        ) : (
+          rendered
+        )}
+      </PreviewNoteContext.Provider>
+    </PreviewImageResolverContext.Provider>
   );
 }

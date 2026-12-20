@@ -50,6 +50,7 @@ const toVaultItem = (file: DriveFile): VaultItem => ({
   name: file.name,
   kind: kindOf(file),
   modifiedTime: file.modifiedTime,
+  ...(file.createdTime === undefined ? {} : { createdTime: file.createdTime }),
   parents: file.parents,
   live: !file.trashed,
   blob: isBlobMime(file.mimeType),

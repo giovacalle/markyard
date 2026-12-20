@@ -34,14 +34,16 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ATTACHMENT_TYPES, uploadAttachment } from "../api";
+import { formatImageReference, relativeReference } from "../attachmentResolver";
 import { useCapabilities } from "../capabilities";
 import { adoptUserSheet } from "../customCss";
 import { matchCodeLanguage } from "../editorCodeLanguages";
 import { type CompletionSources, pkmCompletions } from "../editorCompletion";
 import { focusMode, typewriterMode } from "../editorModes";
+import { folderPathSegments } from "../folderPath";
 import type { Frontmatter } from "../frontmatter";
 import { imagePreviews } from "../imagePreviews";
-import { dragHasFiles, imageFiles, imagePlaceholders, insertImages } from "../imageUploads";
+import { dragHasFiles, imageFiles, imagePlaceholders, insertImages, stem } from "../imageUploads";
 import {
   continueListItem,
   cycleHeading,
@@ -56,6 +58,7 @@ import { hasQueryFence } from "../queryFormat";
 import { queryPreviews, QueryWidgetRegistry } from "../queryPreviews";
 import { getSettings } from "../settings";
 import type { TemplateNote } from "../templates";
+import type { AttachmentHelpers } from "../useAttachmentRefs";
 import { getViewPrefs, setViewPref, useViewPrefs } from "../viewPrefs";
 import { noteStem } from "../wikilinks";
 import { AccessoryBar, type AccessoryAction } from "./AccessoryBar";
@@ -470,6 +473,7 @@ export function Editor({
   active = true,
   text,
   aboveEditor,
+  attachments,
 }: {
   initialText: string;
   onChange: (text: string) => void;
@@ -495,6 +499,8 @@ export function Editor({
   text?: string;
   /** Optional content rendered between the formatting toolbar and the CodeMirror editor surface. */
   aboveEditor?: ReactNode;
+  /** Attachment resolver and relative-path upload helpers for the open note. */
+  attachments?: AttachmentHelpers;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -513,6 +519,8 @@ export function Editor({
   const capabilities = useCapabilities();
   const thumbnailsRef = useRef(capabilities.thumbnails);
   thumbnailsRef.current = capabilities.thumbnails;
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
   const imagePreviewsRef = useRef(new Compartment());
   const focusModeRef = useRef(new Compartment());
   const typewriterRef = useRef(new Compartment());
@@ -559,8 +567,16 @@ export function Editor({
         return;
       }
       setUploadError(null);
+      const attFolder = getSettings().attachmentsFolder;
       insertImages(view, files, pos, {
-        upload: (file) => uploadAttachment(file, undefined, getSettings().attachmentsFolder),
+        upload: (file) => uploadAttachment(file, undefined, attFolder),
+        linkFor: (uploaded) => {
+          const targetPath =
+            attachmentsRef.current?.referenceFor(uploaded) ??
+            relativeReference(null, [...folderPathSegments(attFolder), uploaded.name]);
+          return formatImageReference(stem(uploaded.name), targetPath);
+        },
+        onUploaded: (uploaded) => attachmentsRef.current?.recordUpload(uploaded),
         onStart: () => setUploading((n) => n + 1),
         onSettled: () => setUploading((n) => Math.max(0, n - 1)),
         onError: setUploadError,
@@ -681,7 +697,12 @@ export function Editor({
         syntaxHighlighting(YAML_HIGHLIGHT),
         history(),
         imagePlaceholders,
-        imagePreviewsRef.current.of(imagePreviews({ thumbnails: thumbnailsRef.current })),
+        imagePreviewsRef.current.of(
+          imagePreviews({
+            thumbnails: thumbnailsRef.current,
+            resolve: attachmentsRef.current?.resolve,
+          }),
+        ),
         queryPreviews(queryWidgets),
         imageEvents,
         MARKDOWN_EDITING,
@@ -812,13 +833,14 @@ export function Editor({
     });
   }, [prefs.focusMode, prefs.typewriterMode]);
 
+  const resolveImage = attachments?.resolve;
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: imagePreviewsRef.current.reconfigure(
-        imagePreviews({ thumbnails: capabilities.thumbnails }),
+        imagePreviews({ thumbnails: capabilities.thumbnails, resolve: resolveImage }),
       ),
     });
-  }, [capabilities.thumbnails]);
+  }, [capabilities.thumbnails, resolveImage]);
 
   const run = (command: (view: EditorView) => boolean) => {
     if (viewRef.current) {

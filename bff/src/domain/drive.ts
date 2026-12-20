@@ -21,6 +21,7 @@ export interface DriveFile {
   readonly name: string;
   readonly mimeType: string;
   readonly modifiedTime: string;
+  readonly createdTime?: string;
   readonly trashed: boolean;
   readonly parents: ReadonlyArray<string>;
 }
@@ -131,13 +132,22 @@ const isStringArray = (u: unknown): u is Array<string> => Array.isArray(u) && u.
 
 export const decodeDriveFile = (json: unknown): DriveFile | undefined => {
   if (!isObject(json)) return undefined;
-  const { id, name, mimeType, modifiedTime } = json;
+  const { id, name, mimeType, modifiedTime, createdTime } = json;
   if (!isString(id) || !isString(name) || !isString(mimeType) || !isString(modifiedTime))
     return undefined;
+  if (createdTime !== undefined && createdTime !== null && !isString(createdTime)) return undefined;
   const trashed = withDefault(json, "trashed", isBool, false);
   const parents = withDefault(json, "parents", isStringArray, []);
   if (trashed === null || parents === null) return undefined;
-  return { id, name, mimeType, modifiedTime, trashed, parents };
+  return {
+    id,
+    name,
+    mimeType,
+    modifiedTime,
+    ...(isString(createdTime) ? { createdTime } : {}),
+    trashed,
+    parents,
+  };
 };
 
 export const decodeDriveRevision = (json: unknown): DriveRevision | undefined => {

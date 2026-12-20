@@ -1,10 +1,17 @@
-// Live image previews in the editor: an attachment image (`![alt](/api/files/<id>/blob)`) shows
-// its Drive thumbnail under its line, and its long URL folds into a small image chip until the
-// cursor or selection touches the image. Code blocks and external images are left alone.
+// Live image previews in the editor: a resolved vault image (relative path or legacy
+// `/api/files/<id>/blob`) shows its Drive thumbnail under its line, and its URL folds into a small
+// image chip until the cursor or selection touches the image. Unresolved refs stay unfolded with a
+// reason below their line; code blocks, pending refs, and external images are left alone.
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, type Range, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { attachmentPreviewUrl } from "./attachmentRefs";
+import {
+  type AttachmentUnresolvedReason,
+  type ImageResolver,
+  resolveAttachmentRef,
+  unresolvedReasonLabel,
+} from "./attachmentResolver";
 
 /** Longest edge of the preview, px: the info sidebar's size, so the browser cache is shared. */
 const PREVIEW_PX = 800;
@@ -101,9 +108,41 @@ class ImagePreview extends WidgetType {
   }
 }
 
+class BrokenImagePreview extends WidgetType {
+  constructor(
+    readonly reason: AttachmentUnresolvedReason,
+    readonly alt: string,
+  ) {
+    super();
+  }
+
+  eq(other: BrokenImagePreview): boolean {
+    return other.reason === this.reason && other.alt === this.alt;
+  }
+
+  toDOM(): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "cm-image-preview cm-image-preview-missing";
+    const label = unresolvedReasonLabel(this.reason);
+    box.textContent = this.alt === "" ? label : `${label}: ${this.alt}`;
+    return box;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 const CHIP = Decoration.replace({ widget: new LinkChip() });
 
-function previewDecorations(state: EditorState, thumbnails: boolean): DecorationSet {
+const DEFAULT_RESOLVER: ImageResolver = (ref) =>
+  resolveAttachmentRef({ ref, noteDir: null, index: undefined, attachmentsFolder: "" });
+
+function previewDecorations(
+  state: EditorState,
+  thumbnails: boolean,
+  resolve: ImageResolver,
+): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   const selection = state.selection.ranges;
   syntaxTree(state).iterate({
@@ -113,13 +152,27 @@ function previewDecorations(state: EditorState, thumbnails: boolean): Decoration
       }
       const node = ref.node;
       const url = node.getChild("URL");
-      const id = url === null ? undefined : attachmentIdOfUrl(state.sliceDoc(url.from, url.to));
-      if (url === null || id === undefined) {
+      if (url === null) {
+        return false;
+      }
+      const resolution = resolve(state.sliceDoc(url.from, url.to));
+      if (resolution.status === "pending" || resolution.status === "external") {
         return false;
       }
       const marks = node.getChildren("LinkMark");
       // Marks: `![`, `]`, `(`, …, `)`.
       const alt = marks.length >= 2 ? state.sliceDoc(marks[0].to, marks[1].from) : "";
+      const line = state.doc.lineAt(node.to);
+      if (resolution.status === "unresolved") {
+        ranges.push(
+          Decoration.widget({
+            widget: new BrokenImagePreview(resolution.reason, alt),
+            block: true,
+            side: 1,
+          }).range(line.to),
+        );
+        return false;
+      }
       const open = marks.find(
         (mark) => mark.to <= url.from && state.sliceDoc(mark.from, mark.to) === "(",
       );
@@ -127,10 +180,9 @@ function previewDecorations(state: EditorState, thumbnails: boolean): Decoration
       if (!editing) {
         ranges.push(CHIP.range(open?.from ?? url.from, node.to));
       }
-      const line = state.doc.lineAt(node.to);
       ranges.push(
         Decoration.widget({
-          widget: new ImagePreview(id, alt, thumbnails),
+          widget: new ImagePreview(resolution.id, alt, thumbnails),
           block: true,
           side: 1,
         }).range(line.to),
@@ -181,14 +233,17 @@ const IMAGE_PREVIEW_THEME = EditorView.theme({
 });
 
 /** Attachment image previews under their lines, with their URLs folded while not edited. */
-export function imagePreviews({ thumbnails = true }: { thumbnails?: boolean } = {}): Extension {
+export function imagePreviews({
+  thumbnails = true,
+  resolve = DEFAULT_RESOLVER,
+}: { thumbnails?: boolean; resolve?: ImageResolver } = {}): Extension {
   const previews = StateField.define<DecorationSet>({
-    create: (state) => previewDecorations(state, thumbnails),
+    create: (state) => previewDecorations(state, thumbnails, resolve),
     update(value, tr) {
       return tr.docChanged ||
         tr.selection !== undefined ||
         syntaxTree(tr.state) !== syntaxTree(tr.startState)
-        ? previewDecorations(tr.state, thumbnails)
+        ? previewDecorations(tr.state, thumbnails, resolve)
         : value;
     },
     provide: (field) => EditorView.decorations.from(field),

@@ -324,6 +324,7 @@ describe("folder actions popover and dialogs", () => {
 
     const fileDialog = await screen.findByRole("dialog", { name: "Delete note" });
     expect(fileDialog).toHaveTextContent("Delete readme.md permanently? This can't be undone.");
+    expect(fileDialog.textContent?.match(/can't be undone/gi) ?? []).toHaveLength(1);
     expect(fileDialog).not.toHaveTextContent(/Drive Trash/i);
     expect(within(fileDialog).getByRole("button", { name: "Delete" })).toBeInTheDocument();
     fireEvent.click(within(fileDialog).getByRole("button", { name: "Cancel" }));
@@ -336,6 +337,7 @@ describe("folder actions popover and dialogs", () => {
     const folderDialog = await screen.findByRole("dialog", { name: "Delete folder" });
     expect(folderDialog).toHaveTextContent("Delete Projects permanently? This can't be undone.");
     expect(folderDialog).toHaveTextContent(/permanently deleted/i);
+    expect(folderDialog.textContent?.match(/can't be undone/gi) ?? []).toHaveLength(1);
     expect(folderDialog).not.toHaveTextContent(/Drive Trash/i);
   });
 

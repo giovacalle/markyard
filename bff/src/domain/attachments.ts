@@ -39,6 +39,17 @@ const EXTENSIONS: Readonly<Record<ImageMime, ReadonlyArray<string>>> = {
   "image/gif": ["gif"],
 };
 
+/** Extensions of allowlisted inline image types (case-insensitive check via `isAllowlistedImageName`). */
+export const ALLOWLISTED_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(
+  Object.values(EXTENSIONS).flat(),
+);
+
+/** Whether `name` ends with an allowlisted image extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). */
+export const isAllowlistedImageName = (name: string): boolean => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && ALLOWLISTED_IMAGE_EXTENSIONS.has(asciiLower(name.slice(dot + 1)));
+};
+
 /** Image extensions a name may carry that do not match its type; they are replaced. */
 const IMAGE_EXTENSIONS = new Set([
   "png",
