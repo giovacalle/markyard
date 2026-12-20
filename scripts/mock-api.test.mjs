@@ -770,6 +770,8 @@ describe("binary image fixtures, vault index images, and blob/thumb routes", () 
       assert.match(noteText, /!\[\[pixel\.png\|300\]\]/);
       assert.match(noteText, /!\[\[missing\.png\]\]/);
       assert.match(noteText, /missing\.png/);
+      assert.match(noteText, /\[Welcome\]\(\.\.\/Welcome\.md\)/);
+      assert.match(noteText, /\[Missing Note\]\(\.\.\/Missing\.md\)/);
 
       const embedsNote = index.files.find((f) => f.name === "Embeds.md");
       assert.ok(embedsNote, "default fixture must include Embeds.md");

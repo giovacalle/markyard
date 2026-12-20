@@ -209,7 +209,7 @@ export function findFolderIdInIndex(
 }
 
 /** Decodes valid UTF-8 `%XX` sequences while leaving malformed escapes and literal `%` intact. */
-function safePercentDecode(raw: string): string {
+export function safePercentDecode(raw: string): string {
   if (!raw.includes("%")) {
     return raw;
   }
@@ -222,7 +222,7 @@ function safePercentDecode(raw: string): string {
   });
 }
 
-function unwrapAngleBrackets(raw: string): string {
+export function unwrapAngleBrackets(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.length >= 2 && trimmed.startsWith("<") && trimmed.endsWith(">")) {
     return trimmed.slice(1, -1);
@@ -249,11 +249,11 @@ function matchLegacy(unwrapped: string): { id: string; src: string } | null {
   return { id, src: unwrapped };
 }
 
-function isExternalRef(unwrapped: string): boolean {
+export function isExternalRef(unwrapped: string): boolean {
   return unwrapped.startsWith("//") || unwrapped.startsWith("/\\") || URL_SCHEME.test(unwrapped);
 }
 
-function normalizeSegments(
+export function normalizeSegments(
   base: readonly string[],
   relative: readonly string[],
 ): string[] | "outside_vault" {
@@ -515,7 +515,7 @@ export function relativeReference(
   return parts.join("/");
 }
 
-interface ParsedImageDestination {
+export interface ParsedMarkdownDestination {
   /** Index of the destination start inside the line. */
   readonly destStart: number;
   /** Index just past the destination end inside the line. */
@@ -524,29 +524,71 @@ interface ParsedImageDestination {
   readonly rawDest: string;
 }
 
-/** Finds every standard Markdown image destination on one masked prose line. */
-function findImageDestinations(maskedLine: string, rawLine: string): ParsedImageDestination[] {
-  const results: ParsedImageDestination[] = [];
+function isEscaped(line: string, index: number): boolean {
+  let backslashes = 0;
+  for (let k = index - 1; k >= 0 && line[k] === "\\"; k -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
+ * Finds every standard Markdown image (`![alt](dest)`) or non-image link (`[text](dest)`)
+ * destination on one masked prose line.
+ */
+export function findMarkdownDestinations(
+  maskedLine: string,
+  rawLine: string,
+  kind: "image" | "link",
+): ParsedMarkdownDestination[] {
+  const results: ParsedMarkdownDestination[] = [];
   let i = 0;
   while (i < maskedLine.length) {
-    const bang = maskedLine.indexOf("![", i);
-    if (bang === -1) {
-      break;
+    let bracket: number;
+    if (kind === "image") {
+      const bang = maskedLine.indexOf("![", i);
+      if (bang === -1) {
+        break;
+      }
+      if (isEscaped(maskedLine, bang)) {
+        i = bang + 2;
+        continue;
+      }
+      bracket = bang + 1;
+    } else {
+      bracket = maskedLine.indexOf("[", i);
+      if (bracket === -1) {
+        break;
+      }
+      if (
+        isEscaped(maskedLine, bracket) ||
+        (bracket > 0 && maskedLine[bracket - 1] === "!" && !isEscaped(maskedLine, bracket - 1))
+      ) {
+        i = bracket + 1;
+        continue;
+      }
     }
-    // Scan alt text `[...]` honoring backslash escapes.
-    let j = bang + 2;
+
+    // Scan label `[...]` honoring backslash escapes and balanced nested brackets.
+    let j = bracket + 1;
+    let bracketDepth = 1;
     while (j < maskedLine.length) {
       if (maskedLine[j] === "\\") {
         j += 2;
         continue;
       }
-      if (maskedLine[j] === "]") {
-        break;
+      if (maskedLine[j] === "[") {
+        bracketDepth += 1;
+      } else if (maskedLine[j] === "]") {
+        bracketDepth -= 1;
+        if (bracketDepth === 0) {
+          break;
+        }
       }
       j += 1;
     }
-    if (j >= maskedLine.length || maskedLine[j + 1] !== "(") {
-      i = bang + 2;
+    if (j >= maskedLine.length || bracketDepth !== 0 || maskedLine[j + 1] !== "(") {
+      i = bracket + 1;
       continue;
     }
     let pos = j + 2;
@@ -657,7 +699,7 @@ export function hasResolvableImageRef(text: string): boolean {
       continue;
     }
     const masked = maskInlineCode(line.text);
-    for (const dest of findImageDestinations(masked, line.text)) {
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
       const unwrapped = unwrapAngleBrackets(dest.rawDest);
       if (unwrapped.length === 0 || isExternalRef(unwrapped) || matchLegacy(unwrapped) !== null) {
         continue;
@@ -755,7 +797,7 @@ export function rewriteAttachmentRefs(
       continue;
     }
     const masked = maskInlineCode(line.text);
-    for (const dest of findImageDestinations(masked, line.text)) {
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
       const unwrapped = unwrapAngleBrackets(dest.rawDest);
       if (
         unwrapped.length === 0 ||

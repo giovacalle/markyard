@@ -7,7 +7,12 @@ import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor, preloadPreview } from "./components/DocumentView";
-import { readCachedVaultIndex, writeCachedSession, writeCachedVaultIndex } from "./localCache";
+import {
+  readCachedVaultIndex,
+  writeCachedRemoteFile,
+  writeCachedSession,
+  writeCachedVaultIndex,
+} from "./localCache";
 import { useMoveNode } from "./moveItem";
 import { updateSettings } from "./settings";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
@@ -736,5 +741,137 @@ describe("moving notes and folders", () => {
     });
 
     queryClient.clear();
+  });
+
+  it("rewrites outgoing relative note links on move even when the note has no image refs", async () => {
+    vault();
+    const puts: Array<{ id: string; ifMatch: string | null; text: string }> = [];
+    server.use(
+      http.get(
+        "/api/files/note-a/content",
+        () => new HttpResponse("See [b](Projects/b.md#Goals).\n", { headers: { ETag: '"r1"' } }),
+      ),
+      http.put("/api/files/:id/content", async ({ params, request }) => {
+        puts.push({
+          id: String(params.id),
+          ifMatch: request.headers.get("If-Match"),
+          text: await request.text(),
+        });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
+      }),
+    );
+
+    history.replaceState(null, "", "/?file=note-a");
+    render(<App />);
+    await screen.findByRole("region", { name: "Preview" });
+    // Expand Projects so b.md is known in the tree cache.
+    fireEvent.click(await screen.findByText("Projects"));
+    await screen.findByText("b.md");
+
+    const dialog = await openMovePicker("a.md");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Archive" }));
+
+    await vi.waitFor(() =>
+      expect(puts).toEqual([
+        { id: "note-a", ifMatch: '"moved"', text: "See [b](../Projects/b.md#Goals).\n" },
+      ]),
+    );
+  });
+
+  it("rewrites incoming relative note links in cached notes when the linked note moves", async () => {
+    vault();
+    await writeCachedSession("owner@example.com");
+    await writeCachedRemoteFile("note-b", "Back to [a](../a.md#Top).\n", '"rb1"');
+
+    const puts: Array<{ id: string; ifMatch: string | null; text: string }> = [];
+    server.use(
+      http.put("/api/files/:id/content", async ({ params, request }) => {
+        puts.push({
+          id: String(params.id),
+          ifMatch: request.headers.get("If-Match"),
+          text: await request.text(),
+        });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"rb2"' } });
+      }),
+    );
+
+    render(<App />);
+    fireEvent.click(await screen.findByText("Projects"));
+    await screen.findByText("b.md");
+
+    // Move a.md into Archive (Archive is not expanded yet).
+    const dialog = await openMovePicker("a.md");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Archive" }));
+
+    await vi.waitFor(() =>
+      expect(puts).toEqual([
+        { id: "note-b", ifMatch: '"rb1"', text: "Back to [a](../Archive/a.md#Top).\n" },
+      ]),
+    );
+  });
+
+  it("saves a moved note once when it holds both image refs and relative note links", async () => {
+    vault();
+    const puts: Array<{ id: string; ifMatch: string | null; text: string }> = [];
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "projects", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "archive", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "att", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [
+            { id: "note-a", name: "a.md", parentId: "root-id", modifiedTime: MODIFIED },
+            { id: "note-b", name: "b.md", parentId: "projects", modifiedTime: MODIFIED },
+          ],
+          images: [{ id: "img-1", name: "shot.png", parentId: "att", modifiedTime: MODIFIED }],
+          truncated: false,
+        }),
+      ),
+      http.get(
+        "/api/files/note-a/content",
+        () =>
+          new HttpResponse("![shot](_attachments/shot.png)\n\nSee [b](Projects/b.md).\n", {
+            headers: { ETag: '"r1"' },
+          }),
+      ),
+      http.put("/api/files/:id/content", async ({ params, request }) => {
+        puts.push({
+          id: String(params.id),
+          ifMatch: request.headers.get("If-Match"),
+          text: await request.text(),
+        });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
+      }),
+    );
+
+    history.replaceState(null, "", "/?file=note-a");
+    render(<App />);
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    await vi.waitFor(() =>
+      expect(within(preview).getByRole("img", { name: "shot" })).toHaveAttribute(
+        "src",
+        "/api/files/img-1/blob",
+      ),
+    );
+
+    const dialog = await openMovePicker("a.md");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Archive" }));
+
+    await vi.waitFor(() =>
+      expect(puts).toEqual([
+        {
+          id: "note-a",
+          ifMatch: '"moved"',
+          text: "![shot](../_attachments/shot.png)\n\nSee [b](../Projects/b.md).\n",
+        },
+      ]),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(puts).toHaveLength(1);
   });
 });

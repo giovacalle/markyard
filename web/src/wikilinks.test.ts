@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { resolveNoteLink } from "./noteLinks";
 import {
   backlinkContexts,
   noteStem,
@@ -104,5 +105,151 @@ describe("backlinkContexts", () => {
       { line: 3, text: "- todo with [[Beta]] here" },
       { line: 5, text: "[[Alpha]] and [[beta|b]]" },
     ]);
+  });
+});
+
+describe("resolveNoteLink", () => {
+  const vault: VaultNote[] = [
+    { id: "root-alpha", name: "Alpha.md", path: [] },
+    { id: "spaced", name: "My Note.md", path: ["Projects"] },
+    { id: "work-plan", name: "Plan.md", path: ["Work"] },
+    { id: "home-plan", name: "Plan.md", path: ["Home"] },
+    { id: "deep-solo", name: "Solo.md", path: ["Projects", "Deep"] },
+    { id: "case-exact", name: "Case.md", path: ["Work"] },
+    { id: "case-lower", name: "case.md", path: ["Work"] },
+  ];
+
+  it.each([
+    {
+      name: "resolves note-relative link with ..",
+      href: "../Work/Plan.md",
+      from: ["Home"],
+      expected: { status: "resolved", id: "work-plan", step: "note_relative", heading: undefined },
+    },
+    {
+      name: "resolves same-folder note-relative link over other folders",
+      href: "Plan.md",
+      from: ["Home"],
+      expected: { status: "resolved", id: "home-plan", step: "note_relative", heading: undefined },
+    },
+    {
+      name: "resolves vault-root link with leading /",
+      href: "/Work/Plan.md",
+      from: ["Home"],
+      expected: { status: "resolved", id: "work-plan", step: "vault_root", heading: undefined },
+    },
+    {
+      name: "resolves vault-root path without leading / when note-relative misses",
+      href: "Work/Plan.md",
+      from: ["Home"],
+      expected: { status: "resolved", id: "work-plan", step: "vault_root", heading: undefined },
+    },
+    {
+      name: "resolves unique note name across vault",
+      href: "Solo.md",
+      from: ["Home"],
+      expected: { status: "resolved", id: "deep-solo", step: "unique_name", heading: undefined },
+    },
+    {
+      name: "resolves angle-bracketed path with spaces",
+      href: "<../Projects/My Note.md>",
+      from: ["Home"],
+      expected: { status: "resolved", id: "spaced", step: "note_relative", heading: undefined },
+    },
+    {
+      name: "resolves percent-encoded spaces",
+      href: "../Projects/My%20Note.md",
+      from: ["Home"],
+      expected: { status: "resolved", id: "spaced", step: "note_relative", heading: undefined },
+    },
+    {
+      name: "extracts and decodes #Heading fragment while ignoring query string",
+      href: "../Work/Plan.md?ref=1#Key%20Risks",
+      from: ["Home"],
+      expected: {
+        status: "resolved",
+        id: "work-plan",
+        step: "note_relative",
+        heading: "Key Risks",
+      },
+    },
+    {
+      name: "prefers exact case and falls back to case-insensitive",
+      href: "Case.md",
+      from: ["Work"],
+      expected: { status: "resolved", id: "case-exact", step: "note_relative", heading: undefined },
+    },
+    {
+      name: "falls back to case-insensitive path and unique name",
+      href: "../projects/MY NOTE.MD",
+      from: ["Home"],
+      expected: { status: "resolved", id: "spaced", step: "note_relative", heading: undefined },
+    },
+    {
+      name: "falls back to case-insensitive unique note name",
+      href: "solo.md",
+      from: ["Home"],
+      expected: { status: "resolved", id: "deep-solo", step: "unique_name", heading: undefined },
+    },
+    {
+      name: "leaves .. past vault root unresolved without fallback",
+      href: "../../Alpha.md",
+      from: ["Home"],
+      expected: { status: "unresolved", reason: "outside_vault" },
+    },
+    {
+      name: "leaves /.. past vault root unresolved without fallback",
+      href: "/../Alpha.md",
+      from: ["Home"],
+      expected: { status: "unresolved", reason: "outside_vault" },
+    },
+    {
+      name: "leaves missing .md note unresolved",
+      href: "../Missing.md",
+      from: ["Home"],
+      expected: { status: "unresolved", reason: "not_found" },
+    },
+    {
+      name: "leaves ambiguous bare filename unresolved",
+      href: "Plan.md",
+      from: ["Projects"],
+      expected: { status: "unresolved", reason: "not_found" },
+    },
+    {
+      name: "treats external https link as not a note link",
+      href: "https://example.com/Plan.md",
+      from: ["Home"],
+      expected: { status: "not_a_note_link" },
+    },
+    {
+      name: "treats mailto link as not a note link",
+      href: "mailto:user@example.com",
+      from: ["Home"],
+      expected: { status: "not_a_note_link" },
+    },
+    {
+      name: "treats anchor-only link as not a note link",
+      href: "#Heading",
+      from: ["Home"],
+      expected: { status: "not_a_note_link" },
+    },
+    {
+      name: "treats non-.md relative link as not a note link",
+      href: "../_attachments/pixel.png",
+      from: ["Home"],
+      expected: { status: "not_a_note_link" },
+    },
+  ])("$name", ({ href, from, expected }) => {
+    const result = resolveNoteLink(href, vault, from);
+    if (result.status === "resolved") {
+      expect({
+        status: result.status,
+        id: result.note.id,
+        step: result.step,
+        heading: result.heading,
+      }).toEqual(expected);
+    } else {
+      expect(result).toEqual(expected);
+    }
   });
 });
