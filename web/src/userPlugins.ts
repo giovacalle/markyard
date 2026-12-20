@@ -124,6 +124,20 @@ const EMPTY_SNAPSHOT: UserPluginCatalogSnapshot = Object.freeze({
 
 let catalogSnapshot: UserPluginCatalogSnapshot = EMPTY_SNAPSHOT;
 const catalogListeners = new Set<() => void>();
+const openPluginSettingsListeners = new Set<() => void>();
+
+/** Subscribes to requests to open Settings directly on the Plugins section. */
+export function subscribeOpenPluginSettings(listener: () => void): () => void {
+  openPluginSettingsListeners.add(listener);
+  return () => openPluginSettingsListeners.delete(listener);
+}
+
+/** Requests opening Settings directly on the Plugins section (e.g. from Preview notices). */
+export function requestOpenPluginSettings(): void {
+  for (const listener of openPluginSettingsListeners) {
+    listener();
+  }
+}
 
 /** Active vault context from `useUserPluginsSync`, used when recording manual approvals. */
 let activeFolderContext: { rootId: string; folderPath: string } | null = null;

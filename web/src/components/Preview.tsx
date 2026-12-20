@@ -32,8 +32,12 @@ import { BareUrlBookmark } from "./LinkPreview";
 import { MarkdownLink, WikilinkElement } from "./MarkdownLinks";
 import { fenceBodyRange, type FenceSnapshot, spliceFence } from "../fenceRewrite";
 import { lazyModule, useLazyModule } from "../lazyModule";
+import type { ValidPluginEntry } from "../pluginCatalog";
+import { useSettings } from "../settings";
+import { pluginsDisabledByQuery, useUserPluginCatalog } from "../userPlugins";
 import {
   type FencePlugin,
+  FencePluginError,
   type FencePluginProps,
   fencePluginLanguages,
   hasFenceWithCapability,
@@ -41,6 +45,7 @@ import {
   resolveFencePlugin,
 } from "./fencePlugins";
 import { QueryVaultDocumentsProvider } from "./QueryBlock";
+import { toUserFencePlugin, UserPluginApprovalNotice } from "./UserPluginBlock";
 
 type PluginList = NonNullable<ComponentPropsWithoutRef<typeof Markdown>["remarkPlugins"]>;
 
@@ -294,16 +299,16 @@ function FenceHost({
   if (Renderer === null) {
     return (
       <>
-        {failed && (
-          <div role="alert" className="fence-plugin-error">
-            <p>Unable to load this {plugin.language} block.</p>
-          </div>
-        )}
+        {failed && <FencePluginError message={`Unable to load this ${plugin.language} block.`} />}
         {codeBlock}
       </>
     );
   }
-  const props: FencePluginProps = { source: raw, ordinal: node?.data?.fenceOrdinal ?? 1 };
+  const props: FencePluginProps = {
+    source: raw,
+    ordinal: node?.data?.fenceOrdinal ?? 1,
+    fallback: codeBlock,
+  };
   const start = node?.position?.start.offset;
   const end = node?.position?.end?.offset;
   if (
@@ -344,7 +349,7 @@ function codeLanguage(code: HastNode): string | undefined {
 }
 
 /** Numbers each plugin's fences in document order (`data.fenceOrdinal` on their `pre`). */
-function rehypeFenceOrdinals() {
+function rehypeFenceOrdinals(enabledUserPlugins: readonly FencePlugin[] = []) {
   return (tree: HastNode) => {
     const counts = new Map<string, number>();
     const visit = (node: HastNode) => {
@@ -352,7 +357,14 @@ function rehypeFenceOrdinals() {
         node.tagName === "pre"
           ? node.children?.find((child) => child.tagName === "code")
           : undefined;
-      const plugin = code && resolveFencePlugin(codeLanguage(code), "preview");
+      const lang = code ? codeLanguage(code) : undefined;
+      const plugin =
+        lang !== undefined
+          ? (resolveFencePlugin(lang, "preview") ??
+            (enabledUserPlugins.length > 0
+              ? resolveFencePlugin(lang, "preview", enabledUserPlugins)
+              : undefined))
+          : undefined;
       if (plugin) {
         const ordinal = (counts.get(plugin.language) ?? 0) + 1;
         counts.set(plugin.language, ordinal);
@@ -362,6 +374,61 @@ function rehypeFenceOrdinals() {
     };
     visit(tree);
   };
+}
+
+interface PreviewUserPluginsValue {
+  readonly enabledPlugins: readonly FencePlugin[];
+  readonly unapprovedByLanguage: ReadonlyMap<string, ValidPluginEntry>;
+}
+
+const EMPTY_USER_PLUGINS: PreviewUserPluginsValue = {
+  enabledPlugins: [],
+  unapprovedByLanguage: new Map(),
+};
+
+const PreviewUserPluginsContext = createContext<PreviewUserPluginsValue>(EMPTY_USER_PLUGINS);
+
+function PreviewPre({
+  node,
+  children,
+  ...props
+}: ComponentPropsWithoutRef<"pre"> & { node?: unknown }) {
+  const { enabledPlugins, unapprovedByLanguage } = useContext(PreviewUserPluginsContext);
+  const code = (node as HastNode | undefined)?.children?.find(
+    (child) => child.type === "element" && child.tagName === "code",
+  );
+  if (code === undefined) {
+    return <pre {...props}>{children}</pre>;
+  }
+  const language = codeLanguage(code);
+  const raw = hastText(code).replace(/\r?\n$/, "");
+  const codeBlock = (
+    <CodeBlock language={language} code={raw}>
+      <pre {...props}>{children}</pre>
+    </CodeBlock>
+  );
+  const plugin =
+    resolveFencePlugin(language, "preview") ??
+    (enabledPlugins.length > 0
+      ? resolveFencePlugin(language, "preview", enabledPlugins)
+      : undefined);
+  if (plugin !== undefined) {
+    return (
+      <FenceHost
+        key={plugin.key ?? plugin.language}
+        plugin={plugin}
+        node={node as HastNode | undefined}
+        raw={raw}
+        codeBlock={codeBlock}
+      />
+    );
+  }
+  const unapproved =
+    language !== undefined ? unapprovedByLanguage.get(language.toLowerCase()) : undefined;
+  if (unapproved !== undefined) {
+    return <UserPluginApprovalNotice entry={unapproved} codeBlock={codeBlock} />;
+  }
+  return codeBlock;
 }
 
 const MARKDOWN_COMPONENTS = {
@@ -410,34 +477,7 @@ const MARKDOWN_COMPONENTS = {
     }
     return <div {...props}>{children}</div>;
   },
-  pre: ({ node, children, ...props }) => {
-    const code = (node as HastNode | undefined)?.children?.find(
-      (child) => child.type === "element" && child.tagName === "code",
-    );
-    if (code === undefined) {
-      return <pre {...props}>{children}</pre>;
-    }
-    const language = codeLanguage(code);
-    const raw = hastText(code).replace(/\r?\n$/, "");
-    const codeBlock = (
-      <CodeBlock language={language} code={raw}>
-        <pre {...props}>{children}</pre>
-      </CodeBlock>
-    );
-    const plugin = resolveFencePlugin(language, "preview");
-    if (plugin === undefined) {
-      return codeBlock;
-    }
-    return (
-      <FenceHost
-        key={plugin.language}
-        plugin={plugin}
-        node={node as HastNode | undefined}
-        raw={raw}
-        codeBlock={codeBlock}
-      />
-    );
-  },
+  pre: PreviewPre,
 } as Components;
 
 const HIGHLIGHT_OPTIONS = {
@@ -456,6 +496,39 @@ export function Preview({
    */
   onRewriteNote?: (nextText: string) => void;
 }) {
+  const settings = useSettings();
+  const pluginCatalog = useUserPluginCatalog();
+  const userPluginsActive = settings.userPlugins && !pluginsDisabledByQuery();
+  const userPluginsContext = useMemo<PreviewUserPluginsValue>(() => {
+    if (!userPluginsActive || pluginCatalog.entries.length === 0) {
+      return EMPTY_USER_PLUGINS;
+    }
+    const enabledPlugins: FencePlugin[] = [];
+    const conflictedLanguages = new Set<string>();
+    for (const entry of pluginCatalog.entries) {
+      if (entry.status === "enabled") {
+        enabledPlugins.push(toUserFencePlugin(entry));
+      } else if (entry.status === "conflict") {
+        conflictedLanguages.add(entry.manifest.language);
+        for (const alias of entry.manifest.aliases) {
+          conflictedLanguages.add(alias);
+        }
+      }
+    }
+    const unapprovedByLanguage = new Map<string, ValidPluginEntry>();
+    for (const entry of pluginCatalog.entries) {
+      if (entry.status !== "needs-approval" && entry.status !== "changed") {
+        continue;
+      }
+      for (const name of [entry.manifest.language, ...entry.manifest.aliases]) {
+        if (!conflictedLanguages.has(name) && !unapprovedByLanguage.has(name)) {
+          unapprovedByLanguage.set(name, entry);
+        }
+      }
+    }
+    return { enabledPlugins, unapprovedByLanguage };
+  }, [userPluginsActive, pluginCatalog.entries]);
+
   const markdown = useMemo(() => normalizeFrontmatterFence(text), [text]);
   // Render-time on purpose: an effect would run only after the parse and the code blocks' commit.
   useMemo(() => prefetchFenceRenderers(markdown), [markdown]);
@@ -486,11 +559,11 @@ export function Preview({
   const rehypePlugins = useMemo<PluginList>(
     () =>
       [
-        rehypeFenceOrdinals,
+        () => rehypeFenceOrdinals(userPluginsContext.enabledPlugins),
         ...(math ? [math.rehypeKatex] : []),
         ...(highlight ? [[highlight.rehypeHighlight, HIGHLIGHT_OPTIONS] as const] : []),
       ] as PluginList,
-    [math, highlight],
+    [math, highlight, userPluginsContext.enabledPlugins],
   );
 
   const hasQueries = useMemo(() => hasFenceWithCapability(markdown, "vault-read"), [markdown]);
@@ -509,11 +582,13 @@ export function Preview({
 
   return (
     <PreviewNoteContext.Provider value={context}>
-      {hasQueries ? (
-        <QueryVaultDocumentsProvider>{rendered}</QueryVaultDocumentsProvider>
-      ) : (
-        rendered
-      )}
+      <PreviewUserPluginsContext.Provider value={userPluginsContext}>
+        {hasQueries ? (
+          <QueryVaultDocumentsProvider>{rendered}</QueryVaultDocumentsProvider>
+        ) : (
+          rendered
+        )}
+      </PreviewUserPluginsContext.Provider>
     </PreviewNoteContext.Provider>
   );
 }

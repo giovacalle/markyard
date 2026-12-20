@@ -482,7 +482,8 @@ function PluginListItem({
   );
 }
 
-type SectionValue = (typeof SECTIONS)[number]["value"];
+export type SettingsSection = (typeof SECTIONS)[number]["value"];
+type SectionValue = SettingsSection;
 
 /** Below the `md` breakpoint: the same query the rest of the app uses for narrow screens. */
 const NARROW_QUERY = "(max-width: 47.99rem)";
@@ -543,6 +544,7 @@ const VIEW_TOGGLES: readonly { key: ViewPrefKey; label: string; description: str
 export function SettingsDialog({
   open,
   onClose,
+  initialSection,
   vaultName,
   onChangeVault,
   theme,
@@ -555,6 +557,8 @@ export function SettingsDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  /** Optional section to open on (e.g. `"plugins"` from a Preview approval notice). */
+  initialSection?: SettingsSection;
   /** The active vault folder's name, when known. */
   vaultName?: string;
   onChangeVault: () => void;
@@ -607,6 +611,7 @@ export function SettingsDialog({
           </Tooltip>
         </div>
         <SettingsBody
+          initialSection={initialSection}
           vaultName={vaultName}
           onChangeVault={onChangeVault}
           theme={theme}
@@ -692,6 +697,7 @@ function useAttachmentsMoveOffer(saved: string): {
 }
 
 function SettingsBody({
+  initialSection,
   vaultName,
   onChangeVault,
   theme,
@@ -715,7 +721,12 @@ function SettingsBody({
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const narrow = useNarrowScreen();
   // Narrow screens start on the section list (nothing selected); wide screens always show one.
-  const [section, setSection] = useState<SectionValue | null>(null);
+  const [section, setSection] = useState<SectionValue | null>(() => initialSection ?? null);
+  useEffect(() => {
+    if (initialSection !== undefined) {
+      setSection(initialSection);
+    }
+  }, [initialSection]);
   const selected = narrow ? section : (section ?? "appearance");
   const drilledIn = narrow && selected !== null;
   const backRef = useRef<HTMLButtonElement>(null);
