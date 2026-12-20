@@ -1,8 +1,62 @@
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite-plus";
+import { build, defineConfig, type Plugin } from "vite-plus";
+import { sandboxPageHtml } from "./src/pluginSandboxPage";
 import { buildServiceWorkerSource, collectPrecacheUrls, SHELL_CACHE_PREFIX } from "./src/sw-source";
+
+function pluginSandboxPage(): Plugin {
+  return {
+    name: "markyard-plugin-sandbox",
+    apply: "build",
+    async generateBundle() {
+      const built = await build({
+        configFile: false,
+        publicDir: false,
+        logLevel: "silent",
+        build: {
+          write: false,
+          emptyOutDir: false,
+          sourcemap: false,
+          lib: {
+            entry: resolve(import.meta.dirname, "src/pluginSandboxMain.ts"),
+            name: "MarkyardPluginSandbox",
+            formats: ["iife"],
+            fileName: () => "plugin-sandbox.js",
+          },
+        },
+      });
+      const outputs = Array.isArray(built) ? built : [built];
+      let runtimeCode: string | undefined;
+      for (const out of outputs) {
+        if (!("output" in out)) continue;
+        for (const item of out.output) {
+          if (item.type === "chunk") {
+            runtimeCode = item.code;
+            break;
+          }
+        }
+        if (runtimeCode !== undefined) break;
+      }
+      if (runtimeCode === undefined) {
+        throw new Error("Plugin sandbox build produced no runtime chunk.");
+      }
+      const hash = createHash("sha256").update(runtimeCode).digest("hex").slice(0, 8);
+      const runtimeFileName = `assets/plugin-sandbox-${hash}.js`;
+      this.emitFile({
+        type: "asset",
+        fileName: runtimeFileName,
+        source: runtimeCode,
+      });
+      this.emitFile({
+        type: "asset",
+        fileName: "plugin-sandbox/index.html",
+        source: sandboxPageHtml(`/${runtimeFileName}`),
+      });
+    },
+  };
+}
 
 function pwaServiceWorker(): Plugin {
   return {
@@ -37,7 +91,7 @@ function pwaServiceWorker(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pwaServiceWorker()],
+  plugins: [react(), tailwindcss(), pluginSandboxPage(), pwaServiceWorker()],
   server: {
     port: 5173,
     strictPort: true,

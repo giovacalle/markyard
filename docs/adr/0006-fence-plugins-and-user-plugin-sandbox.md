@@ -19,7 +19,7 @@ Notes render two kinds of live fenced blocks, ` ```mermaid ` diagrams and ` ```q
 
 ## User plugins, later
 
-User-authored plugins are not built now. When they are, they follow these rules:
+User-authored plugins were not built when this ADR was written; their sandbox page, CSP, approval model, note format, and host protocol are now specified and accepted in [ADR 0009](0009-user-plugins-sandbox-and-approvals.md). They follow these foundational rules:
 
 - Their code runs only inside a sandboxed `<iframe sandbox="allow-scripts">`, without `allow-same-origin`, so it gets an opaque origin: no access to the app's cookies, storage, service worker, DOM or Drive session.
 - The host sends the plugin its data (the fence source, and later whatever its declared capabilities allow) by `postMessage`. The plugin replies by `postMessage` with proposals only, which the host validates and applies as above.

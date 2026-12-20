@@ -195,6 +195,24 @@
   .markdown-preview .kanban-error {
     @apply space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300;
   }
+  .markdown-preview .user-plugin-block {
+    @apply space-y-2;
+  }
+  .markdown-preview .user-plugin-frame {
+    @apply block w-full max-h-[80vh] rounded-lg border-0 bg-transparent;
+  }
+  .markdown-preview .user-plugin-approval {
+    @apply space-y-2;
+  }
+  .markdown-preview .user-plugin-approval-notice {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200;
+  }
+  .markdown-preview .user-plugin-offline-notice {
+    @apply mb-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300;
+  }
+  .markdown-preview .user-plugin-approval-button {
+    @apply shrink-0 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100 dark:hover:bg-amber-900/60;
+  }
   .markdown-preview .kanban-columns {
     @apply flex gap-3 overflow-x-auto pb-1;
   }

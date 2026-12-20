@@ -10,7 +10,13 @@ import { Readable } from "node:stream";
 
 // The single source of truth for security header values is the BFF (`bff/test/app.test.ts`
 // pins them against `web/public/_headers`). They are imported here, never parsed or copied.
-import { CSP, NOSNIFF, PERMISSIONS_POLICY, REFERRER_POLICY } from "../bff/src/http/app.ts";
+import {
+  CSP,
+  NOSNIFF,
+  PERMISSIONS_POLICY,
+  REFERRER_POLICY,
+  SANDBOX_CSP,
+} from "../bff/src/http/app.ts";
 
 /** Headers `web/public/_headers` applies to every static response (`/*`). */
 export const SECURITY_HEADERS = Object.freeze([
@@ -19,6 +25,16 @@ export const SECURITY_HEADERS = Object.freeze([
   ["referrer-policy", REFERRER_POLICY],
   ["permissions-policy", PERMISSIONS_POLICY],
 ]);
+
+/** Headers `web/public/_headers` applies to `/plugin-sandbox/`. */
+export const SANDBOX_SECURITY_HEADERS = Object.freeze([
+  ["content-security-policy", SANDBOX_CSP],
+  ["x-content-type-options", NOSNIFF],
+  ["referrer-policy", REFERRER_POLICY],
+  ["permissions-policy", PERMISSIONS_POLICY],
+]);
+
+const SANDBOX_PATHNAME = "/plugin-sandbox/index.html";
 
 /** Cloudflare's default for assets without a content hash: always revalidate. */
 export const CACHE_REVALIDATE = "public, max-age=0, must-revalidate";
@@ -77,8 +93,9 @@ const plain = (status, text) =>
     headers: withSecurity(new Headers({ "content-type": "text/plain; charset=utf-8" })),
   });
 
-const withSecurity = (headers) => {
-  for (const [name, value] of SECURITY_HEADERS) headers.set(name, value);
+const withSecurity = (headers, pathname = "") => {
+  const rules = pathname === SANDBOX_PATHNAME ? SANDBOX_SECURITY_HEADERS : SECURITY_HEADERS;
+  for (const [name, value] of rules) headers.set(name, value);
   return headers;
 };
 
@@ -153,6 +170,7 @@ export const createStaticHandler = ({ distDir }) => {
         "cache-control": cacheControlFor(pathname),
         "last-modified": file.stats.mtime.toUTCString(),
       }),
+      pathname,
     );
     if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
       return new Response(null, { status: 304, headers });

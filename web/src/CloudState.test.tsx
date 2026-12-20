@@ -295,6 +295,9 @@ describe("cloud state sync", () => {
         templatesFolder: "Snippets",
         stylesFolder: "_styles",
         customCss: true,
+        pluginsFolder: "_plugins",
+        userPlugins: true,
+        approvedPlugins: [],
         layout: "default",
         defaultMode: "edit",
         linkPreviewsEnabled: false,
@@ -443,6 +446,67 @@ describe("cloud state sync", () => {
     expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000");
     expect(stateRequests()).toEqual(["GET"]);
     expect(puts).toEqual([]);
+  });
+
+  it("hydrates pluginsFolder, userPlugins and approvedPlugins from /api/state without echoing a no-op reorder", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    vault({ cloudSync: true });
+    cloud({
+      state: {
+        theme: "light",
+        rootFolderId: "root-id",
+        pluginsFolder: " / Meta / Plugins / ",
+        userPlugins: false,
+        approvedPlugins: [hashB, hashA],
+      },
+      updatedAt: 5000,
+    });
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    await vi.waitFor(() =>
+      expect(getSettings()).toMatchObject({
+        pluginsFolder: "Meta/Plugins",
+        userPlugins: false,
+        approvedPlugins: [hashA, hashB],
+      }),
+    );
+
+    // Neither hydration nor a no-op update with the same approved hashes in another order pushes.
+    act(() => updateSettings({ approvedPlugins: [hashB, hashA] }));
+    await advancePastPushDelay(300);
+    expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000");
+    expect(stateRequests()).toEqual(["GET"]);
+    expect(puts).toEqual([]);
+  });
+
+  it("pushes pluginsFolder, userPlugins and approvedPlugins changes over /api/state", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    const hashC = "c".repeat(64);
+    vault({ cloudSync: true });
+    cloud({
+      state: {
+        theme: "light",
+        rootFolderId: "root-id",
+        pluginsFolder: " / Meta / Plugins / ",
+        userPlugins: false,
+        approvedPlugins: [hashB, hashA],
+      },
+      updatedAt: 5000,
+    });
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    await vi.waitFor(() => expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000"));
+
+    act(() => updateSettings({ userPlugins: true, approvedPlugins: [hashA, hashC] }));
+    await advancePastPushDelay();
+    await vi.waitFor(() => expect(puts.length).toBe(1));
+    expect(puts[0].state).toMatchObject({
+      pluginsFolder: "Meta/Plugins",
+      userPlugins: true,
+      approvedPlugins: [hashA, hashC],
+    });
   });
 
   it("degrades silently when /api/state fails", async () => {

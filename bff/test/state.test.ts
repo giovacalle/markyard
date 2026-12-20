@@ -3,7 +3,11 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { MAX_EXPANDED_FOLDERS, MAX_STATE_BYTES } from "../src/domain/state.ts";
+import {
+  MAX_APPROVED_PLUGINS,
+  MAX_EXPANDED_FOLDERS,
+  MAX_STATE_BYTES,
+} from "../src/domain/state.ts";
 import { FakeD1 } from "./support/fake-d1.ts";
 import {
   DRIVE_SESSION_FIELDS,
@@ -111,6 +115,8 @@ describe("state with STATE_DB", () => {
 
   it("settings_fields_round_trip_trimmed", async () => {
     const db = new FakeD1();
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
     const settings = {
       rootFolderId: "vault-1",
       attachmentsFolder: "  assets ",
@@ -119,6 +125,9 @@ describe("state with STATE_DB", () => {
       templatesFolder: "Templates",
       stylesFolder: " theme  ",
       customCss: false,
+      pluginsFolder: " plugins  ",
+      userPlugins: false,
+      approvedPlugins: [hashB, hashA, hashB],
       layout: "borderless",
       defaultMode: "edit",
       linkPreviewsEnabled: false,
@@ -127,7 +136,13 @@ describe("state with STATE_DB", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       enabled: true,
-      state: { ...settings, attachmentsFolder: "assets", stylesFolder: "theme" },
+      state: {
+        ...settings,
+        attachmentsFolder: "assets",
+        stylesFolder: "theme",
+        pluginsFolder: "plugins",
+        approvedPlugins: [hashB, hashA],
+      },
       updatedAt: 7,
     });
 
@@ -148,6 +163,7 @@ describe("state with STATE_DB", () => {
           dailyNotesFolder: " / Journal / Daily / ",
           templatesFolder: "/Meta/Templates/",
           stylesFolder: " / Meta / Styles / ",
+          pluginsFolder: " / Meta / Plugins / ",
         },
         updatedAt: 9,
       }),
@@ -161,6 +177,7 @@ describe("state with STATE_DB", () => {
         dailyNotesFolder: "Journal/Daily",
         templatesFolder: "Meta/Templates",
         stylesFolder: "Meta/Styles",
+        pluginsFolder: "Meta/Plugins",
       },
       updatedAt: 9,
     });
@@ -230,6 +247,9 @@ describe("state with STATE_DB", () => {
 
   it("invalid_payloads_are_400_invalid_request_and_write_nothing", async () => {
     const tooManyFolders = Array.from({ length: MAX_EXPANDED_FOLDERS + 1 }, (_, i) => `f${i}`);
+    const tooManyApprovals = Array.from({ length: MAX_APPROVED_PLUGINS + 1 }, (_, i) =>
+      i.toString(16).padStart(64, "0"),
+    );
     const oversized = JSON.stringify({
       state: { lastOpenFileId: "a".repeat(MAX_STATE_BYTES) },
       updatedAt: 1,
@@ -280,6 +300,24 @@ describe("state with STATE_DB", () => {
       ],
       ["styles number", { state: { stylesFolder: 1 }, updatedAt: 1 }],
       ["bad custom css", { state: { customCss: "off" }, updatedAt: 1 }],
+      ["plugins empty", { state: { pluginsFolder: "" }, updatedAt: 1 }],
+      ["plugins blank", { state: { pluginsFolder: "  " }, updatedAt: 1 }],
+      ["plugins slashes only", { state: { pluginsFolder: "///" }, updatedAt: 1 }],
+      ["plugins empty segment", { state: { pluginsFolder: "Meta//Plugins" }, updatedAt: 1 }],
+      ["plugins dot", { state: { pluginsFolder: "Meta/." }, updatedAt: 1 }],
+      ["plugins dotdot", { state: { pluginsFolder: "Meta/.." }, updatedAt: 1 }],
+      [
+        "plugins overlong segment",
+        { state: { pluginsFolder: `Meta/${"x".repeat(256)}` }, updatedAt: 1 },
+      ],
+      ["plugins number", { state: { pluginsFolder: 1 }, updatedAt: 1 }],
+      ["bad user plugins", { state: { userPlugins: "off" }, updatedAt: 1 }],
+      ["approvals not array", { state: { approvedPlugins: "a".repeat(64) }, updatedAt: 1 }],
+      ["approvals non-string", { state: { approvedPlugins: [123] }, updatedAt: 1 }],
+      ["approvals short hex", { state: { approvedPlugins: ["abc"] }, updatedAt: 1 }],
+      ["approvals non-hex", { state: { approvedPlugins: ["g".repeat(64)] }, updatedAt: 1 }],
+      ["approvals uppercase hex", { state: { approvedPlugins: ["A".repeat(64)] }, updatedAt: 1 }],
+      ["too many approvals", { state: { approvedPlugins: tooManyApprovals }, updatedAt: 1 }],
       ["bad layout", { state: { layout: "floating" }, updatedAt: 1 }],
       ["layout number", { state: { layout: 1 }, updatedAt: 1 }],
       ["bad mode", { state: { defaultMode: "split" }, updatedAt: 1 }],

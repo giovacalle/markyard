@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { SANDBOX_CSP } from "../bff/src/http/app.ts";
 import { createMockServer, loadFixture, sendWebResponse } from "./mock-api.mjs";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -49,9 +50,15 @@ function makeTempDist() {
   const parent = mkdtempSync(join(tmpdir(), "markyard-mock-api-"));
   const dir = join(parent, "dist");
   mkdirSync(join(dir, "assets"), { recursive: true });
+  mkdirSync(join(dir, "plugin-sandbox"), { recursive: true });
   writeFileSync(join(parent, "secret.txt"), "TOP_SECRET_OUTSIDE_DIST");
   writeFileSync(join(dir, "index.html"), "<!doctype html><html><body>ok</body></html>");
+  writeFileSync(
+    join(dir, "plugin-sandbox/index.html"),
+    '<!doctype html><html><body><div id="plugin-root"></div><script src="/assets/plugin-sandbox-deadbeef.js"></script></body></html>',
+  );
   writeFileSync(join(dir, "assets/app.js"), "console.log('app');");
+  writeFileSync(join(dir, "assets/plugin-sandbox-deadbeef.js"), "console.log('sandbox');");
   writeFileSync(join(dir, "assets/app.css"), "body { color: black; }");
   writeFileSync(join(dir, "manifest.webmanifest"), '{"name":"Markyard"}');
   writeFileSync(join(dir, "icon.svg"), "<svg></svg>");
@@ -138,6 +145,18 @@ describe("static serving and CSP headers", () => {
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get("content-security-policy"), expectedCsp);
     assert.equal(await headRes.text(), "");
+
+    const sandboxRes = await navigate(`${running.baseUrl}/plugin-sandbox/`);
+    assert.equal(sandboxRes.status, 200);
+    assert.equal(sandboxRes.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(sandboxRes.headers.get("x-content-type-options"), "nosniff");
+    assert.match(sandboxRes.headers.get("content-type") ?? "", /^text\/html\b/);
+    assert.match(await sandboxRes.text(), /plugin-sandbox-deadbeef\.js/);
+
+    const noSlashSandbox = await navigate(`${running.baseUrl}/plugin-sandbox`);
+    assert.equal(noSlashSandbox.status, 200);
+    assert.equal(noSlashSandbox.headers.get("content-security-policy"), expectedCsp);
+    assert.equal(await noSlashSandbox.text(), "<!doctype html><html><body>ok</body></html>");
   });
 
   it("serves static assets with correct content-type and CSP headers", async () => {
@@ -215,6 +234,14 @@ describe("CSP violation reports", () => {
       assert.equal(res.headers.get("content-security-policy"), expectedCsp);
       assert.equal(res.headers.get("content-security-policy-report-only"), expectedReportOnly);
     }
+
+    const sandboxRes = await navigate(`${running.baseUrl}/plugin-sandbox/`);
+    assert.equal(sandboxRes.status, 200);
+    assert.equal(sandboxRes.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(
+      sandboxRes.headers.get("content-security-policy-report-only"),
+      `${SANDBOX_CSP}; report-uri /__mock/csp-reports`,
+    );
 
     const sessionRes = await fetch(`${running.baseUrl}/api/session`);
     assert.equal(sessionRes.status, 200);

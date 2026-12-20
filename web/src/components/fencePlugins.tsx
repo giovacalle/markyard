@@ -1,21 +1,17 @@
-import { type ComponentType, createContext, useContext } from "react";
+import { type ComponentType, createContext, type ReactNode, useContext } from "react";
+import { BUILT_IN_FENCE_META, type FenceCapability, type FenceSurface } from "../fencePluginMeta";
 import { type LazyModule, lazyModule, loadedModule } from "../lazyModule";
 import { MermaidBlock } from "./MermaidBlock";
 import { QueryBlock } from "./QueryBlock";
 
-/** Where a fence plugin renders: the Preview, or the Edit-mode live preview. */
-export type FenceSurface = "preview" | "live-preview";
-
-/**
- * What a fence plugin may touch (ADR 0006): `source` (its fence text), `vault-read` (cached vault
- * documents) and `rewrite-own-fence` (proposing a new body for its own fence, applied by the host).
- */
-export type FenceCapability = "source" | "vault-read" | "rewrite-own-fence";
+export type { FenceCapability, FenceSurface };
 
 export interface FencePluginProps {
   source: string;
   /** 1-based position among the note's fences of this plugin, e.g. to name each board uniquely. */
   ordinal: number;
+  /** Plain code block shown while a renderer initializes or if it falls back on error. */
+  fallback?: ReactNode;
   /**
    * Present only for `rewrite-own-fence` plugins in an editable note whose fence can be spliced
    * byte-exactly; `source` is then the exact raw body. Returns false when the proposal is stale.
@@ -24,11 +20,22 @@ export interface FencePluginProps {
 }
 
 export interface FencePlugin {
+  /** Stable React key distinguishing plugin versions (defaults to `language`). */
+  key?: string;
   language: string;
   aliases?: readonly string[];
   surfaces: readonly FenceSurface[];
   capabilities: readonly FenceCapability[];
   renderer: LazyModule<ComponentType<FencePluginProps>>;
+}
+
+/** Built-in failure banner shown above a fence's plain code block fallback. */
+export function FencePluginError({ message }: { message: string }) {
+  return (
+    <div role="alert" className="fence-plugin-error">
+      <p>{message}</p>
+    </div>
+  );
 }
 
 /** The note a Preview renders, shared by the host and the built-in plugins. */
@@ -54,21 +61,15 @@ function PreviewQueryBlock({ source, ordinal }: FencePluginProps) {
 
 export const FENCE_PLUGINS: readonly FencePlugin[] = [
   {
-    language: "mermaid",
-    surfaces: ["preview"],
-    capabilities: ["source"],
+    ...BUILT_IN_FENCE_META.mermaid,
     renderer: loadedModule(MermaidBlock),
   },
   {
-    language: "query",
-    surfaces: ["preview", "live-preview"],
-    capabilities: ["source", "vault-read"],
+    ...BUILT_IN_FENCE_META.query,
     renderer: loadedModule(PreviewQueryBlock),
   },
   {
-    language: "kanban",
-    surfaces: ["preview"],
-    capabilities: ["source", "rewrite-own-fence"],
+    ...BUILT_IN_FENCE_META.kanban,
     // The first truly lazy renderer: its own chunk, fetched only for notes with a kanban fence.
     renderer: lazyModule(() => import("./KanbanBlock").then((module) => module.KanbanBlock)),
   },
