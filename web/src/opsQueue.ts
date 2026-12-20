@@ -30,6 +30,7 @@ import {
   readAllPendingOps,
   readCachedFile,
   readPendingWrite,
+  remapItemIdInDb,
   remapLocalIdInDb,
   removeCachedChild,
   renameCachedChild,
@@ -60,6 +61,7 @@ import {
   moveInVaultIndex,
   movedInIndex,
   remapNodeId,
+  remappedInIndex,
   removeChild,
   removeFromVaultIndex,
   removedFromIndex,
@@ -928,11 +930,19 @@ export class OpsQueue {
       const result = await this.syncQueue.renameFile(fileId, name);
       this.onNetworkSuccess?.();
       if (this.isEpochCurrent(epoch)) {
-        renameChild(this.queryClient, fileId, result.node);
-        renameInVaultIndex(this.queryClient, fileId, result.node.name, result.node.modifiedTime);
-        void renameCachedChild(fileId, result.node);
+        const idChanged = result.node.id !== fileId;
+        if (idChanged) {
+          const remap = await this.commitItemIdRemap(fileId, result.node, result.revision);
+          if (remap.hasOutbox && isOnline()) {
+            void this.syncQueue.flushFile(result.node.id);
+          }
+        }
+        const targetId = result.node.id;
+        renameChild(this.queryClient, targetId, result.node);
+        renameInVaultIndex(this.queryClient, targetId, result.node.name, result.node.modifiedTime);
+        void renameCachedChild(targetId, result.node);
         void updateCachedVaultIndex((index) =>
-          renamedInIndex(index, fileId, result.node.name, result.node.modifiedTime),
+          renamedInIndex(index, targetId, result.node.name, result.node.modifiedTime),
         );
       }
       return { status: "synced", node: result.node, revision: result.revision };
@@ -1112,6 +1122,12 @@ export class OpsQueue {
       }
       this.onNetworkSuccess?.();
       if (this.isEpochCurrent(epoch)) {
+        if (!isFolder && updated.id !== input.id) {
+          const remap = await this.commitItemIdRemap(input.id, updated, revision);
+          if (remap.hasOutbox && isOnline()) {
+            void this.syncQueue.flushFile(updated.id);
+          }
+        }
         moveChild(this.queryClient, updated, input.toParentId);
         moveInVaultIndex(this.queryClient, updated.id, input.toParentId);
         void moveCachedChild(updated, input.toParentId);
@@ -1616,24 +1632,49 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
-          await this.completeSimpleOp(op.opId, async (remaining) => {
-            const hasNewerRename = remaining.some(
-              (o) => o.kind === "rename_file" && o.targetId === op.targetId,
+          if (res.node.id !== op.targetId) {
+            const remap = await this.commitItemIdRemap(
+              op.targetId,
+              res.node,
+              res.revision,
+              op.opId,
+            );
+            const hasNewerRename = remap.rewrittenOps.some(
+              (o) => o.kind === "rename_file" && o.targetId === res.node.id,
             );
             if (!hasNewerRename) {
-              renameChild(this.queryClient, op.targetId, res.node);
+              renameChild(this.queryClient, res.node.id, res.node);
               renameInVaultIndex(
                 this.queryClient,
-                op.targetId,
+                res.node.id,
                 res.node.name,
                 res.node.modifiedTime,
               );
-              await renameCachedChild(op.targetId, res.node);
+              await renameCachedChild(res.node.id, res.node);
               await updateCachedVaultIndex((index) =>
-                renamedInIndex(index, op.targetId, res.node.name, res.node.modifiedTime),
+                renamedInIndex(index, res.node.id, res.node.name, res.node.modifiedTime),
               );
             }
-          });
+          } else {
+            await this.completeSimpleOp(op.opId, async (remaining) => {
+              const hasNewerRename = remaining.some(
+                (o) => o.kind === "rename_file" && o.targetId === op.targetId,
+              );
+              if (!hasNewerRename) {
+                renameChild(this.queryClient, op.targetId, res.node);
+                renameInVaultIndex(
+                  this.queryClient,
+                  op.targetId,
+                  res.node.name,
+                  res.node.modifiedTime,
+                );
+                await renameCachedChild(op.targetId, res.node);
+                await updateCachedVaultIndex((index) =>
+                  renamedInIndex(index, op.targetId, res.node.name, res.node.modifiedTime),
+                );
+              }
+            });
+          }
           return "ok";
         }
 
@@ -1665,9 +1706,15 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
-          await this.completeSimpleOp(op.opId, async (remaining) => {
-            const hasNewerMove = remaining.some(
-              (o) => o.kind === "move_file" && o.targetId === op.targetId,
+          if (res.node.id !== op.targetId) {
+            const remap = await this.commitItemIdRemap(
+              op.targetId,
+              res.node,
+              res.revision,
+              op.opId,
+            );
+            const hasNewerMove = remap.rewrittenOps.some(
+              (o) => o.kind === "move_file" && o.targetId === res.node.id,
             );
             if (!hasNewerMove) {
               moveChild(this.queryClient, res.node, op.parentId);
@@ -1677,7 +1724,21 @@ export class OpsQueue {
                 movedInIndex(index, res.node.id, op.parentId),
               );
             }
-          });
+          } else {
+            await this.completeSimpleOp(op.opId, async (remaining) => {
+              const hasNewerMove = remaining.some(
+                (o) => o.kind === "move_file" && o.targetId === op.targetId,
+              );
+              if (!hasNewerMove) {
+                moveChild(this.queryClient, res.node, op.parentId);
+                moveInVaultIndex(this.queryClient, res.node.id, op.parentId);
+                await moveCachedChild(res.node, op.parentId);
+                await updateCachedVaultIndex((index) =>
+                  movedInIndex(index, res.node.id, op.parentId),
+                );
+              }
+            });
+          }
           return "ok";
         }
 
@@ -1851,16 +1912,68 @@ export class OpsQueue {
       sentText,
       remap.hasChainedOutbox,
     );
-    remapOpenFileId(op.targetId, realNode.id);
-    remapRecentFile(op.targetId, realNode.id);
-
-    this.emit();
     this.emitIdRemapped({
       localId: op.targetId,
       realId: realNode.id,
       node: remap.displayNode,
       kind: "file",
     });
+    remapOpenFileId(op.targetId, realNode.id);
+    remapRecentFile(op.targetId, realNode.id);
+
+    this.emit();
+  }
+
+  private async commitItemIdRemap(
+    oldId: string,
+    node: DriveNode,
+    revision?: string,
+    completedOpId?: string,
+  ) {
+    const remap = await this.runSerialized(() =>
+      remapItemIdInDb(oldId, node, { completedOpId, revision }),
+    );
+
+    if (completedOpId !== undefined) {
+      this.retryAttempts.delete(completedOpId);
+      this.cancelRetry(completedOpId);
+    }
+    this.syncOpsFromDb(remap.rewrittenOps);
+
+    remapNodeId(this.queryClient, oldId, remap.displayNode, {
+      preserveName: remap.hasFollowUpRename,
+    });
+    const prevContent = this.queryClient.getQueryData<{ text: string; revision: string }>([
+      "files",
+      oldId,
+      "content",
+    ]);
+    if (prevContent !== undefined) {
+      this.queryClient.setQueryData(["files", node.id, "content"], {
+        ...prevContent,
+        revision:
+          !remap.hasOutbox && revision && revision.length > 0 ? revision : prevContent.revision,
+      });
+      this.queryClient.removeQueries({ queryKey: ["files", oldId, "content"], exact: true });
+    }
+    await updateCachedVaultIndex((index) =>
+      remappedInIndex(index, oldId, remap.displayNode, { preserveName: remap.hasFollowUpRename }),
+    );
+
+    this.syncQueue.transferFileId(oldId, node.id);
+    // Notify listeners (such as App's stable sessionKey map) before `remapOpenFileId` dispatches
+    // the synchronous open-document event, so `<DocumentSession>` keeps its key and editor state.
+    this.emitIdRemapped({
+      localId: oldId,
+      realId: node.id,
+      node: remap.displayNode,
+      kind: "file",
+    });
+    remapOpenFileId(oldId, node.id);
+    remapRecentFile(oldId, node.id);
+
+    this.emit();
+    return remap;
   }
 
   private async commitFolderRemap(

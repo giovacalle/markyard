@@ -11,9 +11,9 @@ import { queryParam, vaultAccess, withVault } from "../request.ts";
 export const SearchLive = HttpApiBuilder.group(Api, "search", (handlers) =>
   handlers.handle("search", () =>
     Effect.gen(function* () {
-      const { token, rootFolderId } = yield* vaultAccess;
+      const { session, rootFolderId } = yield* vaultAccess;
       const rawQ = (yield* queryParam("q")) ?? "";
-      return yield* search(rootFolderId, rawQ).pipe(withVault(token));
+      return yield* search(rootFolderId, rawQ).pipe(withVault(session));
     }),
   ),
 );

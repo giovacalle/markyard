@@ -21,37 +21,37 @@ export const AttachmentsListLive = HttpApiBuilder.group(Api, "attachments", (han
   handlers
     .handle("listAttachments", () =>
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
+        const { session, rootFolderId } = yield* vaultAccess;
         const folderPath = yield* attachmentsFolderPath(yield* queryParam("folder"));
         const range = yield* uploadedRange(
           yield* queryParam("uploadedFrom"),
           yield* queryParam("uploadedBefore"),
         );
-        return yield* listAttachments({ rootFolderId, folderPath }, range).pipe(withVault(token));
+        return yield* listAttachments({ rootFolderId, folderPath }, range).pipe(withVault(session));
       }),
     )
     .handle("getAttachment", () =>
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
-        return yield* getAttachment(rootFolderId, yield* pathId(PREFIX)).pipe(withVault(token));
+        const { session, rootFolderId } = yield* vaultAccess;
+        return yield* getAttachment(rootFolderId, yield* pathId(PREFIX)).pipe(withVault(session));
       }),
     )
     .handleRaw("renameAttachment", () =>
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
+        const { session, rootFolderId } = yield* vaultAccess;
         return yield* renameAttachment(rootFolderId, yield* pathId(PREFIX), yield* bodyBytes).pipe(
-          withVault(token),
+          withVault(session),
         );
       }),
     )
     .handleRaw("updateAttachmentTags", () =>
       Effect.gen(function* () {
-        const { token, rootFolderId } = yield* vaultAccess;
+        const { session, rootFolderId } = yield* vaultAccess;
         return yield* updateAttachmentTags(
           rootFolderId,
           yield* pathId(PREFIX, "/tags"),
           yield* bodyBytes,
-        ).pipe(withVault(token));
+        ).pipe(withVault(session));
       }),
     ),
 );

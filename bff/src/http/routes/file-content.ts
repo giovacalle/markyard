@@ -9,7 +9,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 
 import { readContent, saveContent } from "../../application/files.ts";
 import { parseContentLength } from "../../domain/files.ts";
-import { accessToken, pathId, webRequest, withVault } from "../request.ts";
+import { pathId, signedInSession, webRequest, withVault } from "../request.ts";
 import { handleErrors } from "./respond.ts";
 
 const PREFIX = "/api/files/";
@@ -21,8 +21,8 @@ export const FileContentLive = HttpRouter.addAll([
     "/api/files/:id/content",
     handleErrors(
       Effect.gen(function* () {
-        const token = yield* accessToken;
-        const content = yield* readContent(yield* pathId(PREFIX, SUFFIX)).pipe(withVault(token));
+        const session = yield* signedInSession;
+        const content = yield* readContent(yield* pathId(PREFIX, SUFFIX)).pipe(withVault(session));
         return new Response(content.body, {
           status: 200,
           headers: { etag: content.etag, "content-type": "application/octet-stream" },
@@ -35,7 +35,7 @@ export const FileContentLive = HttpRouter.addAll([
     "/api/files/:id/content",
     handleErrors(
       Effect.gen(function* () {
-        const token = yield* accessToken;
+        const session = yield* signedInSession;
         const request = yield* webRequest;
         const etag = yield* saveContent(
           yield* pathId(PREFIX, SUFFIX),
@@ -44,7 +44,7 @@ export const FileContentLive = HttpRouter.addAll([
             stream: request.body,
             contentLength: parseContentLength(request.headers.get("content-length")),
           },
-        ).pipe(withVault(token));
+        ).pipe(withVault(session));
         return new Response(null, { status: 204, headers: { etag } });
       }),
     ),

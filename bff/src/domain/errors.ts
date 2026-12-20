@@ -126,3 +126,18 @@ export const vaultNotConfigured = (): InvalidRequest =>
     code: "vault_not_configured",
     message: "No Google Drive vault folder is selected yet.",
   });
+
+/** An S3 call failed in a way the web app can only retry (including credential errors). */
+export const s3Unreachable = (): UpstreamError =>
+  new UpstreamError({
+    code: "upstream_error",
+    message: "Storage could not be reached. Try again.",
+  });
+
+/** The configured S3 store ignores or rejects conditional writes (`If-Match`). */
+export const conditionalWritesUnsupported = (): UpstreamError =>
+  new UpstreamError({
+    code: "backend_unsupported",
+    message:
+      "The configured storage does not enforce conditional writes (If-Match). Use AWS S3, Cloudflare R2, or MinIO RELEASE.2025-09-07 or later.",
+  });

@@ -1092,4 +1092,140 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(await readAllPendingOps()).toHaveLength(0);
     expect(await readPendingWrite("doc-a")).toBeUndefined();
   });
+
+  it("remaps an S3 note ID when renaming a note with unsaved offline edits", async () => {
+    const serverFiles = new Map<string, { name: string; text: string; etag: string }>([
+      ["doc-1", { name: "draft.md", text: "# Original", etag: '"etag-1"' }],
+    ]);
+    const events: string[] = [];
+
+    const registerS3Handlers = () => {
+      server.use(
+        http.get("/api/session", () =>
+          HttpResponse.json({
+            email: "owner@example.com",
+            backend: "s3",
+            capabilities: {
+              revisions: false,
+              thumbnails: false,
+              fullTextSearch: false,
+              tags: false,
+              trash: false,
+              changes: "snapshot",
+            },
+          }),
+        ),
+        http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+        http.get("/api/folders/root-id/children", () =>
+          HttpResponse.json({
+            nodes: Array.from(serverFiles.entries(), ([id, file]) =>
+              node(id, file.name, "markdown"),
+            ),
+          }),
+        ),
+        http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "t1" })),
+        http.get("/api/changes", () =>
+          HttpResponse.json({ nextPageToken: "t1", hasMore: false, changes: [] }),
+        ),
+        http.get("/api/files/:id/content", ({ params }) => {
+          const file = serverFiles.get(String(params.id));
+          if (file === undefined) {
+            return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+          }
+          return contentResponse(file.text, file.etag);
+        }),
+        http.patch("/api/files/:id", async ({ params, request }) => {
+          const oldId = String(params.id);
+          const existing = serverFiles.get(oldId);
+          if (existing === undefined) {
+            return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+          }
+          const body = (await request.json()) as { name?: string };
+          const nextName = body.name ?? existing.name;
+          const nextId = oldId === "doc-1" ? "doc-2" : oldId;
+          events.push(`PATCH ${oldId}->${nextId}`);
+          serverFiles.delete(oldId);
+          serverFiles.set(nextId, { ...existing, name: nextName });
+          return HttpResponse.json(node(nextId, nextName, "markdown"), {
+            status: 200,
+            headers: { ETag: existing.etag },
+          });
+        }),
+        http.put("/api/files/:id/content", async ({ params, request }) => {
+          const id = String(params.id);
+          events.push(`PUT ${id}`);
+          const existing = serverFiles.get(id);
+          if (existing === undefined) {
+            return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+          }
+          if (request.headers.get("if-match") !== existing.etag) {
+            return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+          }
+          const nextText = await request.text();
+          const nextEtag = '"etag-2"';
+          serverFiles.set(id, { ...existing, text: nextText, etag: nextEtag });
+          return new HttpResponse(null, { status: 204, headers: { ETag: nextEtag } });
+        }),
+      );
+    };
+
+    registerS3Handlers();
+    history.replaceState(null, "", "/?file=doc-1");
+    render(<App />);
+
+    const editorRegion = await enterEditor();
+    const view = await getEditorView(editorRegion);
+    expect(view.state.doc.toString()).toBe("# Original");
+
+    // Go offline, edit the note, and rename it before reconnecting.
+    setOnline(false);
+    mockNetworkOffline();
+
+    act(() => {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "# Edited offline" },
+      });
+    });
+    pressSave();
+
+    await vi.waitFor(async () => {
+      const pending = await readPendingWrite("doc-1");
+      expect(pending?.text).toBe("# Edited offline");
+    });
+
+    fireEvent.click(within(editorRegion).getByRole("button", { name: "draft.md" }));
+    const renameInput = within(editorRegion).getByRole("textbox");
+    fireEvent.change(renameInput, { target: { value: "renamed" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+
+    await vi.waitFor(async () => {
+      const ops = await readAllPendingOps();
+      expect(ops.some((op) => op.kind === "rename_file" && op.targetId === "doc-1")).toBe(true);
+    });
+
+    // Re-enter the editor while still offline so the active editor session stays mounted across
+    // the reconnect ID remap (clicking the header title exits edit mode by design).
+    await enterEditor();
+
+    // Reconnect: PATCH moves doc-1 -> doc-2, then the pending edit flushes to doc-2.
+    registerS3Handlers();
+    setOnline(true);
+
+    await vi.waitFor(() => {
+      expect(serverFiles.get("doc-2")?.text).toBe("# Edited offline");
+    });
+    expect(serverFiles.has("doc-1")).toBe(false);
+    expect(events).toEqual(["PATCH doc-1->doc-2", "PUT doc-2"]);
+    expect(new URLSearchParams(window.location.search).get("file")).toBe("doc-2");
+
+    // Open tab stayed in the editor with the edited text intact.
+    const liveView = await getEditorView(screen.getByRole("region", { name: "Editor" }));
+    expect(liveView.state.doc.toString()).toBe("# Edited offline");
+
+    await vi.waitFor(async () => {
+      expect(await readPendingWrite("doc-1")).toBeUndefined();
+      expect(await readPendingWrite("doc-2")).toBeUndefined();
+      expect(await readAllPendingOps()).toHaveLength(0);
+    });
+  });
 });

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
+import type { ComponentProps } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
@@ -85,7 +86,7 @@ function showSection(dialog: HTMLElement, name: string) {
   fireEvent.click(within(dialog).getByRole("tab", { name }));
 }
 
-function renderSettings() {
+function renderSettings(overrides: Partial<ComponentProps<typeof SettingsDialog>> = {}) {
   render(
     <SettingsDialog
       open
@@ -99,14 +100,17 @@ function renderSettings() {
       onPinVaultChange={vi.fn()}
       pendingSyncCount={0}
       onClearCache={vi.fn(async () => {})}
+      {...overrides}
     />,
   );
   return screen.getByRole("dialog", { name: "Settings" });
 }
 
 /** The dialog moves focus into itself after opening; wait for that before steering focus. */
-async function renderSettledSettings() {
-  const dialog = renderSettings();
+async function renderSettledSettings(
+  overrides: Partial<ComponentProps<typeof SettingsDialog>> = {},
+) {
+  const dialog = renderSettings(overrides);
   await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body));
   return dialog;
 }
@@ -570,6 +574,78 @@ describe("Settings dialog", () => {
     await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(listings).toBe(2);
+  });
+
+  it("moves focus into the Clear local cache confirm and restores it to the trigger", async () => {
+    let resolveClear!: () => void;
+    const onClearCache = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClear = resolve;
+        }),
+    );
+    const dialog = await renderSettledSettings({ onClearCache });
+    showSection(dialog, "Sync & Storage");
+
+    // Opening confirm moves focus to Cancel instead of dropping to body.
+    const trigger = within(dialog).getByRole("button", { name: "Clear local cache" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const confirm = within(dialog).getByRole("group", {
+      name: "Confirm clearing the local cache",
+    });
+    const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
+
+    // Cancelling returns focus to the trigger button.
+    fireEvent.click(cancel);
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Clear local cache" }),
+    );
+
+    // Confirming returns focus to the trigger button once onClearCache resolves.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", { name: "Confirm clearing the local cache" }),
+      ).getByRole("button", { name: "Clear cache" }),
+    );
+    act(() => {
+      resolveClear();
+    });
+    expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Clear local cache" }),
+    );
+  });
+
+  it("does not steal focus when focus moves outside Local cache while clearing", async () => {
+    let resolveClear!: () => void;
+    const onClearCache = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClear = resolve;
+        }),
+    );
+    const dialog = await renderSettledSettings({ onClearCache });
+    showSection(dialog, "Sync & Storage");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
+    fireEvent.click(
+      within(
+        within(dialog).getByRole("group", { name: "Confirm clearing the local cache" }),
+      ).getByRole("button", { name: "Clear cache" }),
+    );
+
+    const offlineSwitch = within(dialog).getByRole("switch", { name: "Offline vault" });
+    offlineSwitch.focus();
+    expect(document.activeElement).toBe(offlineSwitch);
+
+    act(() => {
+      resolveClear();
+    });
+    expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
+    expect(document.activeElement).toBe(offlineSwitch);
   });
 
   it("controls custom CSS via the Appearance switch and Styles folder and shows all status states", async () => {

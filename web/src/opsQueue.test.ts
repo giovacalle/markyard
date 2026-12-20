@@ -1344,4 +1344,67 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     h.opsQueue.dispose();
     h.syncQueue.dispose();
   });
+
+  it("remaps note IDs when a move returns a different ID and rewrites queued follow-up ops", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    const doc = makeNode("s3-a", "Note.md", "markdown");
+    const dest = makeNode("dir-dest", "Archive", "folder");
+    queryClient.setQueryData(childrenKey("root"), [doc, dest]);
+    queryClient.setQueryData(childrenKey("dir-dest"), []);
+    await writeCachedFolder("root", [doc, dest]);
+    await writeCachedFolder("dir-dest", []);
+
+    const remaps: Array<{ localId: string; realId: string }> = [];
+    opsQueue.onIdRemapped((ev) => {
+      remaps.push({ localId: ev.localId, realId: ev.realId });
+    });
+
+    // Queue an unsaved edit, an offline move, and a follow-up rename on the same note.
+    syncQueue.enqueueSave("s3-a", "# Unsaved body", '"etag-1"', "# Old");
+    await vi.waitFor(async () => {
+      expect((await readPendingWrite("s3-a"))?.text).toBe("# Unsaved body");
+    });
+    await opsQueue.moveFile("s3-a", "dir-dest", "root");
+    await opsQueue.renameFile("s3-a", "Renamed.md");
+
+    const patches: Array<{ id: string; body: Record<string, unknown> }> = [];
+    server.use(
+      http.patch("/api/files/:id", async ({ params, request }) => {
+        const id = String(params.id);
+        const body = (await request.json()) as Record<string, unknown>;
+        patches.push({ id, body });
+        if (id === "s3-a" && body.parentId === "dir-dest") {
+          return HttpResponse.json(makeNode("s3-b", "Note.md", "markdown"), {
+            headers: { ETag: '"etag-1"' },
+          });
+        }
+        if (id === "s3-b" && body.name === "Renamed.md") {
+          return HttpResponse.json(makeNode("s3-c", "Renamed.md", "markdown"), {
+            headers: { ETag: '"etag-1"' },
+          });
+        }
+        return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+      }),
+    );
+
+    setOnline(true);
+    await opsQueue.flushAll();
+
+    expect(patches).toEqual([
+      { id: "s3-a", body: { parentId: "dir-dest" } },
+      { id: "s3-b", body: { name: "Renamed.md" } },
+    ]);
+    expect(remaps).toEqual([
+      { localId: "s3-a", realId: "s3-b" },
+      { localId: "s3-b", realId: "s3-c" },
+    ]);
+    expect(await readPendingWrite("s3-a")).toBeUndefined();
+    expect(await readPendingWrite("s3-b")).toBeUndefined();
+    expect((await readPendingWrite("s3-c"))?.text).toBe("# Unsaved body");
+    expect(syncQueue.getFileState("s3-c").status).toBe("pending");
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
 });

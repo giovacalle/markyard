@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-export type VaultBackend = "drive";
+export type VaultBackend = "drive" | "s3";
 
 export interface VaultCapabilities {
   readonly revisions: boolean;

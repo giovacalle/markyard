@@ -84,7 +84,9 @@ export const selectVaultRoot = (
   Effect.gen(function* () {
     const folderId = decodeFolderId(body);
     if (folderId === undefined) return yield* Effect.fail(invalidRequest(BAD_BODY));
-    const folder = yield* (yield* VaultStore).getItem(folderId);
+    const vaultStore = yield* VaultStore;
+    if (vaultStore.selfTest !== undefined) yield* vaultStore.selfTest;
+    const folder = yield* vaultStore.getItem(folderId);
     if (!isLiveFolderItem(folder) || !isValidId(folder.id)) return yield* Effect.fail(notFound());
 
     yield* resealSession({ ...session, rootFolderId: folder.id });

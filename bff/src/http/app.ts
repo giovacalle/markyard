@@ -182,7 +182,7 @@ export interface Deps {
   readonly fetch: FetchFn;
   readonly entropy: Entropy["Service"];
   readonly google?: GoogleUrls;
-  /** Test seam overriding the derived identity mode until a non-Drive backend exists (#115). */
+  /** Test seam overriding the derived identity mode for OIDC route tests. */
   readonly identity?: IdentityMode;
 }
 

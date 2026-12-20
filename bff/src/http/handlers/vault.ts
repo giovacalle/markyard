@@ -3,7 +3,6 @@
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
-import { accessTokenOf } from "../../application/auth.ts";
 import { vaultIndex } from "../../application/vault.ts";
 import { selectVaultRoot } from "../../application/vaultRoot.ts";
 import { Api } from "../api.ts";
@@ -12,16 +11,14 @@ import { bodyBytes, signedInSession, vaultAccess, withVault } from "../request.t
 export const VaultLive = HttpApiBuilder.group(Api, "vault", (handlers) =>
   handlers
     .handle("index", () =>
-      Effect.flatMap(vaultAccess, ({ token, rootFolderId }) =>
-        vaultIndex(rootFolderId).pipe(withVault(token)),
+      Effect.flatMap(vaultAccess, ({ session, rootFolderId }) =>
+        vaultIndex(rootFolderId).pipe(withVault(session)),
       ),
     )
     .handleRaw("selectRoot", () =>
       Effect.gen(function* () {
         const session = yield* signedInSession;
-        return yield* selectVaultRoot(session, yield* bodyBytes).pipe(
-          withVault(accessTokenOf(session)),
-        );
+        return yield* selectVaultRoot(session, yield* bodyBytes).pipe(withVault(session));
       }),
     ),
 );

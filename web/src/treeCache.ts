@@ -229,48 +229,56 @@ export function remapNodeId(
     }
   }
 
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) => {
-    if (index === undefined) {
-      return index;
-    }
-    const rewriteEntries = (
-      entries: VaultIndex["folders"],
-      isTargetCollection: boolean,
-    ): VaultIndex["folders"] => {
-      const out: VaultIndex["folders"] = [];
-      const seen = new Set<string>();
-      for (const entry of entries) {
-        const parentId = entry.parentId === localId ? realNode.id : entry.parentId;
-        if (isTargetCollection && entry.id === localId) {
-          if (!seen.has(realNode.id)) {
-            seen.add(realNode.id);
-            out.push({
-              id: realNode.id,
-              name: preserveName ? entry.name : realNode.name,
-              parentId,
-              modifiedTime: realNode.modifiedTime,
-            });
-          }
-        } else if (!seen.has(entry.id)) {
-          seen.add(entry.id);
-          out.push(parentId === entry.parentId ? entry : { ...entry, parentId });
+  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
+    index === undefined ? index : remappedInIndex(index, localId, realNode, options),
+  );
+}
+
+/** Returns a new `VaultIndex` with `oldId` remapped to `realNode` (repointing children if folder). */
+export function remappedInIndex(
+  index: VaultIndex,
+  oldId: string,
+  realNode: DriveNode,
+  options?: { preserveName?: boolean },
+): VaultIndex {
+  const preserveName = options?.preserveName === true;
+  const rewriteEntries = (
+    entries: VaultIndex["folders"],
+    isTargetCollection: boolean,
+  ): VaultIndex["folders"] => {
+    const out: VaultIndex["folders"] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      const parentId = entry.parentId === oldId ? realNode.id : entry.parentId;
+      if (isTargetCollection && entry.id === oldId) {
+        if (!seen.has(realNode.id)) {
+          seen.add(realNode.id);
+          out.push({
+            id: realNode.id,
+            name: preserveName ? entry.name : realNode.name,
+            parentId,
+            modifiedTime: realNode.modifiedTime,
+          });
         }
+      } else if (!seen.has(entry.id)) {
+        seen.add(entry.id);
+        out.push(parentId === entry.parentId ? entry : { ...entry, parentId });
       }
-      return out;
-    };
-    const nextImages =
-      index.images === undefined
-        ? undefined
-        : index.images.map((entry) =>
-            entry.parentId === localId ? { ...entry, parentId: realNode.id } : entry,
-          );
-    return {
-      ...index,
-      folders: rewriteEntries(index.folders, realNode.kind === "folder"),
-      files: rewriteEntries(index.files, realNode.kind === "markdown"),
-      ...(nextImages !== undefined ? { images: nextImages } : {}),
-    };
-  });
+    }
+    return out;
+  };
+  const nextImages =
+    index.images === undefined
+      ? undefined
+      : index.images.map((entry) =>
+          entry.parentId === oldId ? { ...entry, parentId: realNode.id } : entry,
+        );
+  return {
+    ...index,
+    folders: rewriteEntries(index.folders, realNode.kind === "folder"),
+    files: rewriteEntries(index.files, realNode.kind === "markdown"),
+    ...(nextImages !== undefined ? { images: nextImages } : {}),
+  };
 }
 
 /** Inserts or updates an image entry inside `VAULT_INDEX_KEY` when the vault index is cached. */

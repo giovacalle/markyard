@@ -44,12 +44,14 @@ import {
   deleteCachedRemoteFile,
   readAllCachedFiles,
   readCachedFile,
+  remapItemIdInDb,
   renameCachedChild,
+  updateCachedVaultIndex,
   writeCachedFile,
   writeCachedRemoteFile,
 } from "../localCache";
 import { isLocalId } from "../localIds";
-import { registerOpenDocument } from "../openDocument";
+import { registerOpenDocument, remapOpenFileId } from "../openDocument";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
 import {
@@ -58,10 +60,16 @@ import {
   useFileSyncState,
   useSyncQueue,
 } from "../syncQueue";
-import { renameChild, useNodeFolderPath, useNodeName } from "../treeCache";
+import {
+  remapNodeId,
+  remappedInIndex,
+  renameChild,
+  useNodeFolderPath,
+  useNodeName,
+} from "../treeCache";
 import { useAttachmentRefs } from "../useAttachmentRefs";
 import type { ImageResolver } from "../attachmentResolver";
-import type { HeadingItem } from "../commandSearch";
+import { remapRecentFile, type HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
 import { CopyRichTextButton } from "./CopyRichTextButton";
 import { IconTooltip } from "./IconTooltip";
@@ -603,6 +611,7 @@ function RenameableTitle({
   startRenameRef: RefObject<(() => void) | null>;
   onRenamed: (node: DriveNode, revision?: string, previousName?: string) => void;
 }) {
+  const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
   const syncQueue = useSyncQueue();
   const [editing, setEditing] = useState(false);
@@ -618,6 +627,13 @@ function RenameableTitle({
         return { node: res.node, revision: res.revision, previousName };
       }
       const res = await syncQueue.renameFile(fileId, name);
+      if (res.node.id !== fileId) {
+        await remapItemIdInDb(fileId, res.node, { revision: res.revision });
+        remapNodeId(queryClient, fileId, res.node);
+        await updateCachedVaultIndex((index) => remappedInIndex(index, fileId, res.node));
+        remapOpenFileId(fileId, res.node.id);
+        remapRecentFile(fileId, res.node.id);
+      }
       return { node: res.node, revision: res.revision, previousName };
     },
     onSuccess: ({ node, revision, previousName }) => {
