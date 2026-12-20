@@ -111,6 +111,9 @@ export function startSandboxRuntime(options: SandboxRuntimeOptions): () => void 
     body.style.setProperty("color", "var(--ui-foreground, inherit)");
     body.style.setProperty("font-family", "var(--markyard-font-ui, system-ui, sans-serif)");
   }
+  // A block formatting context keeps child margins inside the root, so the observed border box
+  // (the reported height) includes them instead of the host iframe clipping the last lines.
+  root.style.setProperty("display", "flow-root");
 
   let stopped = false;
   let initialized = false;

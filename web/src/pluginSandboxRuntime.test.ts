@@ -146,6 +146,14 @@ describe("pluginSandboxRuntime", () => {
     expect(PLUGIN_THEME_TOKEN_NAMES).toContain("--markyard-font-ui");
   });
 
+  it("makes the plugin root a block formatting context so child margins count toward the reported height", () => {
+    // Without it, a top-level <pre> or <p>'s vertical margins collapse out of the root: the
+    // ResizeObserver border box misses them and the host iframe clips the last lines.
+    const { root } = setup(async () => ({ default: () => {} }));
+
+    expect(root.style.getPropertyValue("display")).toBe("flow-root");
+  });
+
   it("init loads the plugin and calls render with source, theme and propose, then posts ready with the init rev", async () => {
     const renderCalls: Array<{
       root: HTMLElement;
