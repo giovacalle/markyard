@@ -2,10 +2,25 @@ import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";
+
+// App hydrates the query cache from Dexie once on mount. Tests that clear local data wait for that
+// hydration first: a late one would reseed the cleared session from the not-yet-wiped cache.
+const hydrations = vi.hoisted(() => [] as Promise<unknown>[]);
+vi.mock("./localCache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localCache")>();
+  return {
+    ...actual,
+    hydrateQueryClient: (...args: Parameters<typeof actual.hydrateQueryClient>) => {
+      const hydration = actual.hydrateQueryClient(...args);
+      hydrations.push(hydration);
+      return hydration;
+    },
+  };
+});
 
 const server = setupServer(
   http.get("/api/root", () =>
@@ -26,6 +41,7 @@ beforeAll(() => {
 afterEach(() => {
   server.resetHandlers();
   focusManager.setFocused(undefined);
+  hydrations.length = 0;
 });
 
 afterAll(() => {
@@ -232,8 +248,15 @@ describe("App", () => {
 
   it("offers a Clear local data fallback when sign out fails offline", async () => {
     let online = true;
+    let offlineSessionCalls = 0;
     server.use(
-      http.get("/api/session", () => (online ? signedIn() : HttpResponse.error())),
+      http.get("/api/session", () => {
+        if (online) {
+          return signedIn();
+        }
+        offlineSessionCalls += 1;
+        return HttpResponse.error();
+      }),
       http.post("/api/auth/logout", () => HttpResponse.error()),
     );
     render(<App />);
@@ -244,8 +267,18 @@ describe("App", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Unable to sign out while offline.");
+    await vi.waitFor(() => expect(hydrations).toHaveLength(1));
+    await act(async () => {
+      await hydrations[0];
+    });
+    const sessionCallsBeforeClear = offlineSessionCalls;
     fireEvent.click(within(alert).getByRole("button", { name: "Clear local data" }));
 
+    // Clearing tears the workspace down, then refetches the session, which fails offline.
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Account: owner@example\.com/ })).toBeNull(),
+    );
+    await vi.waitFor(() => expect(offlineSessionCalls).toBeGreaterThan(sessionCallsBeforeClear));
     expect(await screen.findByText("Unable to reach the server.")).toBeInTheDocument();
     expect(screen.queryByText("owner@example.com")).not.toBeInTheDocument();
   });

@@ -4,16 +4,26 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { AUTOSAVE_DELAY_MS } from "./components/DocumentView";
-import { readCachedFile, readPendingWrite } from "./localCache";
+import { AUTOSAVE_DELAY_MS, preloadEditor, preloadPreview } from "./components/DocumentView";
+import {
+  readCachedFile,
+  readPendingWrite,
+  upsertPendingWrite,
+  writeCachedFile,
+  writeCachedFolder,
+  writeCachedRoot,
+  writeCachedSession,
+} from "./localCache";
 
 const server = setupServer();
 
-beforeAll(() => {
+beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
+  await Promise.all([preloadPreview(), preloadEditor()]);
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   server.resetHandlers();
   history.replaceState(null, "", "/");
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
@@ -77,8 +87,38 @@ async function enterEditor(): Promise<HTMLElement> {
   return screen.findByRole("region", { name: "Editor" });
 }
 
+const OFFLINE_EDIT_DOC = node("doc-1", "a.md", "markdown");
+const OFFLINE_EDIT_PENDING = {
+  fileId: "doc-1",
+  text: "# Offline edit",
+  baseRevision: '"etag-1"',
+  baseText: "# Initial",
+};
+
+/**
+ * Seeds the pending write Phase A asserts (the cached file keeps the base text), so cold-reload
+ * sync can run without repeating the UI save.
+ */
+async function seedOfflineEdit() {
+  await writeCachedSession("owner@example.com");
+  await writeCachedRoot(node("root-id", "Notes", "folder"));
+  await writeCachedFolder("root-id", [OFFLINE_EDIT_DOC]);
+  await writeCachedFile(
+    OFFLINE_EDIT_PENDING.fileId,
+    OFFLINE_EDIT_PENDING.baseText,
+    OFFLINE_EDIT_PENDING.baseRevision,
+  );
+  await upsertPendingWrite(
+    OFFLINE_EDIT_PENDING.fileId,
+    OFFLINE_EDIT_PENDING.text,
+    OFFLINE_EDIT_PENDING.baseRevision,
+    OFFLINE_EDIT_PENDING.baseText,
+  );
+  history.replaceState(null, "", "/?file=doc-1");
+}
+
 describe("local-first writes and background sync queue", () => {
-  it("saves locally while offline, survives reload, and syncs to Drive automatically on reconnect", async () => {
+  it("saves locally while offline and persists the pending write", async () => {
     history.replaceState(null, "", "/?file=doc-1");
     const puts: { ifMatch: string | null; text: string }[] = [];
 
@@ -86,7 +126,7 @@ describe("local-first writes and background sync queue", () => {
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
       http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
       http.get("/api/folders/root-id/children", () =>
-        HttpResponse.json({ nodes: [node("doc-1", "a.md", "markdown")] }),
+        HttpResponse.json({ nodes: [OFFLINE_EDIT_DOC] }),
       ),
       http.get("/api/files/doc-1/content", () => contentResponse("# Initial", '"etag-1"')),
       http.put("/api/files/doc-1/content", async ({ request }) => {
@@ -98,7 +138,7 @@ describe("local-first writes and background sync queue", () => {
       }),
     );
 
-    const first = render(<App />);
+    render(<App />);
     const editor = await enterEditor();
     const view = await getEditorView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("# Initial"));
@@ -117,20 +157,30 @@ describe("local-first writes and background sync queue", () => {
     expect(puts).toHaveLength(0);
 
     await vi.waitFor(async () => {
-      expect(await readPendingWrite("doc-1")).toMatchObject({
-        fileId: "doc-1",
-        text: "# Offline edit",
-        baseRevision: '"etag-1"',
+      expect(await readPendingWrite("doc-1")).toMatchObject(OFFLINE_EDIT_PENDING);
+      expect(await readCachedFile("doc-1")).toEqual({
+        text: OFFLINE_EDIT_PENDING.text,
+        revision: OFFLINE_EDIT_PENDING.baseRevision,
       });
     });
+  });
 
-    // Unmount and cold-reopen while still offline: the local edit is preserved.
-    first.unmount();
+  it("reopens an offline edit after reload and syncs to Drive automatically on reconnect", async () => {
+    const puts: { ifMatch: string | null; text: string }[] = [];
+    await seedOfflineEdit();
+    setOnline(false);
     server.use(
       http.get("/api/session", () => HttpResponse.error()),
       http.get("/api/root", () => HttpResponse.error()),
       http.get("/api/folders/:id/children", () => HttpResponse.error()),
       http.get("/api/files/:id/content", () => HttpResponse.error()),
+      http.put("/api/files/doc-1/content", async ({ request }) => {
+        puts.push({
+          ifMatch: request.headers.get("If-Match"),
+          text: await request.text(),
+        });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
     );
 
     render(<App />);
@@ -145,7 +195,7 @@ describe("local-first writes and background sync queue", () => {
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
       http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
       http.get("/api/folders/root-id/children", () =>
-        HttpResponse.json({ nodes: [node("doc-1", "a.md", "markdown")] }),
+        HttpResponse.json({ nodes: [OFFLINE_EDIT_DOC] }),
       ),
       http.get("/api/files/doc-1/content", () => contentResponse("# Initial", '"etag-1"')),
     );
@@ -311,6 +361,7 @@ describe("local-first writes and background sync queue", () => {
       }),
     );
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     render(<App />);
     const editor = await enterEditor();
     const view = await getEditorView(editor);
@@ -321,11 +372,9 @@ describe("local-first writes and background sync queue", () => {
     });
     expect(within(editor).getByRole("status")).toHaveTextContent("Unsaved changes");
 
-    // Wait just past AUTOSAVE_DELAY_MS without pressing Cmd+S.
-    expect(
-      // test-timeout-allowed: waits out the real 1.5 s AUTOSAVE_DELAY_MS, longer than the default timeout.
-      await within(editor).findByText("Saved", {}, { timeout: AUTOSAVE_DELAY_MS + 1_500 }),
-    ).toBeInTheDocument();
+    // Advance past AUTOSAVE_DELAY_MS without pressing Cmd+S.
+    await act(() => vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS + 50));
+    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
     expect(puts).toEqual([{ ifMatch: '"etag-1"', text: "hello autosave" }]);
   });
 });

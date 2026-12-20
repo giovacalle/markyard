@@ -3,12 +3,13 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { MAX_PREVIEW_BYTES } from "./components/DocumentView";
+import { MAX_PREVIEW_BYTES, preloadEditor, preloadPreview } from "./components/DocumentView";
 
 const server = setupServer();
 
-beforeAll(() => {
+beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
+  await Promise.all([preloadPreview(), preloadEditor()]);
 });
 
 afterEach(() => {

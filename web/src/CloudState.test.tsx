@@ -1,43 +1,71 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from "vite-plus/test";
 import type { CloudUserState } from "./api";
 import { App } from "./App";
-import { readLocalCloudState } from "./cloudState";
+import { CLOUD_STATE_PUSH_DELAY_MS, readLocalCloudState } from "./cloudState";
 import { CLOUD_STATE_STAMP_KEY } from "./cloudStateStamp";
 import { getSettings, updateSettings } from "./settings";
 import { getViewPrefs, setViewPref } from "./viewPrefs";
 
 const server = setupServer();
 
-/** Every request to `/api/state`, handled or not. */
-let stateRequests: string[] = [];
 const puts: { state: CloudUserState; updatedAt: number }[] = [];
+let fetchSpy: MockInstance<typeof fetch>;
+
+/**
+ * The method of every `/api/state` request, handled or not. It is recorded when the app calls
+ * `fetch`, which a push does synchronously inside its debounce timer, so a "no PUT" check right
+ * after advancing the fake clock cannot pass before a wrong PUT is seen.
+ */
+function stateRequests(): string[] {
+  return fetchSpy.mock.calls.flatMap(([input, init]) => {
+    const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+    return new URL(url, location.href).pathname === "/api/state" ? [init?.method ?? "GET"] : [];
+  });
+}
+
+/** Runs the cloud-state push debounce, plus `extraMs`, on the fake clock. */
+async function advancePastPushDelay(extraMs = 0) {
+  await act(() => vi.advanceTimersByTimeAsync(CLOUD_STATE_PUSH_DELAY_MS + extraMs));
+}
 
 beforeAll(() => {
   server.listen({ onUnhandledFrame: "error" });
-  server.events.on("request:start", ({ request }) => {
-    if (new URL(request.url).pathname === "/api/state") {
-      stateRequests.push(request.method);
-    }
-  });
+  fetchSpy = vi.spyOn(globalThis, "fetch");
+});
+
+beforeEach(() => {
+  // Installed before `render` so the push debounce is always a fake timer; `shouldAdvanceTime`
+  // keeps the zero-delay timers TanStack Query and MSW schedule running.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   server.resetHandlers();
   history.replaceState(null, "", "/");
-  stateRequests = [];
+  fetchSpy.mockClear();
   puts.length = 0;
 });
 
 afterAll(() => {
+  fetchSpy.mockRestore();
   server.close();
 });
 
 const MODIFIED = "2026-11-20T12:00:00.000Z";
-// test-timeout-allowed: waits out the real 1 s CLOUD_STATE_PUSH_DELAY_MS, as long as the default timeout.
-const PUSH_WAIT = { timeout: 3000 };
 
 function node(id: string, name: string, kind: "folder" | "markdown") {
   return { id, name, kind, modifiedTime: MODIFIED };
@@ -77,12 +105,6 @@ function cloud(remote: { state: CloudUserState | null; updatedAt: number | null 
   );
 }
 
-async function settle(ms: number) {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
-}
-
 describe("cloud state sync", () => {
   it("never calls /api/state when the session has no cloud sync", async () => {
     vault({});
@@ -94,9 +116,9 @@ describe("cloud state sync", () => {
     act(() => setViewPref("focusMode", true));
     fireEvent.click(screen.getByRole("button", { name: /Account:/ }));
     fireEvent.click(await screen.findByRole("radio", { name: "Dark" }));
-    await settle(1300);
+    await advancePastPushDelay(300);
 
-    expect(stateRequests).toEqual([]);
+    expect(stateRequests()).toEqual([]);
     expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBeNull();
   });
 
@@ -104,8 +126,8 @@ describe("cloud state sync", () => {
     vault({ cloudSync: false });
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
-    await settle(100);
-    expect(stateRequests).toEqual([]);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(stateRequests()).toEqual([]);
   });
 
   it("hydrates theme, folders, the last note and view modes from a newer cloud state", async () => {
@@ -135,8 +157,8 @@ describe("cloud state sync", () => {
     expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000");
 
     // Applying the cloud's state is not a local change: no PUT echoes it back.
-    await settle(1300);
-    expect(stateRequests).toEqual(["GET"]);
+    await advancePastPushDelay(300);
+    expect(stateRequests()).toEqual(["GET"]);
   });
 
   it("does not replace a note the user opened explicitly", async () => {
@@ -147,7 +169,12 @@ describe("cloud state sync", () => {
 
     const preview = await screen.findByRole("region", { name: "Preview" });
     await within(preview).findByRole("heading", { name: "Alpha" });
-    await vi.waitFor(() => expect(puts.length).toBe(1), PUSH_WAIT);
+    // The cloud state applied but kept doc-1, so this device is newer and schedules a push.
+    await vi.waitFor(() =>
+      expect(Number(localStorage.getItem(CLOUD_STATE_STAMP_KEY))).toBeGreaterThan(5000),
+    );
+    await advancePastPushDelay();
+    await vi.waitFor(() => expect(puts.length).toBe(1));
     expect(new URLSearchParams(location.search).get("file")).toBe("doc-1");
     expect(puts[0].state.lastOpenFileId).toBe("doc-1");
     expect(puts[0].updatedAt).toBeGreaterThan(5000);
@@ -162,14 +189,18 @@ describe("cloud state sync", () => {
     await vi.waitFor(() => expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000"));
 
     fireEvent.click(screen.getByRole("button", { name: /Account:/ }));
-    fireEvent.click(await screen.findByRole("radio", { name: "Dark" }));
-    fireEvent.click(work);
-    await within(work).findByRole("treeitem", { name: /b\.md/ });
+    const dark = await screen.findByRole("radio", { name: "Dark" });
+    // Three local changes back to back: nothing awaits until the debounce is advanced on purpose.
+    fireEvent.click(dark);
     act(() => setViewPref("focusMode", true));
+    fireEvent.click(work);
     expect(Number(localStorage.getItem(CLOUD_STATE_STAMP_KEY))).toBeGreaterThan(5000);
+    expect(stateRequests()).toEqual(["GET"]);
     expect(puts).toEqual([]);
 
-    await vi.waitFor(() => expect(puts.length).toBe(1), PUSH_WAIT);
+    await advancePastPushDelay();
+    await within(work).findByRole("treeitem", { name: /b\.md/ });
+    await vi.waitFor(() => expect(puts.length).toBe(1));
     expect(puts[0].state).toMatchObject({
       theme: "dark",
       expandedFolders: ["work-id"],
@@ -177,7 +208,8 @@ describe("cloud state sync", () => {
       readOnly: false,
     });
     expect(puts[0].updatedAt).toBe(Number(localStorage.getItem(CLOUD_STATE_STAMP_KEY)));
-    await settle(1300);
+    await advancePastPushDelay(300);
+    expect(stateRequests()).toEqual(["GET", "PUT"]);
     expect(puts.length).toBe(1);
   });
 
@@ -187,7 +219,8 @@ describe("cloud state sync", () => {
     cloud({ state: null, updatedAt: null });
     render(<App />);
 
-    await vi.waitFor(() => expect(puts.length).toBe(1), PUSH_WAIT);
+    // Hydration pushes at once (no debounce) when the cloud is empty.
+    await vi.waitFor(() => expect(puts.length).toBe(1));
     expect(puts[0].state).toMatchObject({ theme: "dark", expandedFolders: [] });
     expect(puts[0].updatedAt).toBeGreaterThan(0);
   });
@@ -199,7 +232,8 @@ describe("cloud state sync", () => {
     cloud({ state: { theme: "dark", readOnly: true }, updatedAt: 5000 });
     render(<App />);
 
-    await vi.waitFor(() => expect(puts.length).toBe(1), PUSH_WAIT);
+    // Hydration pushes at once (no debounce) when local state is newer.
+    await vi.waitFor(() => expect(puts.length).toBe(1));
     expect(puts[0]).toMatchObject({ state: { theme: "light", readOnly: false }, updatedAt: 9000 });
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(getViewPrefs().readOnly).toBe(false);
@@ -227,9 +261,11 @@ describe("cloud state sync", () => {
     fireEvent.click(screen.getByRole("button", { name: /Account:/ }));
     fireEvent.click(await screen.findByRole("radio", { name: "Dark" }));
 
-    await vi.waitFor(() => expect(getViewPrefs().focusMode).toBe(true), PUSH_WAIT);
+    await advancePastPushDelay();
+    await vi.waitFor(() => expect(getViewPrefs().focusMode).toBe(true));
     expect(localStorage.getItem("markyard-theme")).toBe("system");
-    await settle(1300);
+    await advancePastPushDelay(300);
+    expect(stateRequests()).toEqual(["GET", "PUT"]);
     expect(puts.length).toBe(1);
   });
 
@@ -267,8 +303,8 @@ describe("cloud state sync", () => {
     expect(JSON.parse(localStorage.getItem("markyard:settings") ?? "{}")).toMatchObject({
       dailyNotesFolder: "Daily",
     });
-    await settle(1300);
-    expect(stateRequests).toEqual(["GET"]);
+    await advancePastPushDelay(300);
+    expect(stateRequests()).toEqual(["GET"]);
   });
 
   it("pushes Settings changes, echoing the server's vault folder", async () => {
@@ -290,7 +326,8 @@ describe("cloud state sync", () => {
     );
     expect(Number(localStorage.getItem(CLOUD_STATE_STAMP_KEY))).toBeGreaterThan(5000);
 
-    await vi.waitFor(() => expect(puts.length).toBe(1), PUSH_WAIT);
+    await advancePastPushDelay();
+    await vi.waitFor(() => expect(puts.length).toBe(1));
     expect(puts[0].state).toMatchObject({
       theme: "light",
       rootFolderId: "root-id",
@@ -336,8 +373,8 @@ describe("cloud state sync", () => {
       }),
     );
     expect(document.documentElement.dataset.layout).toBe("borderless");
-    await settle(1300);
-    expect(stateRequests).toEqual(["GET"]);
+    await advancePastPushDelay(300);
+    expect(stateRequests()).toEqual(["GET"]);
   });
 
   it("ignores an empty or invalid remote stylesFolder, non-boolean customCss and invalid layout", async () => {
@@ -379,11 +416,13 @@ describe("cloud state sync", () => {
 
     act(() => updateSettings({ customCss: false }));
     expect(Number(localStorage.getItem(CLOUD_STATE_STAMP_KEY))).toBeGreaterThan(5000);
-    await vi.waitFor(() => expect(puts.length).toBe(1), PUSH_WAIT);
+    await advancePastPushDelay();
+    await vi.waitFor(() => expect(puts.length).toBe(1));
     expect(puts[0].state).toMatchObject({ customCss: false, stylesFolder: "_styles" });
 
     act(() => updateSettings({ stylesFolder: "theme", layout: "borderless" }));
-    await vi.waitFor(() => expect(puts.length).toBe(2), PUSH_WAIT);
+    await advancePastPushDelay();
+    await vi.waitFor(() => expect(puts.length).toBe(2));
     expect(puts[1].state).toMatchObject({
       customCss: false,
       stylesFolder: "theme",
@@ -399,9 +438,10 @@ describe("cloud state sync", () => {
     await vi.waitFor(() => expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000"));
 
     act(() => updateSettings({ stylesFolder: " _styles ", customCss: true }));
-    await settle(1300);
+    await advancePastPushDelay(300);
 
     expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000");
+    expect(stateRequests()).toEqual(["GET"]);
     expect(puts).toEqual([]);
   });
 
@@ -418,9 +458,9 @@ describe("cloud state sync", () => {
     await within(work).findByRole("treeitem", { name: /b\.md/ });
     fireEvent.click(screen.getByRole("button", { name: /Account:/ }));
     fireEvent.click(await screen.findByRole("radio", { name: "Dark" }));
-    await settle(1300);
+    await advancePastPushDelay(300);
 
-    expect(stateRequests).toEqual(["GET"]);
+    expect(stateRequests()).toEqual(["GET"]);
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
