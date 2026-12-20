@@ -7,6 +7,21 @@ import { App } from "./App";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";
 
+// App hydrates the query cache from Dexie once on mount. Tests that clear local data wait for that
+// hydration first: a late one would reseed the cleared session from the not-yet-wiped cache.
+const hydrations = vi.hoisted(() => [] as Promise<unknown>[]);
+vi.mock("./localCache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localCache")>();
+  return {
+    ...actual,
+    hydrateQueryClient: (...args: Parameters<typeof actual.hydrateQueryClient>) => {
+      const hydration = actual.hydrateQueryClient(...args);
+      hydrations.push(hydration);
+      return hydration;
+    },
+  };
+});
+
 const server = setupServer(
   http.get("/api/root", () =>
     HttpResponse.json({
@@ -26,6 +41,7 @@ beforeAll(() => {
 afterEach(() => {
   server.resetHandlers();
   focusManager.setFocused(undefined);
+  hydrations.length = 0;
 });
 
 afterAll(() => {
@@ -251,6 +267,10 @@ describe("App", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Unable to sign out while offline.");
+    await vi.waitFor(() => expect(hydrations).toHaveLength(1));
+    await act(async () => {
+      await hydrations[0];
+    });
     const sessionCallsBeforeClear = offlineSessionCalls;
     fireEvent.click(within(alert).getByRole("button", { name: "Clear local data" }));
 
