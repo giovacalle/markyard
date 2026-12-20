@@ -1128,7 +1128,7 @@ describe("Settings Plugins section", () => {
 
   const BROKEN_PLUGIN = "---\nname: Broken\nkind: command\nlanguage: broken\n---\nNo js fence";
 
-  it("lists plugins with metadata and warnings, approves through confirmation dialog, revokes directly, and reflects master switch and ?noplugins=1", async () => {
+  it("lists plugins with metadata and warnings, approves through confirmation dialog, revokes directly, and reflects the master switch", async () => {
     vault({}, [node("a-id", "a.md", "markdown"), node("plugins-dir", "_plugins", "folder")]);
     server.use(
       http.get("/api/folders/plugins-dir/children", () =>
@@ -1143,7 +1143,7 @@ describe("Settings Plugins section", () => {
       http.get("/api/files/broken-id/content", () => markdown(BROKEN_PLUGIN, "e1")),
     );
 
-    const { unmount } = render(<App />);
+    render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
 
     const dialog = await openSettingsFromAccount();
@@ -1223,12 +1223,19 @@ describe("Settings Plugins section", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(within(panel).getByRole("alert")).toHaveTextContent(/64/);
     expect(getSettings().approvedPlugins).toHaveLength(64);
-    unmount();
+  });
 
-    // ?noplugins=1 reports disabled status and makes nothing enabled.
-    resetSettings();
+  it("reports ?noplugins=1 recovery status in the Plugins section", async () => {
+    vault({}, [node("a-id", "a.md", "markdown"), node("plugins-dir", "_plugins", "folder")]);
+    server.use(
+      http.get("/api/folders/plugins-dir/children", () =>
+        HttpResponse.json({ nodes: [node("chart-id", "chart.md", "markdown")] }),
+      ),
+      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
+    );
     history.replaceState(null, "", "/?noplugins=1");
     resetUserPluginsForTests();
+
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
     const dialogNoPlugins = await openSettingsFromAccount();
@@ -1270,8 +1277,7 @@ describe("Settings Plugins section", () => {
     });
   });
 
-  it("updates an approved plugin to Changed after saving a local edit and shows shadowed/conflict statuses", async () => {
-    let chartContent = CHART_PLUGIN;
+  it("shows shadowed and conflict statuses in the Plugins section", async () => {
     const SHADOWED_PLUGIN = [
       "---",
       "name: Mermaid Override",
@@ -1307,25 +1313,18 @@ describe("Settings Plugins section", () => {
           ],
         }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(chartContent, "e1")),
+      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
       http.get("/api/files/chart2-id/content", () => markdown(CHART_TWO, "e1")),
       http.get("/api/files/mermaid-id/content", () => markdown(SHADOWED_PLUGIN, "e1")),
-      http.put("/api/files/chart-id/content", async ({ request }) => {
-        chartContent = await request.text();
-        return HttpResponse.json(
-          { id: "chart-id", etag: '"e2"', modifiedTime: MODIFIED },
-          { headers: { ETag: '"e2"' } },
-        );
-      }),
     );
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
 
-    // Open Settings -> Plugins: Mermaid Override is Shadowed (disabled switch); approve both Chart plugins -> Conflict.
-    let dialog = await openSettingsFromAccount();
+    // Mermaid Override is Shadowed (disabled switch); approving both Chart plugins produces Conflict.
+    const dialog = await openSettingsFromAccount();
     showSection(dialog, "Plugins");
-    let panel = within(dialog).getByRole("tabpanel", { name: "Plugins" });
+    const panel = within(dialog).getByRole("tabpanel", { name: "Plugins" });
     await vi.waitFor(() => {
       expect(within(panel).getByText("Chart")).toBeInTheDocument();
       expect(within(panel).getByText("Mermaid Override")).toBeInTheDocument();
@@ -1334,7 +1333,6 @@ describe("Settings Plugins section", () => {
     expect(list).toHaveTextContent("Shadowed");
     expect(within(list).getByRole("switch", { name: "Approve Mermaid Override" })).toBeDisabled();
 
-    // Approve Chart, then Chart Two -> Conflict shown.
     fireEvent.click(within(list).getByRole("switch", { name: "Approve Chart" }));
     let confirm = await screen.findByRole("alertdialog", { name: /Approve “Chart”/ });
     fireEvent.click(within(confirm).getByRole("button", { name: "Approve" }));
@@ -1348,8 +1346,46 @@ describe("Settings Plugins section", () => {
       expect(list).toHaveTextContent(/Conflicts on chart/);
     });
 
-    // Revoke Chart Two so Chart is Enabled, then close Settings.
+    // Revoking Chart Two restores Chart to Enabled.
     fireEvent.click(within(list).getByRole("switch", { name: "Approve Chart Two" }));
+    await vi.waitFor(() => expect(list).toHaveTextContent("Enabled"));
+  });
+
+  it("updates an approved plugin to Changed after saving a local edit", async () => {
+    let chartContent = CHART_PLUGIN;
+
+    vault({}, [node("a-id", "a.md", "markdown"), node("plugins-dir", "_plugins", "folder")]);
+    server.use(
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "1" })),
+      http.get("/api/folders/plugins-dir/children", () =>
+        HttpResponse.json({
+          nodes: [node("chart-id", "chart.md", "markdown")],
+        }),
+      ),
+      http.get("/api/files/chart-id/content", () => markdown(chartContent, "e1")),
+      http.put("/api/files/chart-id/content", async ({ request }) => {
+        chartContent = await request.text();
+        return HttpResponse.json(
+          { id: "chart-id", etag: '"e2"', modifiedTime: MODIFIED },
+          { headers: { ETag: '"e2"' } },
+        );
+      }),
+    );
+
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+
+    // Approve Chart, then close Settings.
+    let dialog = await openSettingsFromAccount();
+    showSection(dialog, "Plugins");
+    let panel = within(dialog).getByRole("tabpanel", { name: "Plugins" });
+    await vi.waitFor(() => {
+      expect(within(panel).getByText("Chart")).toBeInTheDocument();
+    });
+    const list = within(panel).getByRole("list", { name: "User plugins" });
+    fireEvent.click(within(list).getByRole("switch", { name: "Approve Chart" }));
+    const confirm = await screen.findByRole("alertdialog", { name: /Approve “Chart”/ });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Approve" }));
     await vi.waitFor(() => expect(list).toHaveTextContent("Enabled"));
     fireEvent.keyDown(dialog, { key: "Escape" });
     await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
