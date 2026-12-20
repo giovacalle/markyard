@@ -1866,4 +1866,227 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     h2.opsQueue.dispose();
     h2.syncQueue.dispose();
   });
+
+  it("sends the same Idempotency-Key on S3 plan and batches and queues/replays transient plan failures with the same key", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+    const h1 = makeHarness();
+    h1.opsQueue.setBackend("s3");
+
+    const proj = makeNode("s3:proj", "Projects", "folder");
+    h1.queryClient.setQueryData(childrenKey("root"), [proj]);
+    await writeCachedFolder("root", [proj]);
+
+    const seen: Array<{ cursor: string | null; key: string | null }> = [];
+    let failPlansRemaining = 4; // 1 initial attempt + 3 in-memory retries
+
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        const key = request.headers.get("Idempotency-Key");
+        seen.push({ cursor, key });
+        if (cursor === null && failPlansRemaining > 0) {
+          failPlansRemaining -= 1;
+          return HttpResponse.json(
+            { code: "upstream_error", message: "lost 202" },
+            { status: 502 },
+          );
+        }
+        if (cursor === null) {
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        return HttpResponse.json(makeNode("s3:renamed", "Renamed", "folder"), { status: 200 });
+      }),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root",
+          folders: [
+            { id: "s3:renamed", name: "Renamed", parentId: "root", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+    );
+
+    // Online S3 plan fails transiently -> queued with the same Idempotency-Key (not thrown).
+    const res = await h1.opsQueue.renameFolder("s3:proj", "Renamed", "Projects");
+    expect(res.status).toBe("queued");
+
+    const stored = await readAllPendingOps();
+    expect(stored).toHaveLength(1);
+    const firstKey = seen[0]?.key;
+    expect(firstKey).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(seen.every((s) => s.key === firstKey)).toBe(true);
+    expect(stored[0]?.opId).toBe(firstKey);
+
+    // Simulate reload: fresh OpsQueue replays the queued plan and batch with the EXACT same key.
+    h1.opsQueue.dispose();
+    h1.syncQueue.dispose();
+    const h2 = makeHarness();
+    h2.opsQueue.setBackend("s3");
+    h2.queryClient.setQueryData(childrenKey("root"), [proj]);
+
+    await h2.opsQueue.flushAll({ force: true });
+
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(seen.length).toBeGreaterThanOrEqual(6);
+    expect(seen.every((s) => s.key === firstKey)).toBe(true);
+    expect(seen.slice(-2)).toEqual([
+      { cursor: null, key: firstKey },
+      { cursor: "c0", key: firstKey },
+    ]);
+
+    h2.opsQueue.dispose();
+    h2.syncQueue.dispose();
+  });
+
+  it("persists S3 folder move and delete checkpoints on onCursor and resumes them with the same Idempotency-Key", async () => {
+    await clearLocalCache();
+    await writeCachedSession("owner@example.com");
+
+    // 1. Move checkpoint persistence on onCursor
+    const m1 = makeHarness();
+    m1.opsQueue.setBackend("s3");
+    const proj = makeNode("s3:proj", "Projects", "folder");
+    const dest = makeNode("s3:dest", "Dest", "folder");
+    m1.queryClient.setQueryData(childrenKey("root"), [proj, dest]);
+    m1.queryClient.setQueryData(childrenKey("s3:dest"), []);
+    await writeCachedFolder("root", [proj, dest]);
+    await writeCachedFolder("s3:dest", []);
+
+    const moveKeys: Array<{ cursor: string | null; key: string | null }> = [];
+    let releaseMove!: () => void;
+    let reachedMoveC1!: () => void;
+    const hungMove = new Promise<void>((r) => {
+      releaseMove = r;
+    });
+    const moveC1Reached = new Promise<void>((r) => {
+      reachedMoveC1 = r;
+    });
+
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        moveKeys.push({ cursor, key: request.headers.get("Idempotency-Key") });
+        if (cursor === null) {
+          return HttpResponse.json({ cursor: "mc0", processed: 0 }, { status: 202 });
+        }
+        if (cursor === "mc0") {
+          return HttpResponse.json({ cursor: "mc1", processed: 10 }, { status: 202 });
+        }
+        reachedMoveC1();
+        await hungMove;
+        return HttpResponse.json({ code: "invalid_request", message: "aborted" }, { status: 400 });
+      }),
+    );
+
+    const moveInFlight = m1.opsQueue.moveFolder("s3:proj", "s3:dest", "root");
+    await moveC1Reached;
+
+    const storedMove = await readAllPendingOps();
+    expect(storedMove).toHaveLength(1);
+    expect(storedMove[0]?.kind === "move_folder" && storedMove[0].cursor).toBe("mc1");
+    const moveKey = moveKeys[0]?.key;
+    expect(moveKey).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(moveKeys.every((k) => k.key === moveKey)).toBe(true);
+
+    m1.opsQueue.dispose();
+    m1.syncQueue.dispose();
+    releaseMove();
+    await moveInFlight.catch(() => undefined);
+
+    const resumedMove: Array<{ cursor: string | null; key: string | null }> = [];
+    server.use(
+      http.patch("/api/folders/s3%3Aproj", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        resumedMove.push({ cursor, key: request.headers.get("Idempotency-Key") });
+        return HttpResponse.json(makeNode("s3:dest/proj", "Projects", "folder"), { status: 200 });
+      }),
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root",
+          folders: [
+            { id: "s3:dest", name: "Dest", parentId: "root", modifiedTime: MODIFIED },
+            { id: "s3:dest/proj", name: "Projects", parentId: "s3:dest", modifiedTime: MODIFIED },
+          ],
+          files: [],
+        }),
+      ),
+    );
+
+    const m2 = makeHarness();
+    m2.opsQueue.setBackend("s3");
+    m2.queryClient.setQueryData(childrenKey("root"), [proj, dest]);
+    await m2.opsQueue.flushAll();
+    expect(resumedMove).toEqual([{ cursor: "mc1", key: moveKey }]);
+    expect(await readAllPendingOps()).toEqual([]);
+    m2.opsQueue.dispose();
+    m2.syncQueue.dispose();
+
+    // 2. Delete checkpoint persistence on onCursor
+    const d1 = makeHarness();
+    d1.opsQueue.setBackend("s3");
+    const trashDir = makeNode("s3:trashme", "TrashMe", "folder");
+    d1.queryClient.setQueryData(childrenKey("root"), [trashDir]);
+    await writeCachedFolder("root", [trashDir]);
+
+    const deleteKeys: Array<{ cursor: string | null; key: string | null }> = [];
+    let releaseDel!: () => void;
+    let reachedDelC1!: () => void;
+    const hungDel = new Promise<void>((r) => {
+      releaseDel = r;
+    });
+    const delC1Reached = new Promise<void>((r) => {
+      reachedDelC1 = r;
+    });
+
+    server.use(
+      http.delete("/api/folders/s3%3Atrashme", async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        deleteKeys.push({ cursor, key: request.headers.get("Idempotency-Key") });
+        if (cursor === null) {
+          return HttpResponse.json({ cursor: "dc0", processed: 0 }, { status: 202 });
+        }
+        if (cursor === "dc0") {
+          return HttpResponse.json({ cursor: "dc1", processed: 10 }, { status: 202 });
+        }
+        reachedDelC1();
+        await hungDel;
+        return HttpResponse.json({ code: "invalid_request", message: "aborted" }, { status: 400 });
+      }),
+    );
+
+    const delInFlight = d1.opsQueue.deleteFolder("s3:trashme", "root", trashDir);
+    await delC1Reached;
+
+    const storedDel = await readAllPendingOps();
+    expect(storedDel).toHaveLength(1);
+    expect(storedDel[0]?.kind === "delete_folder" && storedDel[0].cursor).toBe("dc1");
+    const delKey = deleteKeys[0]?.key;
+    expect(delKey).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(deleteKeys.every((k) => k.key === delKey)).toBe(true);
+
+    d1.opsQueue.dispose();
+    d1.syncQueue.dispose();
+    releaseDel();
+    await delInFlight.catch(() => undefined);
+
+    const resumedDel: Array<{ cursor: string | null; key: string | null }> = [];
+    server.use(
+      http.delete("/api/folders/s3%3Atrashme", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        resumedDel.push({ cursor, key: request.headers.get("Idempotency-Key") });
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const d2 = makeHarness();
+    d2.opsQueue.setBackend("s3");
+    d2.queryClient.setQueryData(childrenKey("root"), [trashDir]);
+    await d2.opsQueue.flushAll();
+    expect(resumedDel).toEqual([{ cursor: "dc1", key: delKey }]);
+    expect(await readAllPendingOps()).toEqual([]);
+    d2.opsQueue.dispose();
+    d2.syncQueue.dispose();
+  });
 });

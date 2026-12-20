@@ -145,8 +145,8 @@ export const driveVaultStore = (
         createFolder: (parentId, name) => run(Drive.createFolder(accessToken, parentId, name)),
         updateNote: (id, change) =>
           run(Drive.updateMarkdown(accessToken, id, toFileUpdate(change))),
-        updateFolder: (id, change, cursor) =>
-          cursor !== undefined
+        updateFolder: (id, change, options) =>
+          options?.cursor !== undefined
             ? Effect.fail(invalidRequest("Invalid continuation cursor."))
             : run(
                 Drive.updateFolder(accessToken, id, toFileUpdate(change)).pipe(

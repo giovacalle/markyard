@@ -5,7 +5,9 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import type { DriveNode } from "./api";
+import { BackendContext } from "./capabilities";
 import { FolderNameDialog } from "./components/FolderDialogs";
+import { MoveDialog } from "./components/MoveDialog";
 import { useMoveNode } from "./moveItem";
 import { getOpenFileId } from "./openDocument";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
@@ -605,20 +607,19 @@ describe("folder actions popover and dialogs", () => {
   });
 
   it("shows neutral storage busy wording in MoveDialog when rate-limited on S3", async () => {
-    signedInWithRoot(
-      [node("s3-proj", "Projects", "folder"), node("s3-dest", "Archive", "folder")],
-      {
-        backend: "s3",
-        capabilities: {
-          revisions: false,
-          thumbnails: false,
-          fullTextSearch: false,
-          tags: true,
-          trash: true,
-          changes: "snapshot",
-        },
-      },
-    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const syncQueue = new SyncQueue(queryClient);
+    const note = node("s3-note", "Note.md", "markdown");
+    const dest = node("s3-dest", "Archive", "folder");
+    queryClient.setQueryData(childrenKey("root-id"), [note, dest]);
+    queryClient.setQueryData(VAULT_INDEX_KEY, {
+      rootId: "root-id",
+      folders: [
+        { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
+        { id: "s3-dest", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+      ],
+      files: [{ id: "s3-note", name: "Note.md", parentId: "root-id", modifiedTime: MODIFIED }],
+    });
 
     server.use(
       http.get("/api/vault/index", () =>
@@ -626,21 +627,25 @@ describe("folder actions popover and dialogs", () => {
           rootId: "root-id",
           folders: [
             { id: "root-id", name: "Notes", parentId: null, modifiedTime: MODIFIED },
-            { id: "s3-proj", name: "Projects", parentId: "root-id", modifiedTime: MODIFIED },
             { id: "s3-dest", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
           ],
-          files: [],
+          files: [{ id: "s3-note", name: "Note.md", parentId: "root-id", modifiedTime: MODIFIED }],
         }),
       ),
-      http.patch("/api/folders/s3-proj", () =>
+      http.patch("/api/files/s3-note", () =>
         HttpResponse.json({ code: "rate_limited", message: "Slow down" }, { status: 429 }),
       ),
     );
 
-    render(<App />);
-    const folderLabel = await screen.findByText("Projects");
-    fireEvent.contextMenu(folderLabel);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BackendContext value="s3">
+          <SyncQueueContext value={syncQueue}>
+            <MoveDialog node={note} rootId="root-id" onClose={() => undefined} />
+          </SyncQueueContext>
+        </BackendContext>
+      </QueryClientProvider>,
+    );
 
     const moveDialog = await screen.findByRole("dialog", { name: "Move to…" });
     const destOption = await within(moveDialog).findByText("Notes / Archive");
@@ -649,5 +654,7 @@ describe("folder actions popover and dialogs", () => {
     const alert = await within(moveDialog).findByRole("alert");
     expect(alert).toHaveTextContent("Storage is busy. Try again shortly.");
     expect(alert).not.toHaveTextContent(/Google Drive/i);
+
+    syncQueue.dispose();
   });
 });

@@ -11,6 +11,7 @@ import {
   bodyBytes,
   pathId,
   queryParam,
+  requestHeader,
   signedInSession,
   vaultAccess,
   withVault,
@@ -52,9 +53,14 @@ export const FoldersLive = HttpApiBuilder.group(Api, "folders", (handlers) =>
         const { session, rootFolderId } = yield* vaultAccess;
         const id = yield* pathId(PREFIX);
         const cursor = (yield* queryParam("cursor")) ?? undefined;
-        const step = yield* Folders.update(rootFolderId, id, yield* bodyBytes, cursor).pipe(
-          withVault(session),
-        );
+        const idempotencyKey = yield* requestHeader("idempotency-key");
+        const step = yield* Folders.update(
+          rootFolderId,
+          id,
+          yield* bodyBytes,
+          cursor,
+          idempotencyKey,
+        ).pipe(withVault(session));
         return step.done ? step.value : batchAccepted(step.cursor, step.processed);
       }),
     )
@@ -62,9 +68,13 @@ export const FoldersLive = HttpApiBuilder.group(Api, "folders", (handlers) =>
       Effect.gen(function* () {
         const { session, rootFolderId } = yield* vaultAccess;
         const cursor = (yield* queryParam("cursor")) ?? undefined;
-        const step = yield* Folders.remove(rootFolderId, yield* pathId(PREFIX), cursor).pipe(
-          withVault(session),
-        );
+        const idempotencyKey = yield* requestHeader("idempotency-key");
+        const step = yield* Folders.remove(
+          rootFolderId,
+          yield* pathId(PREFIX),
+          cursor,
+          idempotencyKey,
+        ).pipe(withVault(session));
         return step.done ? undefined : batchAccepted(step.cursor, step.processed);
       }),
     ),

@@ -22,6 +22,7 @@ import {
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { normalizeFolderName } from "../fileName";
 import { remapFolderSubtreeIds } from "../folderRemap";
+import { makeOpId } from "../localIds";
 import { FolderMutationBlockedError, useOptionalOpsQueue } from "../opsQueue";
 import type { FolderTarget } from "./CommandPalette";
 
@@ -118,7 +119,8 @@ function OpenFolderNameDialog({
   onRenamed: (folder: DriveNode) => void;
 }) {
   const queryClient = useQueryClient();
-  const driveWording = usesDriveWording(useBackend());
+  const backend = useBackend();
+  const driveWording = usesDriveWording(backend);
   const opsQueue = useOptionalOpsQueue();
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -149,7 +151,11 @@ function OpenFolderNameDialog({
       if (state.mode === "create") {
         return createFolder(state.parent.id, name);
       }
-      const updated = await renameFolder(state.folder.id, name);
+      const updated = await renameFolder(
+        state.folder.id,
+        name,
+        backend === "s3" ? { idempotencyKey: makeOpId() } : undefined,
+      );
       if (updated.id !== state.folder.id) {
         await remapFolderSubtreeIds({
           queryClient,
@@ -327,7 +333,8 @@ function OpenDeleteFolderDialog({
   onDeleted: (folderId: string) => void;
 }) {
   const capabilities = useCapabilities();
-  const driveWording = usesDriveWording(useBackend());
+  const backend = useBackend();
+  const driveWording = usesDriveWording(backend);
   const opsQueue = useOptionalOpsQueue();
   const [pending, setPending] = useState(false);
 
@@ -337,7 +344,7 @@ function OpenDeleteFolderDialog({
         await opsQueue.deleteFolder(folder.id, undefined, folder);
         return;
       }
-      await deleteFolder(folder.id);
+      await deleteFolder(folder.id, backend === "s3" ? { idempotencyKey: makeOpId() } : undefined);
     },
     onMutate: () => setPending(true),
     onSettled: () => setPending(false),

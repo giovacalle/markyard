@@ -215,4 +215,52 @@ describe("batched folder operations in api.ts", () => {
     expect(moveErrorMessage(rateLimited, true)).toBe("Google Drive is busy. Try again shortly.");
     expect(moveErrorMessage(rateLimited, false)).toBe("Storage is busy. Try again shortly.");
   });
+
+  it("sends the same Idempotency-Key header on the plan and every batch and retries transient plan errors", async () => {
+    const seen: Array<{ cursor: string | null; key: string | null }> = [];
+    let planAttempts = 0;
+
+    server.use(
+      http.patch("/api/folders/s3-folder", ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        const key = request.headers.get("Idempotency-Key");
+        seen.push({ cursor, key });
+        if (cursor === null) {
+          planAttempts += 1;
+          if (planAttempts <= 2) {
+            return HttpResponse.json(
+              { code: "upstream_error", message: "lost 202" },
+              { status: 502 },
+            );
+          }
+          return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+        }
+        if (cursor === "c0") {
+          return HttpResponse.json({ cursor: "c1", processed: 10 }, { status: 202 });
+        }
+        return HttpResponse.json(
+          {
+            id: "s3-folder-renamed",
+            name: "Renamed",
+            kind: "folder",
+            modifiedTime: "2026-12-20T10:00:00.000Z",
+          },
+          { status: 200 },
+        );
+      }),
+    );
+
+    const node = await renameFolder("s3-folder", "Renamed", {
+      idempotencyKey: "key-plan-retry-1234",
+      retryDelayMs: 0,
+    });
+    expect(node.id).toBe("s3-folder-renamed");
+    expect(seen).toEqual([
+      { cursor: null, key: "key-plan-retry-1234" },
+      { cursor: null, key: "key-plan-retry-1234" },
+      { cursor: null, key: "key-plan-retry-1234" },
+      { cursor: "c0", key: "key-plan-retry-1234" },
+      { cursor: "c1", key: "key-plan-retry-1234" },
+    ]);
+  });
 });

@@ -20,7 +20,9 @@ import {
   sameSegments,
 } from "./attachmentResolver";
 import { remapRecentFile } from "./commandSearch";
+import { useBackend } from "./capabilities";
 import { remapFolderSubtreeIds } from "./folderRemap";
+import { makeOpId } from "./localIds";
 import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
 import {
   moveCachedChild,
@@ -222,6 +224,7 @@ export function useMoveNode(options?: {
   const queryClient = useQueryClient();
   const syncQueue = useSyncQueue();
   const opsQueue = useOptionalOpsQueue();
+  const backend = useBackend();
   const onNotice = options?.onNotice;
   return useCallback(
     async (node: DriveNode, targetId: string) => {
@@ -245,7 +248,11 @@ export function useMoveNode(options?: {
         updated = result.node;
         moveRevision = result.revision;
       } else if (node.kind === "folder") {
-        updated = await moveFolder(node.id, targetId);
+        updated = await moveFolder(
+          node.id,
+          targetId,
+          backend === "s3" ? { idempotencyKey: makeOpId() } : undefined,
+        );
         if (updated.id !== node.id) {
           await remapFolderSubtreeIds({
             queryClient,
@@ -313,6 +320,6 @@ export function useMoveNode(options?: {
       }
       return updated;
     },
-    [queryClient, syncQueue, opsQueue, onNotice],
+    [backend, queryClient, syncQueue, opsQueue, onNotice],
   );
 }

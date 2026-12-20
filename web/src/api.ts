@@ -567,6 +567,8 @@ export async function moveFile(
 export interface FolderBatchOptions {
   /** Resume a batched S3 folder operation from a previously received cursor. */
   readonly cursor?: string;
+  /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+  readonly idempotencyKey?: string;
   /** Called each time a 202 batch response delivers a new cursor (awaited when async). */
   readonly onCursor?: (cursor: string, processed: number) => unknown;
   /** Override backoff between transient retries in milliseconds (primarily for tests). */
@@ -593,6 +595,21 @@ async function runBatchedFolderRequest(
   const progress = createFolderProgressHandle(kind);
   let cursor = options?.cursor;
   let retries = 0;
+  const idempotencyKey = options?.idempotencyKey;
+  const requestInit: RequestInit =
+    idempotencyKey === undefined
+      ? init
+      : {
+          ...init,
+          headers: {
+            ...(init.headers instanceof Headers
+              ? Object.fromEntries(init.headers.entries())
+              : Array.isArray(init.headers)
+                ? Object.fromEntries(init.headers)
+                : init.headers),
+            "Idempotency-Key": idempotencyKey,
+          },
+        };
 
   try {
     for (;;) {
@@ -600,13 +617,12 @@ async function runBatchedFolderRequest(
         cursor === undefined ? basePath : `${basePath}?cursor=${encodeURIComponent(cursor)}`;
       let response: Response;
       try {
-        response = await request(path, init);
+        response = await request(path, requestInit);
       } catch (err) {
-        if (
-          cursor !== undefined &&
-          isTransientError(err) &&
-          retries < MAX_BATCH_TRANSIENT_RETRIES
-        ) {
+        // Retry transient failures when resuming a cursor OR when an S3 Idempotency-Key makes
+        // cursorless plan replays safe (keeps Drive single-step requests non-retrying).
+        const canRetry = cursor !== undefined || idempotencyKey !== undefined;
+        if (canRetry && isTransientError(err) && retries < MAX_BATCH_TRANSIENT_RETRIES) {
           retries += 1;
           const delayMs =
             options?.retryDelayMs ??

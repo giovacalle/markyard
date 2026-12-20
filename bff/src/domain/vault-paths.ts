@@ -98,14 +98,16 @@ export const isValidTrashFolderName = (candidate: string, baseName: string): boo
   return candidate.startsWith(prefix) && /^[1-9][0-9]*$/.test(candidate.slice(prefix.length));
 };
 
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** Validates a per-operation `Idempotency-Key` header or folder destination claim token. */
+export const isValidIdempotencyKey = (value: string): boolean => IDEMPOTENCY_KEY_RE.test(value);
+
 export interface FolderBatchCursor {
   readonly destRel: string;
   readonly processed: number;
   readonly claim: string;
 }
-
-/** Header-safe ASCII claim identifier tying a destination marker to its source folder. */
-export const folderClaim = (sourceRel: string): string => encodeVaultPath(sourceRel);
 
 /** Encodes an opaque continuation cursor for a batched S3 folder operation. */
 export const encodeFolderCursor = (destRel: string, processed: number, claim: string): string =>
@@ -129,7 +131,7 @@ export const decodeFolderCursor = (raw: string): FolderBatchCursor | undefined =
   const c = record["c"];
   if (typeof d !== "string" || !isValidRelativePath(d)) return undefined;
   if (typeof p !== "number" || !Number.isInteger(p) || p < 0) return undefined;
-  if (typeof c !== "string" || !isValidId(c)) return undefined;
+  if (typeof c !== "string" || !isValidIdempotencyKey(c)) return undefined;
   return { destRel: d, processed: p, claim: c };
 };
 

@@ -1031,8 +1031,11 @@ export class OpsQueue {
       transientError?: unknown,
       cursor?: string,
       replaceOpId?: string | null,
+      reuseOpId?: string,
     ): Promise<RenameResult> => {
       const now = Date.now();
+      const opId = reuseOpId ?? makeOpId();
+      const idempotencyKey = this.backend === "s3" ? opId : undefined;
       const node: DriveNode = {
         id: folderId,
         name,
@@ -1040,13 +1043,14 @@ export class OpsQueue {
         modifiedTime: nowIso(now),
       };
       const op: PendingOp = {
-        opId: makeOpId(),
+        opId,
         kind: "rename_folder",
         targetId: folderId,
         targetName: name,
         name,
         previousName: prevName,
         ...(cursor !== undefined ? { cursor } : {}),
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -1091,26 +1095,36 @@ export class OpsQueue {
       return queueLocally();
     }
 
+    const opId = makeOpId();
+    const idempotencyKey = this.backend === "s3" ? opId : undefined;
     let activeCursor: string | undefined;
     let checkpointOpId: string | null = null;
     try {
       const updated = await apiRenameFolder(folderId, name, {
+        idempotencyKey,
         onCursor: async (c) => {
           activeCursor = c;
-          checkpointOpId = await this.persistOnlineCursor(epoch, checkpointOpId, c, (opId, cur) => {
-            const now = Date.now();
-            return {
-              opId,
-              kind: "rename_folder",
-              targetId: folderId,
-              targetName: name,
-              name,
-              previousName: prevName,
-              cursor: cur,
-              createdAt: now,
-              updatedAt: now,
-            };
-          });
+          checkpointOpId = await this.persistOnlineCursor(
+            epoch,
+            checkpointOpId,
+            opId,
+            c,
+            (id, cur) => {
+              const now = Date.now();
+              return {
+                opId: id,
+                kind: "rename_folder",
+                targetId: folderId,
+                targetName: name,
+                name,
+                previousName: prevName,
+                cursor: cur,
+                ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+                createdAt: now,
+                updatedAt: now,
+              };
+            },
+          );
         },
       });
       this.onNetworkSuccess?.();
@@ -1147,11 +1161,7 @@ export class OpsQueue {
         if (err instanceof TypeError) {
           this.onNetworkError?.();
         }
-        if (this.backend === "s3" && activeCursor === undefined) {
-          await this.clearOnlineCheckpoint(epoch, checkpointOpId);
-          throw err;
-        }
-        return queueLocally(err, activeCursor, checkpointOpId);
+        return queueLocally(err, activeCursor, checkpointOpId, opId);
       }
       await this.clearOnlineCheckpoint(epoch, checkpointOpId);
       if (isUnauthenticated(err)) {
@@ -1174,8 +1184,11 @@ export class OpsQueue {
       transientError?: unknown,
       cursor?: string,
       replaceOpId?: string | null,
+      reuseOpId?: string,
     ): Promise<MoveResult> => {
       const now = Date.now();
+      const opId = reuseOpId ?? makeOpId();
+      const idempotencyKey = isFolder && this.backend === "s3" ? opId : undefined;
       const node: DriveNode = existing ?? {
         id: input.id,
         name: targetName,
@@ -1184,18 +1197,19 @@ export class OpsQueue {
       };
       const op: PendingOp = isFolder
         ? {
-            opId: makeOpId(),
+            opId,
             kind: "move_folder",
             targetId: input.id,
             targetName,
             parentId: input.toParentId,
             ...(fromParentId !== undefined ? { previousParentId: fromParentId } : {}),
             ...(cursor !== undefined ? { cursor } : {}),
+            ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
             createdAt: now,
             updatedAt: now,
           }
         : {
-            opId: makeOpId(),
+            opId,
             kind: "move_file",
             targetId: input.id,
             targetName,
@@ -1248,6 +1262,8 @@ export class OpsQueue {
       return queueLocally();
     }
 
+    const opId = makeOpId();
+    const idempotencyKey = isFolder && this.backend === "s3" ? opId : undefined;
     let activeCursor: string | undefined;
     let checkpointOpId: string | null = null;
     try {
@@ -1255,22 +1271,25 @@ export class OpsQueue {
       let revision: string | undefined;
       if (isFolder) {
         updated = await apiMoveFolder(input.id, input.toParentId, {
+          idempotencyKey,
           onCursor: async (c) => {
             activeCursor = c;
             checkpointOpId = await this.persistOnlineCursor(
               epoch,
               checkpointOpId,
+              opId,
               c,
-              (opId, cur) => {
+              (id, cur) => {
                 const now = Date.now();
                 return {
-                  opId,
+                  opId: id,
                   kind: "move_folder",
                   targetId: input.id,
                   targetName,
                   parentId: input.toParentId,
                   ...(fromParentId !== undefined ? { previousParentId: fromParentId } : {}),
                   cursor: cur,
+                  ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
                   createdAt: now,
                   updatedAt: now,
                 };
@@ -1320,11 +1339,7 @@ export class OpsQueue {
         if (err instanceof TypeError) {
           this.onNetworkError?.();
         }
-        if (isFolder && this.backend === "s3" && activeCursor === undefined) {
-          await this.clearOnlineCheckpoint(epoch, checkpointOpId);
-          throw err;
-        }
-        return queueLocally(err, activeCursor, checkpointOpId);
+        return queueLocally(err, activeCursor, checkpointOpId, opId);
       }
       await this.clearOnlineCheckpoint(epoch, checkpointOpId);
       if (isUnauthenticated(err)) {
@@ -1471,10 +1486,13 @@ export class OpsQueue {
       transientError?: unknown,
       cursor?: string,
       replaceOpId?: string | null,
+      reuseOpId?: string,
     ): Promise<DeleteResult> => {
       const now = Date.now();
+      const opId = reuseOpId ?? makeOpId();
+      const idempotencyKey = this.backend === "s3" ? opId : undefined;
       const op: PendingOp = {
-        opId: makeOpId(),
+        opId,
         kind: "delete_folder",
         targetId: folderId,
         targetName,
@@ -1482,6 +1500,7 @@ export class OpsQueue {
         ...(existing !== undefined ? { previousNode: existing } : {}),
         ...(onlyIfEmpty ? { onlyIfEmpty } : {}),
         ...(cursor !== undefined ? { cursor } : {}),
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -1544,6 +1563,8 @@ export class OpsQueue {
       return queueLocally();
     }
 
+    const opId = makeOpId();
+    const idempotencyKey = this.backend === "s3" ? opId : undefined;
     let activeCursor: string | undefined;
     let checkpointOpId: string | null = null;
     try {
@@ -1551,23 +1572,31 @@ export class OpsQueue {
         await assertFolderEmpty(folderId);
       }
       await apiDeleteFolder(folderId, {
+        idempotencyKey,
         onCursor: async (c) => {
           activeCursor = c;
-          checkpointOpId = await this.persistOnlineCursor(epoch, checkpointOpId, c, (opId, cur) => {
-            const now = Date.now();
-            return {
-              opId,
-              kind: "delete_folder",
-              targetId: folderId,
-              targetName,
-              ...(previousParentId !== undefined ? { previousParentId } : {}),
-              ...(existing !== undefined ? { previousNode: existing } : {}),
-              ...(onlyIfEmpty ? { onlyIfEmpty } : {}),
-              cursor: cur,
-              createdAt: now,
-              updatedAt: now,
-            };
-          });
+          checkpointOpId = await this.persistOnlineCursor(
+            epoch,
+            checkpointOpId,
+            opId,
+            c,
+            (id, cur) => {
+              const now = Date.now();
+              return {
+                opId: id,
+                kind: "delete_folder",
+                targetId: folderId,
+                targetName,
+                ...(previousParentId !== undefined ? { previousParentId } : {}),
+                ...(existing !== undefined ? { previousNode: existing } : {}),
+                ...(onlyIfEmpty ? { onlyIfEmpty } : {}),
+                cursor: cur,
+                ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+                createdAt: now,
+                updatedAt: now,
+              };
+            },
+          );
         },
       });
       this.onNetworkSuccess?.();
@@ -1601,7 +1630,7 @@ export class OpsQueue {
         if (err instanceof TypeError) {
           this.onNetworkError?.();
         }
-        return queueLocally(err, activeCursor, checkpointOpId);
+        return queueLocally(err, activeCursor, checkpointOpId, opId);
       }
       await this.clearOnlineCheckpoint(epoch, checkpointOpId);
       if (isUnauthenticated(err)) {
@@ -1906,8 +1935,10 @@ export class OpsQueue {
         }
 
         case "rename_folder": {
+          const idempotencyKey = op.idempotencyKey ?? (this.backend === "s3" ? op.opId : undefined);
           const node = await apiRenameFolder(op.targetId, op.name, {
             cursor: op.cursor,
+            idempotencyKey,
             onCursor: async (c) => {
               if (!this.isEpochCurrent(epoch)) return;
               const updatedOps = await this.runSerialized(() => updatePendingOpCursor(op.opId, c));
@@ -1995,8 +2026,10 @@ export class OpsQueue {
         }
 
         case "move_folder": {
+          const idempotencyKey = op.idempotencyKey ?? (this.backend === "s3" ? op.opId : undefined);
           const node = await apiMoveFolder(op.targetId, op.parentId, {
             cursor: op.cursor,
+            idempotencyKey,
             onCursor: async (c) => {
               if (!this.isEpochCurrent(epoch)) return;
               const updatedOps = await this.runSerialized(() => updatePendingOpCursor(op.opId, c));
@@ -2060,8 +2093,11 @@ export class OpsQueue {
             if (op.onlyIfEmpty === true && op.cursor === undefined) {
               await assertFolderEmpty(op.targetId);
             }
+            const idempotencyKey =
+              op.idempotencyKey ?? (this.backend === "s3" ? op.opId : undefined);
             await apiDeleteFolder(op.targetId, {
               cursor: op.cursor,
+              idempotencyKey,
               onCursor: async (c) => {
                 if (!this.isEpochCurrent(epoch)) return;
                 const updatedOps = await this.runSerialized(() =>
@@ -2134,14 +2170,19 @@ export class OpsQueue {
   private async persistOnlineCursor(
     epoch: number,
     existingOpId: string | null,
+    opId: string,
     cursor: string,
     buildOp: (opId: string, cursor: string) => PendingOp,
   ): Promise<string | null> {
     if (!this.isEpochCurrent(epoch)) {
       return existingOpId;
     }
+    // Intentionally ignore the PendingOp[] returned by putPendingOp/updatePendingOpCursor:
+    // online checkpoints exist only in IndexedDB for reload recovery and must not enter
+    // `this.ops` (which drives SyncInspector and optimistic overlays) while the foreground
+    // request is still running. `activeOnlineOpIds` keeps background `drainOnce` from
+    // re-executing them.
     if (existingOpId === null) {
-      const opId = makeOpId();
       this.activeOnlineOpIds.add(opId);
       await this.runSerialized(() => putPendingOp(buildOp(opId, cursor)));
       return opId;

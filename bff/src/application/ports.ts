@@ -153,9 +153,19 @@ export type StoreFailure =
   | UpstreamError
   | NotImplemented;
 
+export interface FolderUpdateOptions {
+  readonly cursor?: string;
+  readonly idempotencyKey?: string;
+  /** Caller confirmed source is gone; succeed only if destination still holds `idempotencyKey`. */
+  readonly sourceMissing?: boolean;
+}
+
 export interface TrashOptions {
   readonly rootFolderId?: string;
   readonly cursor?: string;
+  readonly idempotencyKey?: string;
+  /** Caller confirmed source is gone; succeed only if a trash slot still holds `idempotencyKey`. */
+  readonly sourceMissing?: boolean;
 }
 
 /** Result of one step of a folder rename, move, or trash operation. */
@@ -225,7 +235,7 @@ export interface VaultStoreService {
   readonly updateFolder: (
     id: string,
     change: ItemChange,
-    cursor?: string,
+    options?: FolderUpdateOptions,
   ) => Effect.Effect<FolderStep<Node>, StoreFailure | InvalidRequest | NameExists | Conflict>;
   readonly trash: (
     id: string,

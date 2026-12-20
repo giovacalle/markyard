@@ -173,6 +173,8 @@ export type PendingOp =
       previousName: string;
       /** S3 batched continuation cursor when the operation already started on the server. */
       cursor?: string;
+      /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+      idempotencyKey?: string;
     })
   | (PendingOpBase & { kind: "move_file"; parentId: string; previousParentId?: string })
   | (PendingOpBase & {
@@ -181,6 +183,8 @@ export type PendingOp =
       previousParentId?: string;
       /** S3 batched continuation cursor when the operation already started on the server. */
       cursor?: string;
+      /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+      idempotencyKey?: string;
     })
   | (PendingOpBase & {
       kind: "delete_file";
@@ -197,6 +201,8 @@ export type PendingOp =
       onlyIfEmpty?: boolean;
       /** S3 batched continuation cursor when the operation already started on the server. */
       cursor?: string;
+      /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
+      idempotencyKey?: string;
     });
 
 class MarkyardDB extends Dexie {

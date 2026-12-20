@@ -96,6 +96,12 @@ export const queryParam = (
 ): Effect.Effect<string | null, never, HttpServerRequest.HttpServerRequest> =>
   Effect.map(webRequest, (request) => new URL(request.url).searchParams.get(name));
 
+/** The request header `name`, or `undefined` when absent (empty header stays `""`). */
+export const requestHeader = (
+  name: string,
+): Effect.Effect<string | undefined, never, HttpServerRequest.HttpServerRequest> =>
+  Effect.map(webRequest, (request) => request.headers.get(name) ?? undefined);
+
 /**
  * The raw (still percent-encoded) `{id}` of `prefix{id}suffix` in the current path. Validate it
  * with `isValidId`: the decoded `params.id` of HttpApi would turn `a%41` into a valid id.
