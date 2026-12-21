@@ -387,7 +387,7 @@ const plural = (n: number) => `${n} attachment${n === 1 ? "" : "s"}`;
  */
 export function describeAttachmentsMove(
   result: AttachmentsMoveResult,
-  driveWording = true,
+  driveWording: boolean,
 ): string {
   if (result.renameFailed !== undefined) {
     const { path, name } = result.renameFailed;

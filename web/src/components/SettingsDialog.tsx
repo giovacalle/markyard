@@ -628,7 +628,7 @@ export function SettingsDialog({
  */
 function useAttachmentsMoveOffer(
   saved: string,
-  driveWording = true,
+  driveWording: boolean,
 ): {
   beforeSave?: (next: string) => boolean | Promise<boolean>;
   offer: AttachmentsMoveOffer | null;

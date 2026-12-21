@@ -6,12 +6,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 import { createMockServer, loadFixture } from "./mock-api.mjs";
 import { testEnv } from "../bff/test/support/harness.ts";
 import { startServer } from "../host-node/server.mjs";
 import {
   INITIAL_GZIP_BUDGET_BYTES,
+  assertInitialPayloadBudget,
   extractInitialAssets,
   main,
   runHostMatrix,
@@ -283,6 +285,66 @@ describe("smoke runner", () => {
         },
       );
       assert.match(capture.text(), /FAIL payload-budget:/);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(() => done()));
+    }
+  });
+
+  it("t10: assertInitialPayloadBudget sums every asset at gzip level 9 and checks the exact boundary", async () => {
+    const fixedDist = join(parent, "fixed-budget-dist");
+    mkdirSync(join(fixedDist, "assets"), { recursive: true });
+    const html = [
+      "<!doctype html><html><head>",
+      '<script type="module" src="/assets/entry-a.js"></script>',
+      '<link rel="modulepreload" href="/assets/dep-b.js">',
+      '<link rel="stylesheet" href="/assets/app-c.css">',
+      "</head><body>ok</body></html>",
+    ].join("");
+    const entryBody = "export const alpha = 'deterministic-entry-payload-0123456789';\n";
+    const depBody = "export const beta = 'deterministic-dependency-payload-abcdefghij';\n";
+    const cssBody = ".markyard-preview { color: #171717; text-decoration: underline; }\n";
+    writeFileSync(join(fixedDist, "index.html"), html);
+    writeFileSync(join(fixedDist, "assets/entry-a.js"), entryBody);
+    writeFileSync(join(fixedDist, "assets/dep-b.js"), depBody);
+    writeFileSync(join(fixedDist, "assets/app-c.css"), cssBody);
+
+    const expectedEntry = gzipSync(Buffer.from(entryBody), { level: 9 }).length;
+    const expectedDep = gzipSync(Buffer.from(depBody), { level: 9 }).length;
+    const expectedCss = gzipSync(Buffer.from(cssBody), { level: 9 }).length;
+    const expectedTotal = expectedEntry + expectedDep + expectedCss;
+    assert.ok(expectedTotal > Math.max(expectedEntry, expectedDep, expectedCss));
+
+    const defaultFixture = JSON.parse(readFileSync(defaultFixtureFile, "utf8"));
+    const server = createMockServer({
+      distDir: fixedDist,
+      fixture: loadFixture(defaultFixture),
+    });
+    await new Promise((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(0, "127.0.0.1", () => resolveListen());
+    });
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const exact = await assertInitialPayloadBudget(baseUrl, html, {
+        budgetBytes: expectedTotal,
+      });
+      assert.equal(exact.totalBytes, expectedTotal);
+      assert.deepEqual(exact.assets, [
+        { path: "/assets/entry-a.js", gzipBytes: expectedEntry },
+        { path: "/assets/dep-b.js", gzipBytes: expectedDep },
+        { path: "/assets/app-c.css", gzipBytes: expectedCss },
+      ]);
+
+      await assert.rejects(
+        () => assertInitialPayloadBudget(baseUrl, html, { budgetBytes: expectedTotal - 1 }),
+        new RegExp(
+          `initial payload gzip size ${expectedTotal} bytes exceeds budget ${expectedTotal - 1} bytes`,
+        ),
+      );
     } finally {
       server.closeAllConnections();
       await new Promise((done) => server.close(() => done()));

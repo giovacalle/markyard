@@ -194,7 +194,7 @@ export function startAttachmentsMove(
   queryClient: QueryClient,
   opsQueue: OpsQueue,
   offer: AttachmentsMoveOffer,
-  driveWording = true,
+  driveWording: boolean,
 ): Promise<void> {
   const items = `${offer.count} attachment${offer.count === 1 ? "" : "s"}`;
   // A fresh id per run: Retry closes the previous notice, which must not swallow this one.
