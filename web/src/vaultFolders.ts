@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { type DriveNode, fetchChildren, isTransientError } from "./api";
 import { parseFolderPath } from "./folderPath";
-import { CACHE_STALE_TIMESTAMP, writeCachedFolder } from "./localCache";
+import { CACHE_STALE_TIMESTAMP, localCacheToken, writeCachedFolder } from "./localCache";
 import { isLocalId } from "./localIds";
 import type { OpsQueue } from "./opsQueue";
 import { childrenKey, type FolderEntry } from "./treeCache";
@@ -386,7 +386,7 @@ export function isListingStale(queryClient: QueryClient, folderId: string): bool
  * IndexedDB. Uses `queryClient.fetchQuery` when `onCacheWrite` is not supplied so concurrent
  * callers, including a query observer that mounts mid-fetch, share a single request. Aborting
  * `signal` rejects only this caller; the shared request still finishes and caches its listing
- * for whoever else waits on it. Never fetches `local:` folder ids over HTTP.
+ * for whoever else waits on it, unless the local cache was cleared meanwhile. Never fetches `local:` folder ids over HTTP.
  */
 export async function loadFolderChildren(
   queryClient: QueryClient,
@@ -402,10 +402,12 @@ export async function loadFolderChildren(
   }
 
   const fetchListing = async (signal?: AbortSignal): Promise<DriveNode[]> => {
+    // A listing nobody cancels can finish after sign out; the token keeps it out of the cleared cache.
+    const cacheToken = localCacheToken();
     const raw = await fetchChildren(folderId, signal);
     const children =
       options?.opsQueue !== undefined ? options.opsQueue.overlayListing(folderId, raw) : raw;
-    void writeCachedFolder(folderId, children);
+    void writeCachedFolder(folderId, children, cacheToken);
     return children;
   };
 
