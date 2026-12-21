@@ -1,12 +1,14 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { PLUGIN_SANDBOX_SRC } from "./components/PluginSandboxWarmup";
 import { writeCachedSession } from "./localCache";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";
+import { approveUserPlugin, getUserPluginCatalog } from "./userPlugins";
 
 // App hydrates the query cache from Dexie once on mount. Tests can observe or pause the mount
 // hydration to cover sign-out racing with an in-flight IndexedDB read.
@@ -413,5 +415,84 @@ describe("App", () => {
     // Focus does not fall to <body> when Retry unmounts (WCAG 2.4.3).
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement).toContainElement(email);
+  });
+
+  it("signed in mounts the hidden plugin sandbox warm-up iframe when a plugin is enabled", async () => {
+    const pluginNote = [
+      "---",
+      "name: Warmup Test",
+      "kind: fence",
+      "language: warmtest",
+      "---",
+      "",
+      "```js",
+      "export default (root, ctx) => { root.textContent = ctx.source; };",
+      "```",
+      "",
+    ].join("\n");
+
+    server.use(
+      http.get("/api/session", () => signedIn("owner@example.com")),
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "1" })),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [
+            {
+              id: "plugins-folder",
+              name: "_plugins",
+              kind: "folder",
+              modifiedTime: "2026-11-01T10:00:00.000Z",
+            },
+          ],
+        }),
+      ),
+      http.get("/api/folders/plugins-folder/children", () =>
+        HttpResponse.json({
+          nodes: [
+            {
+              id: "plugin-note-1",
+              name: "warmtest.md",
+              kind: "markdown",
+              modifiedTime: "2026-11-01T10:00:00.000Z",
+            },
+          ],
+        }),
+      ),
+      http.get(
+        "/api/files/plugin-note-1/content",
+        () =>
+          new HttpResponse(pluginNote, {
+            status: 200,
+            headers: { etag: '"plugin-1"', "content-type": "text/markdown" },
+          }),
+      ),
+    );
+
+    const { container } = render(<App />);
+    await screen.findByText("owner@example.com");
+
+    await waitFor(() => {
+      expect(getUserPluginCatalog().entries).toHaveLength(1);
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+
+    const entry = getUserPluginCatalog().entries[0];
+    if (entry.status === "invalid") {
+      throw new Error(`Unexpected invalid plugin: ${entry.reason}`);
+    }
+    act(() => {
+      approveUserPlugin(entry);
+    });
+
+    await waitFor(() => {
+      const iframe = container.querySelector("iframe");
+      expect(iframe).not.toBeNull();
+      expect(iframe).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
+      expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+      expect(iframe).toHaveAttribute("hidden");
+    });
+
+    fireEvent.load(container.querySelector("iframe")!);
+    expect(container.querySelector("iframe")).toBeNull();
   });
 });

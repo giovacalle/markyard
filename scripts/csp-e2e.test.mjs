@@ -25,9 +25,15 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function loadDefaultFixture() {
+function loadDefaultFixture(extraFiles = {}) {
   const raw = JSON.parse(readFileSync(fixtureFile, "utf8"));
-  return loadFixture(raw);
+  return loadFixture({
+    ...raw,
+    files: {
+      ...raw.files,
+      ...extraFiles,
+    },
+  });
 }
 
 function resolveFixturePathId(fixture, relativePath) {
@@ -43,14 +49,14 @@ function resolveFixturePathId(fixture, relativePath) {
   return currentId;
 }
 
-async function startMockServer() {
+async function startMockServer({ extraFiles } = {}) {
   const indexPath = resolve(distDir, "index.html");
   assert.ok(
     existsSync(indexPath),
     `Missing ${indexPath}. Run "pnpm build" before running pnpm smoke:csp.`,
   );
 
-  const fixture = loadDefaultFixture();
+  const fixture = loadDefaultFixture(extraFiles);
   const imagesFileId = resolveFixturePathId(fixture, EXPECTED_IMAGES_NOTE_PATH);
   assert.equal(
     imagesFileId,
@@ -115,8 +121,8 @@ async function assertNoOrphanPlaywrightProcesses() {
   assert.fail(`Orphaned ms-playwright process(es) still running:\n${lastOutput}`);
 }
 
-async function withMockBrowser(run) {
-  const server = await startMockServer();
+async function withMockBrowser(run, { extraFiles } = {}) {
+  const server = await startMockServer({ extraFiles });
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
@@ -317,5 +323,101 @@ describe("CSP end-to-end check against the built app", () => {
         `Expected zero console errors, got: ${JSON.stringify(consoleErrors)}`,
       );
     });
+  });
+
+  it("approves a user plugin, serves the versioned sandbox URL, and renders it after going offline and reloading", async () => {
+    const extraFiles = {
+      "_plugins/tally.md": [
+        "---",
+        "name: Tally",
+        "kind: fence",
+        "language: tally",
+        "---",
+        "",
+        "```js",
+        "export default function render(root, { source }) {",
+        '  const span = document.createElement("span");',
+        '  span.id = "n";',
+        "  span.textContent = source.trim();",
+        "  root.replaceChildren(span);",
+        "}",
+        "```",
+        "",
+      ].join("\n"),
+      "Plugins.md": ["# Plugins", "", "```tally", "3", "```", ""].join("\n"),
+    };
+
+    await withMockBrowser(
+      async ({ server, page }) => {
+        const sandboxRes = await fetch(`${server.baseUrl}/plugin-sandbox/`);
+        assert.equal(sandboxRes.status, 200);
+        const sandboxHtml = await sandboxRes.text();
+        const runtimeMatch = sandboxHtml.match(
+          /<script\s+src="\/assets\/plugin-sandbox-([0-9a-f]+)\.js"\s*><\/script>/,
+        );
+        assert.ok(runtimeMatch, `Expected plugin-sandbox runtime hash in HTML: ${sandboxHtml}`);
+        const expectedSrc = `/plugin-sandbox/?v=${runtimeMatch[1]}`;
+
+        const pluginsFileId = resolveFixturePathId(server.fixture, "Plugins.md");
+        assert.ok(pluginsFileId, "Expected Plugins.md in mock fixture");
+
+        await page.goto(`${server.baseUrl}/?file=${pluginsFileId}`, {
+          waitUntil: "domcontentloaded",
+        });
+        await page.getByRole("region", { name: "Preview" }).waitFor({ state: "visible" });
+
+        // Open Settings -> Plugins and approve Tally through the UI.
+        const accountSection = page.getByRole("region", { name: "Account" });
+        await accountSection
+          .getByRole("button", { name: new RegExp(escapeRegExp(server.fixture.session.email)) })
+          .click();
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+
+        const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+        await settingsDialog.waitFor({ state: "visible" });
+        await settingsDialog.getByRole("tab", { name: "Plugins" }).click();
+        await settingsDialog.getByRole("switch", { name: "Approve Tally" }).click();
+
+        const confirmDialog = page.getByRole("alertdialog");
+        await confirmDialog.waitFor({ state: "visible" });
+        await confirmDialog.getByRole("button", { name: "Approve", exact: true }).click();
+        await confirmDialog.waitFor({ state: "hidden" });
+
+        await settingsDialog.getByRole("button", { name: "Close" }).click();
+        await settingsDialog.waitFor({ state: "hidden" });
+
+        const assertPluginRendered = async () => {
+          const frame = page.locator("iframe.user-plugin-frame:not([hidden])");
+          await frame.waitFor({ state: "visible" });
+          assert.equal(await frame.getAttribute("src"), expectedSrc);
+          const output = page.frameLocator("iframe.user-plugin-frame").locator("#n");
+          await output.waitFor({ state: "visible" });
+          assert.equal(await output.textContent(), "3");
+          assert.equal(await page.locator(".fence-plugin-error").count(), 0);
+          assert.equal(await page.locator('.user-plugin-block [role="note"]').count(), 0);
+        };
+
+        await assertPluginRendered();
+
+        // Wait for the service worker to be ready and controlling after an online reload.
+        await page.evaluate(() => navigator.serviceWorker.ready);
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await assertPluginRendered();
+
+        // Go offline and reload: the sandbox renders from the immutable HTTP cache.
+        await page.context().setOffline(true);
+        await page.reload({ waitUntil: "domcontentloaded" });
+        assert.equal(await page.evaluate(() => navigator.onLine), false);
+        await assertPluginRendered();
+
+        const reports = await fetchCspReports(server.baseUrl);
+        assert.deepEqual(
+          reports,
+          [],
+          `Expected zero CSP reports, got: ${JSON.stringify(reports)}`,
+        );
+      },
+      { extraFiles },
+    );
   });
 });

@@ -4,7 +4,11 @@ import { request as httpRequest } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { SANDBOX_SECURITY_HEADERS, SECURITY_HEADERS } from "../host-node/static-host.mjs";
+import {
+  CACHE_IMMUTABLE,
+  SANDBOX_SECURITY_HEADERS,
+  SECURITY_HEADERS,
+} from "../host-node/static-host.mjs";
 import { isMainEntry } from "./mock-api.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -14,6 +18,8 @@ const repoRoot = resolve(scriptDir, "..");
 const MOCK_API_SCRIPT = resolve(scriptDir, "mock-api.mjs");
 const CSP_REPORT_PATH = "/__mock/csp-reports";
 const STRONG_ETAG_PATTERN = /^"[A-Za-z0-9+/=_-]{1,200}"$/;
+const EAGER_FENCE_CHUNK_PATTERN =
+  /\/assets\/(?:QueryBlock|KanbanBoard|KanbanBlock|MermaidBlock|UserPluginBlock)-/;
 const STARTUP_TIMEOUT_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 
@@ -168,7 +174,12 @@ export async function runMatrix(
       async () => {
         const res = await fetch(`${baseUrl}/`);
         assert.equal(res.status, 200, `expected 200, got ${res.status}`);
-        await res.text();
+        const html = await res.text();
+        assert.doesNotMatch(
+          html,
+          EAGER_FENCE_CHUNK_PATTERN,
+          "index.html must not eagerly preload fence-plugin renderer chunks (ADR 0006)",
+        );
         let expectedCsp = null;
         for (const [name, value] of SECURITY_HEADERS) {
           assert.equal(res.headers.get(name), value, `header ${name} mismatch`);
@@ -186,6 +197,7 @@ export async function runMatrix(
         const res = await fetch(`${baseUrl}/plugin-sandbox/`);
         assert.equal(res.status, 200, `expected 200, got ${res.status}`);
         assert.match(res.headers.get("content-type") ?? "", /^text\/html\b/);
+        assert.equal(res.headers.get("cache-control"), CACHE_IMMUTABLE);
         let expectedSandboxCsp = null;
         for (const [name, value] of SANDBOX_SECURITY_HEADERS) {
           assert.equal(res.headers.get(name), value, `sandbox header ${name} mismatch`);
@@ -197,8 +209,33 @@ export async function runMatrix(
         );
         const html = await res.text();
         assert.doesNotMatch(html, /type="module"|crossorigin|<style/i);
-        const runtimePath = html.match(/<script\s+src="(\/assets\/plugin-sandbox-[0-9a-f]+\.js)"\s*><\/script>/)?.[1];
-        assert.ok(runtimePath, "sandbox page must load classic /assets/plugin-sandbox-<hash>.js runtime");
+        const runtimeMatch = html.match(
+          /<script\s+src="(\/assets\/plugin-sandbox-([0-9a-f]+)\.js)"\s*><\/script>/,
+        );
+        assert.ok(runtimeMatch, "sandbox page must load classic /assets/plugin-sandbox-<hash>.js runtime");
+        const [, runtimePath, runtimeHash] = runtimeMatch;
+
+        const versionedRes = await fetch(`${baseUrl}/plugin-sandbox/?v=${runtimeHash}`);
+        assert.equal(
+          versionedRes.status,
+          200,
+          `expected 200 for /plugin-sandbox/?v=${runtimeHash}, got ${versionedRes.status}`,
+        );
+        assert.match(versionedRes.headers.get("content-type") ?? "", /^text\/html\b/);
+        assert.equal(versionedRes.headers.get("cache-control"), CACHE_IMMUTABLE);
+        for (const [name, value] of SANDBOX_SECURITY_HEADERS) {
+          assert.equal(
+            versionedRes.headers.get(name),
+            value,
+            `versioned sandbox header ${name} mismatch`,
+          );
+        }
+        assert.equal(
+          versionedRes.headers.get("content-security-policy-report-only"),
+          `${expectedSandboxCsp}; report-uri ${CSP_REPORT_PATH}`,
+        );
+        await versionedRes.text();
+
         const runtimeRes = await fetch(`${baseUrl}${runtimePath}`);
         assert.equal(runtimeRes.status, 200, `expected 200 for ${runtimePath}, got ${runtimeRes.status}`);
         assert.match(runtimeRes.headers.get("content-type") ?? "", /^text\/javascript\b/);
@@ -377,6 +414,11 @@ export async function runHostMatrix(baseUrl, { out = process.stderr } = {}) {
         indexEtag = res.headers.get("etag");
         assert.ok(indexEtag, "index.html must carry an ETag");
         const html = await res.text();
+        assert.doesNotMatch(
+          html,
+          EAGER_FENCE_CHUNK_PATTERN,
+          "index.html must not eagerly preload fence-plugin renderer chunks (ADR 0006)",
+        );
         assetPath = html.match(/(?:src|href)="(\/assets\/[^"]+\.js)"/)?.[1];
         assert.ok(assetPath, "index.html must reference a hashed /assets/*.js file");
       },
@@ -407,15 +449,30 @@ export async function runHostMatrix(baseUrl, { out = process.stderr } = {}) {
         assert.equal(res.status, 200, `expected 200, got ${res.status}`);
         assert.match(res.headers.get("content-type") ?? "", /^text\/html\b/);
         assertSecurityHeaders(res.headers, SANDBOX_SECURITY_HEADERS);
-        assert.equal(res.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+        assert.equal(res.headers.get("cache-control"), CACHE_IMMUTABLE);
         const html = await res.text();
         assert.doesNotMatch(html, /type="module"|crossorigin|<style/i);
-        const runtimePath = html.match(/<script\s+src="(\/assets\/plugin-sandbox-[0-9a-f]+\.js)"\s*><\/script>/)?.[1];
-        assert.ok(runtimePath, "sandbox page must load classic /assets/plugin-sandbox-<hash>.js runtime");
+        const runtimeMatch = html.match(
+          /<script\s+src="(\/assets\/plugin-sandbox-([0-9a-f]+)\.js)"\s*><\/script>/,
+        );
+        assert.ok(runtimeMatch, "sandbox page must load classic /assets/plugin-sandbox-<hash>.js runtime");
+        const [, runtimePath, runtimeHash] = runtimeMatch;
+
+        const versionedRes = await fetch(`${baseUrl}/plugin-sandbox/?v=${runtimeHash}`);
+        assert.equal(
+          versionedRes.status,
+          200,
+          `expected 200 for /plugin-sandbox/?v=${runtimeHash}, got ${versionedRes.status}`,
+        );
+        assert.match(versionedRes.headers.get("content-type") ?? "", /^text\/html\b/);
+        assertSecurityHeaders(versionedRes.headers, SANDBOX_SECURITY_HEADERS);
+        assert.equal(versionedRes.headers.get("cache-control"), CACHE_IMMUTABLE);
+        await versionedRes.text();
+
         const runtimeRes = await fetch(`${baseUrl}${runtimePath}`);
         assert.equal(runtimeRes.status, 200, `expected 200 for ${runtimePath}, got ${runtimeRes.status}`);
         assert.match(runtimeRes.headers.get("content-type") ?? "", /^text\/javascript\b/);
-        assert.equal(runtimeRes.headers.get("cache-control"), "public, max-age=31536000, immutable");
+        assert.equal(runtimeRes.headers.get("cache-control"), CACHE_IMMUTABLE);
         assertSecurityHeaders(runtimeRes.headers);
         await runtimeRes.arrayBuffer();
       },

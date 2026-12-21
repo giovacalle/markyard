@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   buildServiceWorkerSource,
   collectPrecacheUrls,
+  PLUGIN_SANDBOX_URL,
   SHELL_CACHE_PREFIX,
   STATIC_SHELL_URLS,
   type PrecacheBundleItem,
@@ -10,7 +11,7 @@ import { IMAGE_CACHE_LIMITS, IMAGE_CACHES } from "./imageCache";
 
 interface MockCache {
   entries: Map<string, Response>;
-  addAll: (urls: string[]) => Promise<void>;
+  addAll: (requests: Array<Request | string>) => Promise<void>;
   match: (req: Request | string) => Promise<Response | undefined>;
   put: (req: Request | string, res: Response) => Promise<void>;
   keys: () => Promise<string[]>;
@@ -26,6 +27,7 @@ function keyOf(req: Request | string): string {
 function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
   const stores = new Map<string, Map<string, Response>>();
   const listeners = new Map<string, (event: unknown) => void>();
+  const addedRequests: Array<Request | string> = [];
 
   const openCache = (name: string): MockCache => {
     let entries = stores.get(name);
@@ -35,9 +37,11 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
     }
     return {
       entries,
-      addAll: async (urls) => {
-        for (const u of urls) {
-          entries.set(keyOf(u), new Response(`cached:${u}`, { status: 200 }));
+      addAll: async (requests) => {
+        for (const req of requests) {
+          addedRequests.push(req);
+          const key = keyOf(req);
+          entries.set(key, new Response(`cached:${key}`, { status: 200 }));
         }
       },
       match: async (req) => entries.get(keyOf(req))?.clone(),
@@ -124,6 +128,7 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
 
   return {
     stores,
+    addedRequests,
     fetchMock,
     skipWaiting,
     claim,
@@ -262,6 +267,14 @@ describe("app-shell service worker", () => {
     await env.dispatchExtendable("install");
     expect(env.skipWaiting).toHaveBeenCalledTimes(1);
     expect(Array.from(env.stores.get(CACHE_V2)?.keys() ?? []).sort()).toEqual([...PRECACHE].sort());
+
+    const sandboxReq = env.addedRequests.find((req) => keyOf(req) === PLUGIN_SANDBOX_URL);
+    expect(sandboxReq).toBeInstanceOf(Request);
+    if (sandboxReq instanceof Request) {
+      expect(sandboxReq.cache).toBe("no-cache");
+    }
+    const nonSandboxReqs = env.addedRequests.filter((req) => keyOf(req) !== PLUGIN_SANDBOX_URL);
+    expect(nonSandboxReqs.every((req) => typeof req === "string")).toBe(true);
 
     await env.dispatchExtendable("activate");
     expect(env.claim).toHaveBeenCalledTimes(1);

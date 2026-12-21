@@ -140,6 +140,27 @@ describe("User plugins documentation contract (#104)", () => {
     expect(adr9).toMatch(/offline/i);
     expect(adr9).toMatch(/declarative/i);
     expect(adr9).toContain("markyard:plugin-approval-seen");
+    expect(adr9).toContain("#139");
+    expect(adr9).toContain("#175");
+    expect(adr9).toContain("/plugin-sandbox/?v=");
+    expect(adr9).toContain("public, max-age=31536000, immutable");
+    expect(adr9).toMatch(/warm-?up/i);
+    expect(adr9).toMatch(/best-effort/i);
+    expect(adr9).toMatch(/evict/i);
+    expect(adr9).toContain("navigator.storage.persist()");
+    expect(adr9).toMatch(/Safari on macOS/i);
+    expect(adr9).toMatch(/iOS.*PWA|installed PWA.*iOS/i);
+    expect(adr9).toMatch(/pluginSandboxPage\.ts|page template/i);
+    expect(adr9).toMatch(/Cloudflare.*deploy|next deploy/i);
+  });
+
+  it("documents the offline HTTP-cached sandbox behaviour and #139/#175 references in docs/user-plugins.md", () => {
+    const guide = readRepoDoc("docs/user-plugins.md");
+
+    expect(guide).toContain("#139");
+    expect(guide).toContain("#175");
+    expect(guide).toMatch(/isn['’]t available offline/i);
+    expect(guide).not.toContain("issuecomment-7886142828");
   });
 
   it("links ADR 0009 from ADR 0006 under User plugins, later", () => {

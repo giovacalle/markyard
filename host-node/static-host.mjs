@@ -72,8 +72,16 @@ const HIDDEN_FILES = ["_headers", "_redirects"];
 export const contentTypeFor = (filePath) =>
   MIME_TYPES.get(extname(filePath).toLowerCase()) ?? "application/octet-stream";
 
+/**
+ * Vite writes content-hashed file names under `/assets/`, and the app requests `/plugin-sandbox/`
+ * only at `/plugin-sandbox/?v=<runtime hash>` (ADR 0009). Neither this static host nor Cloudflare
+ * `_headers` can match on `?v=`, so the normalized `/plugin-sandbox/index.html` path always sends
+ * `immutable` (including unversioned requests and direct `/plugin-sandbox/index.html`).
+ */
 export const cacheControlFor = (pathname) =>
-  pathname.startsWith("/assets/") ? CACHE_IMMUTABLE : CACHE_REVALIDATE;
+  pathname.startsWith("/assets/") || pathname === SANDBOX_PATHNAME
+    ? CACHE_IMMUTABLE
+    : CACHE_REVALIDATE;
 
 /**
  * A browser navigation (address bar, link, reload). Requests without Fetch Metadata count as

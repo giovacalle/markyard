@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { resolveFencePlugin } from "./components/fencePlugins";
+import { PLUGIN_SANDBOX_SRC, PluginSandboxWarmup } from "./components/PluginSandboxWarmup";
 import { Preview } from "./components/Preview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { PLUGIN_READY_TIMEOUT_MS, toUserFencePlugin } from "./components/UserPluginBlock";
@@ -165,7 +166,8 @@ describe("UserPluginBlock in Preview", () => {
     expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("world");
     const iframe = container.querySelector("iframe");
     expect(iframe).not.toBeNull();
-    expect(iframe).toHaveAttribute("src", "/plugin-sandbox/");
+    expect(iframe).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
+    expect(PLUGIN_SANDBOX_SRC).toMatch(/^\/plugin-sandbox\/\?v=[^&]+$/);
     expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
     expect(iframe).toHaveAttribute("hidden");
 
@@ -307,54 +309,97 @@ describe("UserPluginBlock in Preview", () => {
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("offline: shows the code block with an offline note, mounts no iframe, and loads once back online", () => {
+  it("offline: mounts the versioned sandbox iframe and renders when the cached sandbox posts ready", () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const entry = makePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+
+    const { container } = render(<Preview text={"```hello\noffline\n```\n"} />);
+    expect(screen.queryByRole("note")).toBeNull();
+    const iframe = container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
+
+    const sandbox = attachFakeSandbox(iframe!);
+    fireEvent.load(iframe!);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    expect(iframe).not.toHaveAttribute("hidden");
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("offline with no cached sandbox: times out to the offline note with no alert or loop, then retries once on online", () => {
     vi.useFakeTimers();
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\noffline\n```\n"} />);
-    expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
-    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("offline");
+    const { container } = render(<Preview text={"```hello\nuncached\n```\n"} />);
+    expect(container.querySelector("iframe")).not.toBeNull();
 
     act(() => {
-      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 2);
+      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS);
     });
+    expect(container.querySelector("iframe")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("note")).toHaveClass("user-plugin-offline-notice");
+    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("uncached");
 
+    // Staying offline well past the timeout must not mount another iframe or raise an alert.
+    act(() => {
+      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 4);
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+
+    // Coming back online triggers one remount attempt.
     onLine.mockReturnValue(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
     expect(screen.queryByRole("note")).toBeNull();
-    const iframe = container.querySelector("iframe")!;
-    expect(iframe).not.toBeNull();
-    const sandbox = attachFakeSandbox(iframe);
-    fireEvent.load(iframe);
+    const retryFrame = container.querySelector("iframe");
+    expect(retryFrame).not.toBeNull();
+    expect(retryFrame).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
+
+    const sandbox = attachFakeSandbox(retryFrame!);
+    fireEvent.load(retryFrame!);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
-    expect(iframe).not.toHaveAttribute("hidden");
+    expect(retryFrame).not.toHaveAttribute("hidden");
   });
 
-  it("going offline while loading swaps the pending iframe for the offline note instead of timing out", () => {
+  it("offline timeout does not loop even if navigator.onLine flipped false without an offline event", () => {
     vi.useFakeTimers();
+    // Mount while online, then flip navigator.onLine false without firing an `offline` event.
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nflaky\n```\n"} />);
+    const { container } = render(<Preview text={"```hello\nstale-online\n```\n"} />);
     expect(container.querySelector("iframe")).not.toBeNull();
 
     onLine.mockReturnValue(false);
     act(() => {
-      window.dispatchEvent(new Event("offline"));
-    });
-    act(() => {
-      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 2);
+      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS);
     });
     expect(container.querySelector("iframe")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+
+    // Advance well past multiple timeout intervals: must remain in the offline state with no remount.
+    act(() => {
+      vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 4);
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Only an actual `online` event triggers the single retry.
+    onLine.mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(container.querySelector("iframe")).not.toBeNull();
   });
 
   it("keeps a ready plugin iframe when the device goes offline", () => {
@@ -1189,5 +1234,88 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
 
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
     expect(onRewriteNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("PluginSandboxWarmup", () => {
+  it("mounts one hidden sandboxed iframe at PLUGIN_SANDBOX_SRC when online with an enabled plugin and removes it on load", () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setUserPluginCatalogForTests({
+      entries: [makePluginEntry(), makePluginEntry({ id: "p2", name: "Second", hash: HASH_B })],
+      loaded: true,
+    });
+
+    const { container } = render(<PluginSandboxWarmup />);
+    const iframes = container.querySelectorAll("iframe");
+    expect(iframes).toHaveLength(1);
+    expect(iframes[0]).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
+    expect(iframes[0]).toHaveAttribute("sandbox", "allow-scripts");
+    expect(iframes[0]).toHaveAttribute("hidden");
+
+    fireEvent.load(iframes[0]);
+    expect(container.querySelectorAll("iframe")).toHaveLength(0);
+
+    // Subsequent catalog updates in the same page load do not mount another warm-up iframe.
+    act(() => {
+      setUserPluginCatalogForTests({
+        entries: [makePluginEntry({ id: "p3", name: "Third", hash: HASH_C })],
+        loaded: true,
+      });
+    });
+    expect(container.querySelectorAll("iframe")).toHaveLength(0);
+  });
+
+  it("does not mount while offline and mounts once the browser comes online", () => {
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setUserPluginCatalogForTests({ entries: [makePluginEntry()], loaded: true });
+
+    const { container } = render(<PluginSandboxWarmup />);
+    expect(container.querySelector("iframe")).toBeNull();
+
+    onLine.mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    const iframe = container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
+    expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+    expect(iframe).toHaveAttribute("hidden");
+
+    fireEvent.load(iframe!);
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("does not mount when no plugin is enabled", () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setUserPluginCatalogForTests({
+      entries: [
+        makePluginEntry({ status: "needs-approval", approved: false }),
+        makePluginEntry({ id: "p-changed", status: "changed", approved: false, hash: HASH_B }),
+      ],
+      loaded: true,
+    });
+
+    const { container } = render(<PluginSandboxWarmup />);
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("does not mount when settings.userPlugins is false", () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    updateSettings({ userPlugins: false });
+    setUserPluginCatalogForTests({ entries: [makePluginEntry()], loaded: true });
+
+    const { container } = render(<PluginSandboxWarmup />);
+    expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("does not mount when ?noplugins=1 is active", () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    history.replaceState(null, "", "/?noplugins=1");
+    resetUserPluginsForTests();
+    setUserPluginCatalogForTests({ entries: [makePluginEntry()], loaded: true });
+
+    const { container } = render(<PluginSandboxWarmup />);
+    expect(container.querySelector("iframe")).toBeNull();
   });
 });

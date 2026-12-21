@@ -21,6 +21,7 @@ import {
 import { CSP, NO_STORE_NO_TRANSFORM, SANDBOX_CSP } from "../bff/src/http/app.ts";
 import { BFF_ENV_NAMES, bffEnvFrom, createHost, withAccessLog } from "./host.mjs";
 import { startServer } from "./server.mjs";
+import { CACHE_IMMUTABLE } from "./static-host.mjs";
 
 const INDEX = "<!doctype html><html><body>ok</body></html>";
 const SANDBOX_INDEX =
@@ -120,11 +121,20 @@ describe("createHost routing", () => {
     assert.equal(apiNav.status, 404);
   });
 
-  it("serves /plugin-sandbox/ with SANDBOX_CSP through the host", async () => {
+  it("serves /plugin-sandbox/ with SANDBOX_CSP and immutable Cache-Control through the host", async () => {
     const res = await send("/plugin-sandbox/", { headers: { "sec-fetch-mode": "navigate" } });
     assert.equal(res.status, 200);
     assert.equal(await res.text(), SANDBOX_INDEX);
     assert.equal(res.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(res.headers.get("cache-control"), CACHE_IMMUTABLE);
+
+    const versioned = await send("/plugin-sandbox/?v=deadbeef", {
+      headers: { "sec-fetch-mode": "navigate" },
+    });
+    assert.equal(versioned.status, 200);
+    assert.equal(versioned.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(versioned.headers.get("cache-control"), CACHE_IMMUTABLE);
+
     assert.equal((await send("/")).headers.get("content-security-policy"), CSP);
   });
 

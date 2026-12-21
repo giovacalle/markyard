@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { act, render, screen } from "@testing-library/react";
 import { type ComponentType, createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -184,5 +186,95 @@ describe("Preview fence plugin host", () => {
     rerender(createElement(Preview, { text: "```probe\nB\n```\n", onRewriteNote: vi.fn() }));
     expect(last().rewrite).toBeUndefined();
     expect(last().source).toBe("B");
+  });
+});
+
+function resolveLocalModule(fromFile: string, specifier: string): string | null {
+  if (!specifier.startsWith(".")) {
+    return null;
+  }
+  const base = path.resolve(path.dirname(fromFile), specifier);
+  for (const candidate of [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    path.join(base, "index.ts"),
+    path.join(base, "index.tsx"),
+  ]) {
+    if (existsSync(candidate) && /\.(?:ts|tsx)$/.test(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function collectStaticValueImports(filePath: string): string[] {
+  const source = readFileSync(filePath, "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+  const specifiers: string[] = [];
+  const statementPattern =
+    /^\s*(?:import|export)\s+([\s\S]*?)\s+from\s+["'](\.[^"']+)["']|^\s*import\s+["'](\.[^"']+)["']/gm;
+  for (const match of source.matchAll(statementPattern)) {
+    const bare = match[3];
+    if (bare !== undefined) {
+      specifiers.push(bare);
+      continue;
+    }
+    const clause = match[1].trim();
+    const specifier = match[2];
+    if (/^type\b/.test(clause)) {
+      continue;
+    }
+    if (clause.startsWith("{") && clause.endsWith("}")) {
+      const members = clause
+        .slice(1, -1)
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (members.length > 0 && members.every((part) => /^type\b/.test(part))) {
+        continue;
+      }
+    }
+    specifiers.push(specifier);
+  }
+  return specifiers;
+}
+
+describe("Entry bundle lazy-loading boundary (ADR 0006)", () => {
+  it("does not statically import fence-plugin renderer modules from main.tsx", () => {
+    const srcRoot = import.meta.dirname;
+    const entry = path.join(srcRoot, "main.tsx");
+    const visited = new Set<string>();
+    const queue = [entry];
+
+    while (queue.length > 0) {
+      const current = queue.pop()!;
+      if (visited.has(current)) {
+        continue;
+      }
+      visited.add(current);
+      for (const specifier of collectStaticValueImports(current)) {
+        const resolved = resolveLocalModule(current, specifier);
+        if (resolved !== null && !visited.has(resolved)) {
+          queue.push(resolved);
+        }
+      }
+    }
+
+    const reachable = new Set(Array.from(visited, (file) => path.relative(srcRoot, file)));
+    for (const lazyModulePath of [
+      "components/UserPluginBlock.tsx",
+      "components/fencePlugins.tsx",
+      "components/QueryBlock.tsx",
+      "components/KanbanBoard.tsx",
+      "components/KanbanBlock.tsx",
+      "components/MermaidBlock.tsx",
+    ]) {
+      expect(
+        reachable.has(lazyModulePath),
+        `${lazyModulePath} must not be eager from main.tsx`,
+      ).toBe(false);
+    }
   });
 });

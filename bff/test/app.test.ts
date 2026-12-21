@@ -54,7 +54,7 @@ describe("lib", () => {
     );
     const raw = readFileSync(new URL("../../web/public/_headers", import.meta.url), "utf8");
     expect(raw).toBe(
-      `/*\n  Content-Security-Policy: ${CSP}\n  X-Content-Type-Options: ${NOSNIFF}\n  Referrer-Policy: ${REFERRER_POLICY}\n  Permissions-Policy: ${PERMISSIONS_POLICY}\n\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/plugin-sandbox/\n  ! Content-Security-Policy\n  Content-Security-Policy: ${SANDBOX_CSP}\n`,
+      `/*\n  Content-Security-Policy: ${CSP}\n  X-Content-Type-Options: ${NOSNIFF}\n  Referrer-Policy: ${REFERRER_POLICY}\n  Permissions-Policy: ${PERMISSIONS_POLICY}\n\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/plugin-sandbox/\n  ! Content-Security-Policy\n  Content-Security-Policy: ${SANDBOX_CSP}\n  Cache-Control: public, max-age=31536000, immutable\n`,
     );
   });
 

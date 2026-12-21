@@ -8,6 +8,7 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { SANDBOX_CSP } from "../bff/src/http/app.ts";
+import { CACHE_IMMUTABLE } from "../host-node/static-host.mjs";
 import { createMockServer, loadFixture, sendWebResponse } from "./mock-api.mjs";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -149,9 +150,15 @@ describe("static serving and CSP headers", () => {
     const sandboxRes = await navigate(`${running.baseUrl}/plugin-sandbox/`);
     assert.equal(sandboxRes.status, 200);
     assert.equal(sandboxRes.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(sandboxRes.headers.get("cache-control"), CACHE_IMMUTABLE);
     assert.equal(sandboxRes.headers.get("x-content-type-options"), "nosniff");
     assert.match(sandboxRes.headers.get("content-type") ?? "", /^text\/html\b/);
     assert.match(await sandboxRes.text(), /plugin-sandbox-deadbeef\.js/);
+
+    const versionedSandboxRes = await navigate(`${running.baseUrl}/plugin-sandbox/?v=deadbeef`);
+    assert.equal(versionedSandboxRes.status, 200);
+    assert.equal(versionedSandboxRes.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(versionedSandboxRes.headers.get("cache-control"), CACHE_IMMUTABLE);
 
     const noSlashSandbox = await navigate(`${running.baseUrl}/plugin-sandbox`);
     assert.equal(noSlashSandbox.status, 200);
@@ -238,6 +245,7 @@ describe("CSP violation reports", () => {
     const sandboxRes = await navigate(`${running.baseUrl}/plugin-sandbox/`);
     assert.equal(sandboxRes.status, 200);
     assert.equal(sandboxRes.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(sandboxRes.headers.get("cache-control"), CACHE_IMMUTABLE);
     assert.equal(
       sandboxRes.headers.get("content-security-policy-report-only"),
       `${SANDBOX_CSP}; report-uri /__mock/csp-reports`,

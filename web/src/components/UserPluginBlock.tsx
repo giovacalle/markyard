@@ -1,11 +1,4 @@
-import {
-  type ComponentType,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ComponentType, type ReactNode, useEffect, useRef, useState } from "react";
 import { loadedModule } from "../lazyModule";
 import type { ValidPluginEntry } from "../pluginCatalog";
 import {
@@ -17,35 +10,14 @@ import {
 import { pluginThemesEqual, usePluginTheme } from "../pluginThemeTokens";
 import { requestOpenPluginSettings } from "../userPlugins";
 import { FencePluginError, type FencePlugin, type FencePluginProps } from "./fencePlugins";
+import { PLUGIN_SANDBOX_PATH, PLUGIN_SANDBOX_SRC } from "./PluginSandboxWarmup";
 
-export const PLUGIN_SANDBOX_PATH = "/plugin-sandbox/";
+export { PLUGIN_SANDBOX_PATH, PLUGIN_SANDBOX_SRC };
 export const PLUGIN_READY_TIMEOUT_MS = 5_000;
 const MAX_PLUGIN_VIEWPORT_RATIO = 0.8;
 const LAZY_MOUNT_ROOT_MARGIN = "200px 0px";
 
-type SandboxStatus = "loading" | "ready" | "error";
-
-function subscribeOnline(onChange: () => void): () => void {
-  window.addEventListener("online", onChange);
-  window.addEventListener("offline", onChange);
-  return () => {
-    window.removeEventListener("online", onChange);
-    window.removeEventListener("offline", onChange);
-  };
-}
-
-function readOnline(): boolean {
-  return typeof navigator === "undefined" || navigator.onLine !== false;
-}
-
-/**
- * The sandbox page is an opaque-origin navigation the service worker never serves, so it
- * cannot load offline (ADR 0009). Offline, a plugin that is not already running shows
- * its code block with a note instead of waiting for the ready timeout.
- */
-function useOnline(): boolean {
-  return useSyncExternalStore(subscribeOnline, readOnline, () => true);
-}
+type SandboxStatus = "loading" | "ready" | "offline" | "error";
 
 function clampPluginHeight(height: number): number {
   const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 0;
@@ -96,8 +68,7 @@ export function UserPluginBlock({
   const [mounted, setMounted] = useState(() => typeof IntersectionObserver !== "function");
   const [status, setStatus] = useState<SandboxStatus>("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const online = useOnline();
-  const offlinePending = !online && status !== "ready";
+  const [attempt, setAttempt] = useState(0);
 
   const initializedRef = useRef(false);
   const revRef = useRef(0);
@@ -139,20 +110,46 @@ export function UserPluginBlock({
   }, [mounted]);
 
   // Fall back to the code block if the sandbox does not report `ready` within 5 s of mounting.
+  // Offline, show the offline notice instead of an alert so a cached sandbox gets a chance to load
+  // while a cache miss stays quiet.
   useEffect(() => {
-    if (!mounted || status !== "loading" || offlinePending) {
+    if (!mounted || status !== "loading") {
       return;
     }
     const timer = window.setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setStatus("offline");
+        return;
+      }
       setErrorMessage(`Plugin “${entry.name}” timed out while loading.`);
       setStatus("error");
     }, PLUGIN_READY_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [mounted, status, offlinePending, entry.name]);
+  }, [mounted, status, attempt, entry.name]);
+
+  // After an offline miss, retry mounting the iframe once when the browser comes back online.
+  // Triggered strictly by the `online` event (never state conjunction) so a stale online flag
+  // cannot cause a retry loop.
+  useEffect(() => {
+    if (status !== "offline") {
+      return;
+    }
+    const onOnline = () => {
+      initializedRef.current = false;
+      revRef.current = 0;
+      lastSentSourceRef.current = null;
+      lastSentThemeRef.current = null;
+      lastReportedHeightRef.current = null;
+      setAttempt((prev) => prev + 1);
+      setStatus("loading");
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [status]);
 
   // Listen for validated messages from this fence's iframe only.
   useEffect(() => {
-    if (!mounted || status === "error") {
+    if (!mounted || status === "error" || status === "offline") {
       return;
     }
     const applyHeight = (rawHeight: number) => {
@@ -215,6 +212,10 @@ export function UserPluginBlock({
     };
 
     const onFrameError = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setStatus("offline");
+        return;
+      }
       setErrorMessage(`Unable to load this ${entry.manifest.language} block.`);
       setStatus("error");
     };
@@ -228,11 +229,11 @@ export function UserPluginBlock({
       window.removeEventListener("message", onMessage);
       window.removeEventListener("resize", onWindowResize);
     };
-  }, [mounted, status, canRewrite, entry.name, entry.manifest.language]);
+  }, [mounted, status, attempt, canRewrite, entry.name, entry.manifest.language]);
 
   // Forward fence source updates to an already-initialized sandbox.
   useEffect(() => {
-    if (!mounted || status === "error" || !initializedRef.current) {
+    if (!mounted || status === "error" || status === "offline" || !initializedRef.current) {
       return;
     }
     if (lastSentSourceRef.current === source) {
@@ -250,7 +251,7 @@ export function UserPluginBlock({
 
   // Forward theme updates to an already-initialized sandbox.
   useEffect(() => {
-    if (!mounted || status === "error" || !initializedRef.current) {
+    if (!mounted || status === "error" || status === "offline" || !initializedRef.current) {
       return;
     }
     if (lastSentThemeRef.current !== null && pluginThemesEqual(lastSentThemeRef.current, theme)) {
@@ -265,7 +266,7 @@ export function UserPluginBlock({
   }, [mounted, status, theme]);
 
   const handleLoad = () => {
-    if (status === "error") {
+    if (status === "error" || status === "offline") {
       return;
     }
     initializedRef.current = true;
@@ -283,6 +284,10 @@ export function UserPluginBlock({
   };
 
   const handleError = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setStatus("offline");
+      return;
+    }
     setErrorMessage(`Unable to load this ${entry.manifest.language} block.`);
     setStatus("error");
   };
@@ -298,7 +303,7 @@ export function UserPluginBlock({
     );
   }
 
-  if (offlinePending) {
+  if (status === "offline") {
     return (
       <div ref={containerRef} className="user-plugin-block">
         <div role="note" className="user-plugin-offline-notice">
@@ -314,8 +319,9 @@ export function UserPluginBlock({
       {(!mounted || status !== "ready") && fallback}
       {mounted && (
         <iframe
+          key={attempt}
           ref={iframeRef}
-          src={PLUGIN_SANDBOX_PATH}
+          src={PLUGIN_SANDBOX_SRC}
           sandbox="allow-scripts"
           title={`${entry.name} plugin`}
           hidden={status !== "ready"}

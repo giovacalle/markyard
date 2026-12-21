@@ -78,10 +78,17 @@ describe("static host", () => {
       assert.match(headersFile.toLowerCase(), new RegExp(`${name}: `), name);
       assert.ok(headersFile.includes(value), `${name} value present in _headers`);
     }
-    // The Cloudflare host caches hashed assets through `_headers`; this host through CACHE_IMMUTABLE.
+    // The Cloudflare host caches hashed assets and the versioned sandbox through `_headers`;
+    // this host through CACHE_IMMUTABLE.
     assert.ok(
       headersFile.includes(`/assets/*\n  Cache-Control: ${CACHE_IMMUTABLE}\n`),
       "_headers caches /assets/* like this host",
+    );
+    assert.ok(
+      headersFile.includes(
+        `/plugin-sandbox/\n  ! Content-Security-Policy\n  Content-Security-Policy: ${SANDBOX_CSP}\n  Cache-Control: ${CACHE_IMMUTABLE}\n`,
+      ),
+      "_headers caches /plugin-sandbox/ like this host",
     );
     for (const res of [await get("/"), await get("/assets/app-Ab12Cd34.js"), await get("/x", NAV)]) {
       for (const [name, value] of SECURITY_HEADERS) assert.equal(res.headers.get(name), value);
@@ -101,20 +108,34 @@ describe("static host", () => {
     assert.equal(res.status, 200);
     assert.equal(await res.text(), SANDBOX_INDEX);
     assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
-    assert.equal(res.headers.get("cache-control"), CACHE_REVALIDATE);
+    assert.equal(res.headers.get("cache-control"), CACHE_IMMUTABLE);
     for (const [name, value] of SANDBOX_SECURITY_HEADERS) {
       assert.equal(res.headers.get(name), value, name);
     }
 
+    const versioned = await get("/plugin-sandbox/?v=abc", NAV);
+    assert.equal(versioned.status, 200);
+    assert.equal(await versioned.text(), SANDBOX_INDEX);
+    assert.equal(versioned.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(versioned.headers.get("cache-control"), CACHE_IMMUTABLE);
+
+    const directIndex = await get("/plugin-sandbox/index.html", NAV);
+    assert.equal(directIndex.status, 200);
+    assert.equal(await directIndex.text(), SANDBOX_INDEX);
+    assert.equal(directIndex.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(directIndex.headers.get("cache-control"), CACHE_IMMUTABLE);
+
     const head = await get("/plugin-sandbox/", FETCH, "HEAD");
     assert.equal(head.status, 200);
     assert.equal(head.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(head.headers.get("cache-control"), CACHE_IMMUTABLE);
     assert.equal(head.body, null);
 
     const etag = res.headers.get("etag");
     const notModified = await get("/plugin-sandbox/", { ...FETCH, "if-none-match": etag });
     assert.equal(notModified.status, 304);
     assert.equal(notModified.headers.get("content-security-policy"), SANDBOX_CSP);
+    assert.equal(notModified.headers.get("cache-control"), CACHE_IMMUTABLE);
 
     // Without the trailing slash, /plugin-sandbox is a directory, so navigations get the SPA shell with app CSP.
     const noSlashNav = await get("/plugin-sandbox", NAV);
@@ -214,6 +235,8 @@ describe("static host", () => {
       ["/sw.js", CACHE_REVALIDATE],
       ["/manifest.webmanifest", CACHE_REVALIDATE],
       ["/icons/icon.png", CACHE_REVALIDATE],
+      ["/plugin-sandbox/", CACHE_IMMUTABLE],
+      ["/plugin-sandbox/index.html", CACHE_IMMUTABLE],
       ["/assets/app-Ab12Cd34.js", CACHE_IMMUTABLE],
       ["/assets/font-Ab12.woff2", CACHE_IMMUTABLE],
     ];
