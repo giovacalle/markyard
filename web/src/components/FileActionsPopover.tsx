@@ -10,12 +10,6 @@ import {
 import { type HTMLAttributes, useState } from "react";
 import type { DriveNode } from "../api";
 import { CopyPathItem } from "./CopyPathItem";
-
-/** Pointer handlers that show a menu trigger's hover hint, such as the file tree's shared tooltip. */
-export type TriggerHint = Pick<
-  HTMLAttributes<HTMLElement>,
-  "onPointerEnter" | "onPointerLeave" | "onPointerDown"
->;
 import { FolderInputIcon, MoreHorizontalIcon, TrashIcon } from "./icons";
 import {
   ACTIONS_MENU_CONTENT_CLASS,
@@ -24,6 +18,12 @@ import {
   MENU_ITEM_DESTRUCTIVE_CLASS,
   MENU_SEPARATOR_CLASS,
 } from "./menuStyles";
+
+/** Pointer handlers that show a menu trigger's hover hint, such as the file tree's shared tooltip. */
+export type TriggerHint = Pick<
+  HTMLAttributes<HTMLElement>,
+  "onPointerEnter" | "onPointerLeave" | "onPointerDown"
+>;
 
 export function FileActionsPopover({
   file,
