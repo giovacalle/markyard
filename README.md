@@ -226,7 +226,7 @@ The design assumes the **Workers Paid** plan ([ADR 0001](docs/adr/0001-bff-on-cl
 `COOKIE_KEYS` takes several comma-separated versioned keys, for example `1:<old 64 hex>,2:<new 64 hex>`. The highest version seals new session cookies; a cookie sealed with any listed version still opens.
 
 1. Add a key with a higher version next to the current one, then restart (`docker compose up -d`) or redeploy.
-2. Leave both keys in place while signed-in devices pick up the new key. A device's cookie is sealed again on its first request after its Google access token expires (about an hour), and an unused cookie expires after 30 days, so 30 days covers every device.
+2. Leave both keys in place while signed-in devices pick up the new key. A device's cookie is sealed again on its first request after its Google access token expires (about an hour, on Drive) or once its session is a day old (on S3), and an unused cookie expires after 30 days, so 30 days covers every device.
 3. Remove the old key and restart or redeploy again. A device whose cookie still uses the old key signs in again.
 
 ## Local development
