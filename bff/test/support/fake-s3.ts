@@ -33,6 +33,14 @@ export interface FakeS3Options {
   readonly omitListEtag?: boolean;
   /** How conditional write headers are handled (`enforce` by default). */
   readonly conditional?: "enforce" | "ignore" | "reject501";
+  /**
+   * Weakens read ETags like Cloudflare R2 reached through Node's `fetch` (#161): GET and HEAD
+   * answers for objects over 100 bytes carry `W/"…"` because R2 gzips them for the
+   * `Accept-Encoding: gzip` that Node sends by default. `unless-identity` keeps the strong ETag
+   * for requests that send `Accept-Encoding: identity`; `always` models a hop that compresses
+   * anyway. Conditional headers still compare strongly, so a weak tag never matches.
+   */
+  readonly weakReadEtags?: "unless-identity" | "always";
   /** Override status for the next matching request (for error mapping tests). */
   readonly failNext?: {
     readonly status: number;
@@ -79,6 +87,7 @@ export class FakeS3 {
   readonly forcePathStyle: boolean;
   readonly maxKeysCap: number;
   readonly omitListEtag: boolean;
+  readonly weakReadEtags: "unless-identity" | "always" | undefined;
   conditional: "enforce" | "ignore" | "reject501";
   failNext:
     | { readonly status: number; readonly body?: string; readonly headers?: Record<string, string> }
@@ -101,6 +110,7 @@ export class FakeS3 {
     this.forcePathStyle = options.forcePathStyle ?? true;
     this.maxKeysCap = options.maxKeysCap ?? 1000;
     this.omitListEtag = options.omitListEtag ?? false;
+    this.weakReadEtags = options.weakReadEtags;
     this.conditional = options.conditional ?? "enforce";
     this.failNext = options.failNext;
   }
@@ -211,9 +221,9 @@ export class FakeS3 {
 
     switch (request.method) {
       case "HEAD":
-        return this.handleHead(target.key);
+        return this.handleHead(target.key, request.headers);
       case "GET":
-        return this.handleGet(target.key);
+        return this.handleGet(target.key, request.headers);
       case "PUT":
         return request.headers.has("x-amz-copy-source")
           ? this.handleCopy(target.key, request.headers)
@@ -234,13 +244,22 @@ export class FakeS3 {
     return out;
   }
 
-  private handleHead(key: string): Response {
+  private readEtag(obj: FakeS3Object, headers: Headers): string {
+    const compressed =
+      obj.bytes.byteLength > 100 &&
+      (this.weakReadEtags === "always" ||
+        (this.weakReadEtags === "unless-identity" &&
+          headers.get("accept-encoding")?.trim().toLowerCase() !== "identity"));
+    return compressed ? `W/${obj.etag}` : obj.etag;
+  }
+
+  private handleHead(key: string, headers: Headers): Response {
     const obj = this.objects.get(key);
     if (obj === undefined) return new Response(null, { status: 404 });
     return new Response(null, {
       status: 200,
       headers: {
-        etag: obj.etag,
+        etag: this.readEtag(obj, headers),
         "content-length": String(obj.bytes.byteLength),
         "last-modified": new Date(obj.lastModified).toUTCString(),
         "content-type": obj.contentType,
@@ -249,7 +268,7 @@ export class FakeS3 {
     });
   }
 
-  private handleGet(key: string): Response {
+  private handleGet(key: string, headers: Headers): Response {
     const obj = this.objects.get(key);
     if (obj === undefined) return xmlError(404, "NoSuchKey", "The specified key does not exist.");
     const stream = new ReadableStream<Uint8Array>({
@@ -261,7 +280,7 @@ export class FakeS3 {
     return new Response(stream, {
       status: 200,
       headers: {
-        etag: obj.etag,
+        etag: this.readEtag(obj, headers),
         "content-length": String(obj.bytes.byteLength),
         "last-modified": new Date(obj.lastModified).toUTCString(),
         "content-type": obj.contentType,

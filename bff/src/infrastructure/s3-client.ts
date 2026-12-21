@@ -266,12 +266,23 @@ export interface ListObjectsPage {
   readonly nextContinuationToken: string | undefined;
 }
 
+/**
+ * The strong, quoted form of an S3 ETag. A compressing hop marks the same tag weak (`W/"…"`), but
+ * S3 compares `If-Match` strongly, so the marker is dropped to keep the tag usable for conditional
+ * writes (#161). A tag the hop also rewrote just fails the precondition (412), never a lost write.
+ */
 const normalizeEtag = (raw: string | null | undefined): string | undefined => {
   if (raw === null || raw === undefined) return undefined;
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/^W\//, "");
   if (trimmed === "") return undefined;
   return trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed : `"${trimmed}"`;
 };
+
+/**
+ * Asks for the stored bytes on reads whose ETag is reused. Node's `fetch` otherwise sends
+ * `Accept-Encoding: gzip` and R2 answers larger objects gzipped with a weak ETag (#161).
+ */
+const IDENTITY_ENCODING = { "accept-encoding": "identity" } as const;
 
 const parseIsoOrEpoch = (raw: string | null | undefined): string => {
   if (raw === null || raw === undefined || raw.trim() === "") return EPOCH_ISO;
@@ -410,7 +421,11 @@ export const headObject = (
   key: string,
 ): Effect.Effect<HeadResult, StoreFailure, S3R> =>
   Effect.gen(function* () {
-    const signed = yield* signS3Request(config, { method: "HEAD", key });
+    const signed = yield* signS3Request(config, {
+      method: "HEAD",
+      key,
+      headers: IDENTITY_ENCODING,
+    });
     const res = yield* sendRequest(
       new Request(signed.url, { method: "HEAD", headers: signed.headers }),
     );
@@ -459,7 +474,11 @@ export const getObjectTextWithEtag = (
   maxBytes: number,
 ): Effect.Effect<ObjectTextWithEtag | undefined, StoreFailure, S3R> =>
   Effect.gen(function* () {
-    const signed = yield* signS3Request(config, { method: "GET", key });
+    const signed = yield* signS3Request(config, {
+      method: "GET",
+      key,
+      headers: IDENTITY_ENCODING,
+    });
     const res = yield* sendRequest(
       new Request(signed.url, { method: "GET", headers: signed.headers }),
     );
