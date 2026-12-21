@@ -322,6 +322,13 @@ describe("edit and save", () => {
     // The toolbar is the note header's second row, not part of the scroll area.
     expect(editor.querySelector('[data-region="note-header"]')).toContainElement(toolbar);
     expect(within(editor).getByTestId("editor-canvas")).not.toContainElement(toolbar);
+    // The row is a flex item of the wrapping header: without min-w-0 its min-width is the
+    // toolbar's full width, so on narrow screens the overflow-hidden ancestor clips the
+    // trailing actions instead of the toolbar scrolling horizontally (jsdom has no layout,
+    // so the class token is the regression check).
+    const row = toolbar.closest('[data-slot="formatting-row"]');
+    expect(row).toHaveClass("min-w-0", "basis-full");
+    expect(toolbar).toHaveClass("overflow-x-auto");
 
     // Wrap selected word in bold. Pressing a row button never ends the editing session.
     act(() => {

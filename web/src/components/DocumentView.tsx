@@ -1734,7 +1734,7 @@ function DocumentSession({
             <div
               ref={setFormattingRow}
               data-slot="formatting-row"
-              className="-mx-1 basis-full border-t border-neutral-200 pt-1.5 dark:border-neutral-800"
+              className="-mx-1 min-w-0 basis-full border-t border-neutral-200 pt-1.5 dark:border-neutral-800"
             />
           )}
         </header>
