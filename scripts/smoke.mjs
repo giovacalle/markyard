@@ -18,6 +18,8 @@ const repoRoot = resolve(scriptDir, "..");
 const MOCK_API_SCRIPT = resolve(scriptDir, "mock-api.mjs");
 const CSP_REPORT_PATH = "/__mock/csp-reports";
 const STRONG_ETAG_PATTERN = /^"[A-Za-z0-9+/=_-]{1,200}"$/;
+const EAGER_FENCE_CHUNK_PATTERN =
+  /\/assets\/(?:QueryBlock|KanbanBoard|KanbanBlock|MermaidBlock|UserPluginBlock)-/;
 const STARTUP_TIMEOUT_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 
@@ -172,7 +174,12 @@ export async function runMatrix(
       async () => {
         const res = await fetch(`${baseUrl}/`);
         assert.equal(res.status, 200, `expected 200, got ${res.status}`);
-        await res.text();
+        const html = await res.text();
+        assert.doesNotMatch(
+          html,
+          EAGER_FENCE_CHUNK_PATTERN,
+          "index.html must not eagerly preload fence-plugin renderer chunks (ADR 0006)",
+        );
         let expectedCsp = null;
         for (const [name, value] of SECURITY_HEADERS) {
           assert.equal(res.headers.get(name), value, `header ${name} mismatch`);
@@ -407,6 +414,11 @@ export async function runHostMatrix(baseUrl, { out = process.stderr } = {}) {
         indexEtag = res.headers.get("etag");
         assert.ok(indexEtag, "index.html must carry an ETag");
         const html = await res.text();
+        assert.doesNotMatch(
+          html,
+          EAGER_FENCE_CHUNK_PATTERN,
+          "index.html must not eagerly preload fence-plugin renderer chunks (ADR 0006)",
+        );
         assetPath = html.match(/(?:src|href)="(\/assets\/[^"]+\.js)"/)?.[1];
         assert.ok(assetPath, "index.html must reference a hashed /assets/*.js file");
       },

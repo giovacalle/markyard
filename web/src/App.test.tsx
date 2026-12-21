@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { PLUGIN_SANDBOX_SRC } from "./components/UserPluginBlock";
+import { PLUGIN_SANDBOX_SRC } from "./components/PluginSandboxWarmup";
 import { writeCachedSession } from "./localCache";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";

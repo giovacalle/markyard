@@ -58,7 +58,7 @@ import { CommandPalette, type FolderTarget } from "./components/CommandPalette";
 import { DeleteFileDialog } from "./components/DeleteFileDialog";
 import { DocumentView, type DocumentHandle, preloadPreview } from "./components/DocumentView";
 import { FileTree } from "./components/FileTree";
-import { PluginSandboxWarmup } from "./components/UserPluginBlock";
+import { PluginSandboxWarmup } from "./components/PluginSandboxWarmup";
 import { IconTooltip } from "./components/IconTooltip";
 import { MoveDialog } from "./components/MoveDialog";
 import {

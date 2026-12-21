@@ -1,5 +1,4 @@
 import { type ComponentType, type ReactNode, useEffect, useRef, useState } from "react";
-import sandboxVersion from "virtual:plugin-sandbox-version";
 import { loadedModule } from "../lazyModule";
 import type { ValidPluginEntry } from "../pluginCatalog";
 import {
@@ -9,17 +8,11 @@ import {
   type PluginTheme,
 } from "../pluginProtocol";
 import { pluginThemesEqual, usePluginTheme } from "../pluginThemeTokens";
-import { useSettings } from "../settings";
-import { useOnlineStatus } from "../useOnlineStatus";
-import {
-  pluginsDisabledByQuery,
-  requestOpenPluginSettings,
-  useUserPluginCatalog,
-} from "../userPlugins";
+import { requestOpenPluginSettings } from "../userPlugins";
 import { FencePluginError, type FencePlugin, type FencePluginProps } from "./fencePlugins";
+import { PLUGIN_SANDBOX_PATH, PLUGIN_SANDBOX_SRC } from "./PluginSandboxWarmup";
 
-export const PLUGIN_SANDBOX_PATH = "/plugin-sandbox/";
-export const PLUGIN_SANDBOX_SRC = `${PLUGIN_SANDBOX_PATH}?v=${sandboxVersion}`;
+export { PLUGIN_SANDBOX_PATH, PLUGIN_SANDBOX_SRC };
 export const PLUGIN_READY_TIMEOUT_MS = 5_000;
 const MAX_PLUGIN_VIEWPORT_RATIO = 0.8;
 const LAZY_MOUNT_ROOT_MARGIN = "200px 0px";
@@ -338,37 +331,6 @@ export function UserPluginBlock({
         />
       )}
     </div>
-  );
-}
-
-/**
- * Warms the browser HTTP cache for the current versioned sandbox URL once per page load while
- * online, using the same opaque-origin iframe navigation shape as real plugin blocks so the
- * entry lands in the same HTTP cache partition.
- */
-export function PluginSandboxWarmup() {
-  const online = useOnlineStatus();
-  const settings = useSettings();
-  const catalog = useUserPluginCatalog();
-  const [warmed, setWarmed] = useState(false);
-
-  if (warmed || !online || !settings.userPlugins || pluginsDisabledByQuery()) {
-    return null;
-  }
-  if (!catalog.entries.some((entry) => entry.status === "enabled")) {
-    return null;
-  }
-
-  return (
-    <iframe
-      src={PLUGIN_SANDBOX_SRC}
-      sandbox="allow-scripts"
-      title="Plugin sandbox warm-up"
-      aria-hidden="true"
-      tabIndex={-1}
-      hidden
-      onLoad={() => setWarmed(true)}
-    />
   );
 }
 

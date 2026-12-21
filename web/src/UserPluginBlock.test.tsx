@@ -2,14 +2,10 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { resolveFencePlugin } from "./components/fencePlugins";
+import { PLUGIN_SANDBOX_SRC, PluginSandboxWarmup } from "./components/PluginSandboxWarmup";
 import { Preview } from "./components/Preview";
 import { SettingsDialog } from "./components/SettingsDialog";
-import {
-  PLUGIN_READY_TIMEOUT_MS,
-  PLUGIN_SANDBOX_SRC,
-  PluginSandboxWarmup,
-  toUserFencePlugin,
-} from "./components/UserPluginBlock";
+import { PLUGIN_READY_TIMEOUT_MS, toUserFencePlugin } from "./components/UserPluginBlock";
 import type { InvalidPluginEntry, ValidPluginEntry } from "./pluginCatalog";
 import {
   MAX_PLUGIN_TEXT_LENGTH,
