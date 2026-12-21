@@ -4,7 +4,7 @@
 # Cloudflare binding names (see .env.docker.example).
 
 ARG NODE_IMAGE=node:24-alpine
-ARG PNPM_VERSION=11.1.1
+ARG PNPM_VERSION=11.29.1
 
 FROM ${NODE_IMAGE} AS base
 ARG PNPM_VERSION
