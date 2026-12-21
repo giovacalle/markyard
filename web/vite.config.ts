@@ -4,7 +4,12 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { build, defineConfig, type Plugin } from "vite-plus";
 import { sandboxPageHtml } from "./src/pluginSandboxPage";
-import { buildServiceWorkerSource, collectPrecacheUrls, SHELL_CACHE_PREFIX } from "./src/sw-source";
+import {
+  buildServiceWorkerSource,
+  collectPrecacheUrls,
+  collectServiceWorkerHashInputs,
+  SHELL_CACHE_PREFIX,
+} from "./src/sw-source";
 
 const SANDBOX_VERSION_ID = "virtual:plugin-sandbox-version";
 
@@ -86,28 +91,17 @@ function pwaServiceWorker(): Plugin {
     name: "markyard-pwa-sw",
     apply: "build",
     generateBundle(_options, bundle) {
+      const precacheUrls = collectPrecacheUrls(bundle);
       const hash = createHash("sha256");
-      for (const fileName of Object.keys(bundle).sort()) {
-        if (fileName === "_headers" || fileName === "sw.js" || fileName.endsWith(".map")) {
-          continue;
-        }
-        const item = bundle[fileName];
-        hash.update(fileName);
-        if (item.type === "chunk") {
-          hash.update(item.code);
-        } else {
-          hash.update(item.source);
-        }
+      for (const part of collectServiceWorkerHashInputs(bundle, precacheUrls)) {
+        hash.update(part);
       }
 
       const version = hash.digest("hex").slice(0, 12);
       this.emitFile({
         type: "asset",
         fileName: "sw.js",
-        source: buildServiceWorkerSource(
-          `${SHELL_CACHE_PREFIX}${version}`,
-          collectPrecacheUrls(bundle),
-        ),
+        source: buildServiceWorkerSource(`${SHELL_CACHE_PREFIX}${version}`, precacheUrls),
       });
     },
   };

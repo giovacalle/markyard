@@ -5,8 +5,10 @@ import { setupServer } from "msw/node";
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
+import { Preview } from "./components/Preview";
 import { DriveChanges, DriveChangesContext } from "./driveChanges";
 import {
+  hydrateQueryClient,
   updateChangesState,
   writeCachedFile,
   writeCachedFolder,
@@ -486,5 +488,154 @@ describe("userPlugins sync and pruning", () => {
     await vi.waitFor(() => {
       expect(result.current.entries[0]?.status).toBe("needs-approval");
     });
+  });
+
+  it("loads cached approved plugins and renders them when catalog fetches reject while navigator.onLine is true (#176)", async () => {
+    const v1 = pluginSource(
+      "Chart",
+      "chart",
+      "export default (root) => { root.textContent = 'cached-chart'; };",
+    );
+    const hashV1 = await computeHash(v1);
+    const otherHash = "a".repeat(64);
+
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-1", "Notes", "folder"));
+    await writeCachedFolder("root-1", [node("plugins-dir", "_plugins", "folder")]);
+    await writeCachedFolder("plugins-dir", [
+      node("p1", "chart.md", "markdown"),
+      node("p2", "uncached.md", "markdown"),
+    ]);
+    await writeCachedFile("p1", v1, '"e1"');
+
+    // Device previously saw both p1 and p2 approved; p2 is uncached locally and must not be pruned
+    // while the server is unreachable.
+    localStorage.setItem(
+      PLUGIN_APPROVAL_SEEN_KEY,
+      JSON.stringify({
+        p1: { hash: hashV1, rootId: "root-1", folderPath: "_plugins" },
+        p2: { hash: otherHash, rootId: "root-1", folderPath: "_plugins" },
+      }),
+    );
+    updateSettings({ approvedPlugins: [hashV1, otherHash] }, { silent: true });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await hydrateQueryClient(client, null);
+
+    expect(navigator.onLine).toBe(true);
+    server.use(
+      http.get("/api/folders/root-1/children", () => HttpResponse.error()),
+      http.get("/api/folders/plugins-dir/children", () => HttpResponse.error()),
+      http.get("/api/files/p1/content", () => HttpResponse.error()),
+      http.get("/api/files/p2/content", () => HttpResponse.error()),
+    );
+
+    const { container } = render(
+      <>
+        <Harness />
+        <Preview text={"```chart\n42\n```"} />
+      </>,
+      { wrapper: makeWrapper(client) },
+    );
+
+    await vi.waitFor(() => {
+      const snap = getUserPluginCatalog();
+      expect(snap.loaded).toBe(true);
+      expect(snap.entries).toHaveLength(1);
+      expect(snap.entries[0]).toMatchObject({
+        id: "p1",
+        fileName: "chart.md",
+        status: "enabled",
+        hash: hashV1,
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelector("iframe.user-plugin-frame")).not.toBeNull();
+    });
+    expect(getSettings().approvedPlugins).toEqual([hashV1, otherHash].sort());
+  });
+
+  it("keeps catalog unloaded when an unknown read yields zero cached notes (#176)", async () => {
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-1", "Notes", "folder"));
+    await writeCachedFolder("root-1", [node("plugins-dir", "_plugins", "folder")]);
+    await writeCachedFolder("plugins-dir", [node("p-uncached", "chart.md", "markdown")]);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await hydrateQueryClient(client, null);
+
+    let contentAttempts = 0;
+    server.use(
+      http.get("/api/folders/root-1/children", () => HttpResponse.error()),
+      http.get("/api/folders/plugins-dir/children", () => HttpResponse.error()),
+      http.get("/api/files/p-uncached/content", () => {
+        contentAttempts += 1;
+        return HttpResponse.error();
+      }),
+    );
+
+    render(<Harness />, { wrapper: makeWrapper(client) });
+
+    await vi.waitFor(() => {
+      expect(contentAttempts).toBeGreaterThan(0);
+    });
+    expect(getUserPluginCatalog().loaded).toBe(false);
+    expect(getUserPluginCatalog().entries).toEqual([]);
+  });
+
+  it("keeps epoch-transition no-prune protection when the first read after a root switch is unknown (#176)", async () => {
+    const v1 = pluginSource("Chart", "chart", "export default () => 'v1';");
+    const v2 = pluginSource("Table", "table", "export default () => 'v2';");
+    const v3 = pluginSource("Badge", "badge", "export default () => 'v3';");
+    const hashV1 = await computeHash(v1);
+    const hashV2 = await computeHash(v2);
+    const hashV3 = await computeHash(v3);
+
+    localStorage.setItem(
+      PLUGIN_APPROVAL_SEEN_KEY,
+      JSON.stringify({
+        p1: { hash: hashV1, rootId: "root-1", folderPath: "_plugins" },
+        p2: { hash: hashV2, rootId: "root-2", folderPath: "_plugins" },
+      }),
+    );
+    updateSettings({ approvedPlugins: [hashV1, hashV2, hashV3] }, { silent: true });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["root"], node("root-1", "Vault 1", "folder"));
+    client.setQueryData(childrenKey("root-1"), [node("plugins-1", "_plugins", "folder")]);
+    client.setQueryData(childrenKey("plugins-1"), [node("p1", "chart.md", "markdown")]);
+    client.setQueryData(["files", "p1", "content"], { text: v1, revision: "e1" });
+
+    server.use(http.get("/api/files/p2/content", () => HttpResponse.error()));
+
+    render(<Harness />, { wrapper: makeWrapper(client) });
+    await vi.waitFor(() => {
+      expect(getUserPluginCatalog().entries[0]?.id).toBe("p1");
+    });
+
+    // Switch to root-2 where p3 is cached but p2's fetch fails -> first read is state: "unknown".
+    act(() => {
+      client.setQueryData(childrenKey("root-2"), [node("plugins-2", "_plugins", "folder")]);
+      client.setQueryData(childrenKey("plugins-2"), [
+        node("p2", "table.md", "markdown"),
+        node("p3", "badge.md", "markdown"),
+      ]);
+      client.setQueryData(["files", "p3", "content"], { text: v3, revision: "e3" });
+      client.setQueryData(["root"], node("root-2", "Vault 2", "folder"));
+    });
+    await vi.waitFor(() => {
+      expect(getUserPluginCatalog().entries.map((entry) => entry.id)).toEqual(["p3"]);
+    });
+
+    // Next read is the first "known" read on root-2 (now empty): epochTransition must still guard
+    // against pruning hashV2 from that first known read.
+    act(() => {
+      client.setQueryData(childrenKey("plugins-2"), []);
+    });
+    await vi.waitFor(() => {
+      expect(getUserPluginCatalog().entries).toEqual([]);
+    });
+    expect(getSettings().approvedPlugins).toEqual([hashV1, hashV2, hashV3].sort());
   });
 });

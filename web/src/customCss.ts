@@ -320,6 +320,9 @@ export function useCustomCss({
       setCustomCssLoadedNotes([]);
     },
     onResult: async (result, { folderPath }, token) => {
+      if (result.state === "unknown") {
+        return;
+      }
       const { css, noteNames } = compileCustomCssWithNotes(result.notes);
       setCustomCss(css);
       setCustomCssLoadedNotes(noteNames, {

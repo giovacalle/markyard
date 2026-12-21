@@ -351,6 +351,9 @@ export function useUserPluginsSync({
       if (result.resolution.status === "unknown") {
         return;
       }
+      if (result.state === "unknown" && result.notes.length === 0) {
+        return;
+      }
       activeFolderContext = { rootId, folderPath };
       const read: LastKnownFolderRead = {
         notes: result.notes,

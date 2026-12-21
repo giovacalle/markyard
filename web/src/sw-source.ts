@@ -7,7 +7,6 @@ export const PLUGIN_SANDBOX_RUNTIME_PATTERN = /^assets\/plugin-sandbox-[0-9a-f]+
 
 export const STATIC_SHELL_URLS = [
   "/",
-  "/index.html",
   PLUGIN_SANDBOX_URL,
   "/manifest.webmanifest",
   "/icons/icon.svg",
@@ -19,13 +18,14 @@ export const STATIC_SHELL_URLS = [
 
 /** The subset of a Rollup/Vite output bundle entry that decides what gets precached. */
 export type PrecacheBundleItem =
-  | { type: "asset" }
+  | { type: "asset"; source?: string | Uint8Array }
   | {
       type: "chunk";
       isEntry: boolean;
       facadeModuleId?: string | null;
       imports: readonly string[];
       viteMetadata?: { importedCss: Set<string>; importedAssets: Set<string> };
+      code?: string;
     };
 
 /**
@@ -92,6 +92,32 @@ export function collectPrecacheUrls(bundle: Record<string, PrecacheBundleItem>):
 }
 
 /**
+ * Collects the ordered inputs hashed to form the service worker's `CACHE_NAME` version:
+ * every emitted bundle entry (except `_headers`, `sw.js`, and sourcemaps) plus the generated
+ * service worker template and precache list so SW-only changes still rotate the cache name.
+ */
+export function collectServiceWorkerHashInputs(
+  bundle: Record<string, PrecacheBundleItem>,
+  precacheUrls: readonly string[],
+): Array<string | Uint8Array> {
+  const inputs: Array<string | Uint8Array> = [];
+  for (const fileName of Object.keys(bundle).sort()) {
+    if (fileName === "_headers" || fileName === "sw.js" || fileName.endsWith(".map")) {
+      continue;
+    }
+    const item = bundle[fileName];
+    inputs.push(fileName);
+    if (item.type === "chunk" && item.code !== undefined) {
+      inputs.push(item.code);
+    } else if (item.type === "asset" && item.source !== undefined) {
+      inputs.push(item.source);
+    }
+  }
+  inputs.push(buildServiceWorkerSource("", precacheUrls));
+  return inputs;
+}
+
+/**
  * Generates the standalone `/sw.js` app-shell service worker source.
  *
  * Guarantees:
@@ -101,7 +127,8 @@ export function collectPrecacheUrls(bundle: Record<string, PrecacheBundleItem>):
  *   are stored (never a 401 or a redirect), and a thumbnail the BFF filled in with the original
  *   is not, so Drive's real thumbnail replaces it later.
  * - Never intercepts non-GET, cross-origin, or `/sw.js` requests.
- * - Network-first for HTML navigations with offline fallback to cached `/index.html`.
+ * - Network-first for HTML navigations with offline fallback to cached `/` (never precaching or
+ *   returning redirected responses, which Safari rejects for service worker navigations).
  * - Cache-first for static app-shell assets (hashed JS/CSS chunks, icons, manifest).
  * - Replaces stale `markyard-shell-*` caches on activate.
  */
@@ -133,6 +160,17 @@ async function trimCache(cache, limit) {
   for (const key of keys.slice(0, Math.max(0, keys.length - limit))) {
     await cache.delete(key);
   }
+}
+
+function cleanRedirectedResponse(response) {
+  if (!response || !response.redirected) {
+    return response;
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 self.addEventListener("install", (event) => {
@@ -218,17 +256,17 @@ self.addEventListener("fetch", (event) => {
         self
           .fetch(request)
           .then((response) => {
-            if (response.ok && response.type === "basic") {
+            if (response.ok && response.type === "basic" && !response.redirected) {
               const copy = response.clone();
               void self.caches
                 .open(CACHE_NAME)
-                .then((cache) => cache.put("/plugin-sandbox/", copy));
+                .then((cache) => cache.put(PLUGIN_SANDBOX_URL, copy));
             }
             return response;
           })
           .catch(async () => {
             const cache = await self.caches.open(CACHE_NAME);
-            return (await cache.match("/plugin-sandbox/")) ?? Response.error();
+            return cleanRedirectedResponse(await cache.match(PLUGIN_SANDBOX_URL)) ?? Response.error();
           }),
       );
       return;
@@ -238,15 +276,15 @@ self.addEventListener("fetch", (event) => {
       self
         .fetch(request)
         .then((response) => {
-          if (response.ok && response.type === "basic") {
+          if (response.ok && response.type === "basic" && !response.redirected) {
             const copy = response.clone();
-            void self.caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", copy));
+            void self.caches.open(CACHE_NAME).then((cache) => cache.put("/", copy));
           }
           return response;
         })
         .catch(async () => {
           const cache = await self.caches.open(CACHE_NAME);
-          return (await cache.match("/index.html")) ?? (await cache.match("/")) ?? Response.error();
+          return cleanRedirectedResponse(await cache.match("/")) ?? Response.error();
         }),
     );
     return;
@@ -259,7 +297,7 @@ self.addEventListener("fetch", (event) => {
         return cached;
       }
       const response = await self.fetch(request);
-      if (response.ok && response.type === "basic") {
+      if (response.ok && response.type === "basic" && !response.redirected) {
         void cache.put(request, response.clone());
       }
       return response;

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   buildServiceWorkerSource,
   collectPrecacheUrls,
+  collectServiceWorkerHashInputs,
   PLUGIN_SANDBOX_URL,
   SHELL_CACHE_PREFIX,
   STATIC_SHELL_URLS,
@@ -44,7 +45,15 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
           entries.set(key, new Response(`cached:${key}`, { status: 200 }));
         }
       },
-      match: async (req) => entries.get(keyOf(req))?.clone(),
+      match: async (req) => {
+        const hit = entries.get(keyOf(req));
+        if (!hit) return undefined;
+        const cloned = hit.clone();
+        if (hit.redirected) {
+          Object.defineProperty(cloned, "redirected", { value: true });
+        }
+        return cloned;
+      },
       put: async (req, res) => {
         entries.set(keyOf(req), res);
       },
@@ -213,6 +222,8 @@ describe("collectPrecacheUrls", () => {
   };
 
   it("precaches the shell, entry chunks, sandbox runtime, and the Editor and Preview chunks with their static deps", () => {
+    expect(STATIC_SHELL_URLS).toContain("/");
+    expect(STATIC_SHELL_URLS).not.toContain("/index.html");
     expect(STATIC_SHELL_URLS).toContain("/plugin-sandbox/");
     expect(STATIC_SHELL_URLS).not.toContain("/plugin-sandbox/index.html");
     expect(collectPrecacheUrls(bundle)).toEqual(
@@ -246,13 +257,23 @@ describe("collectPrecacheUrls", () => {
     delete withoutSandboxRuntime["assets/plugin-sandbox-a1b2c3d4.js"];
     expect(() => collectPrecacheUrls(withoutSandboxRuntime)).toThrow(/plugin-sandbox|sandbox/i);
   });
+
+  it("includes the generated service worker template and precache list in cache-version hash inputs (#183)", () => {
+    const urls = collectPrecacheUrls(bundle);
+    const a = collectServiceWorkerHashInputs(bundle, urls);
+    const b = collectServiceWorkerHashInputs(
+      bundle,
+      urls.filter((url) => url !== "/manifest.webmanifest"),
+    );
+    expect(a).not.toEqual(b);
+    expect(a.at(-1)).toBe(buildServiceWorkerSource("", urls));
+  });
 });
 
 describe("app-shell service worker", () => {
   const CACHE_V2 = `${SHELL_CACHE_PREFIX}v2`;
   const PRECACHE = [
     "/",
-    "/index.html",
     "/plugin-sandbox/",
     "/manifest.webmanifest",
     "/assets/index-abc.js",
@@ -404,19 +425,21 @@ describe("app-shell service worker", () => {
     expect(env.fetchMock).not.toHaveBeenCalled();
   });
 
-  it("uses network-first for navigations and falls back to cached /index.html when offline", async () => {
+  it("uses network-first for navigations and falls back to cached / when offline", async () => {
     const env = createMockSwEnv(CACHE_V2, PRECACHE);
     await env.dispatchExtendable("install");
 
-    // Online navigation returns fresh HTML from network and updates cached /index.html.
+    // Online navigation returns fresh HTML from network and updates cached /.
     env.fetchMock.mockResolvedValueOnce(basicResponse("<html>fresh</html>"));
     const online = await env.dispatchFetch("https://notes.example.com/?file=a-id", {
       mode: "navigate",
     });
     expect(online.intercepted).toBe(true);
     expect(await online.response?.text()).toBe("<html>fresh</html>");
+    expect(await env.stores.get(CACHE_V2)?.get("/")?.clone().text()).toBe("<html>fresh</html>");
+    expect(env.stores.get(CACHE_V2)?.has("/index.html")).toBe(false);
 
-    // Offline navigation falls back to the cached /index.html shell.
+    // Offline navigation falls back to the cached / shell.
     env.fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const offline = await env.dispatchFetch("https://notes.example.com/?file=a-id", {
       mode: "navigate",
@@ -425,11 +448,11 @@ describe("app-shell service worker", () => {
     expect(await offline.response?.text()).toBe("<html>fresh</html>");
   });
 
-  it("caches /plugin-sandbox/ navigations under their own key and never poisons /index.html", async () => {
+  it("caches /plugin-sandbox/ navigations under their own key and never poisons /", async () => {
     const env = createMockSwEnv(CACHE_V2, PRECACHE);
     await env.dispatchExtendable("install");
 
-    // Seed /index.html with a known app shell body.
+    // Seed / with a known app shell body.
     env.fetchMock.mockResolvedValueOnce(basicResponse("<html>app-shell</html>"));
     await env.dispatchFetch("https://notes.example.com/", { mode: "navigate" });
 
@@ -441,9 +464,9 @@ describe("app-shell service worker", () => {
     expect(onlineSandbox.intercepted).toBe(true);
     expect(await onlineSandbox.response?.text()).toBe("<html>sandbox-fresh</html>");
 
-    // /index.html in the shell cache was NOT overwritten by the sandbox page.
+    // / in the shell cache was NOT overwritten by the sandbox page.
     const shellCache = env.stores.get(CACHE_V2);
-    expect(await shellCache?.get("/index.html")?.clone().text()).toBe("<html>app-shell</html>");
+    expect(await shellCache?.get("/")?.clone().text()).toBe("<html>app-shell</html>");
     expect(await shellCache?.get("/plugin-sandbox/")?.clone().text()).toBe(
       "<html>sandbox-fresh</html>",
     );
@@ -462,5 +485,71 @@ describe("app-shell service worker", () => {
       mode: "navigate",
     });
     expect(await offlineApp.response?.text()).toBe("<html>app-shell</html>");
+  });
+
+  it("does not store redirected responses in the shell cache (#183)", async () => {
+    const env = createMockSwEnv(CACHE_V2, PRECACHE);
+    await env.dispatchExtendable("install");
+
+    const redirectedApp = basicResponse("<html>redirected-app</html>");
+    Object.defineProperty(redirectedApp, "redirected", { value: true });
+    env.fetchMock.mockResolvedValueOnce(redirectedApp);
+    await env.dispatchFetch("https://notes.example.com/index.html", { mode: "navigate" });
+
+    const redirectedSandbox = basicResponse("<html>redirected-sandbox</html>");
+    Object.defineProperty(redirectedSandbox, "redirected", { value: true });
+    env.fetchMock.mockResolvedValueOnce(redirectedSandbox);
+    await env.dispatchFetch("https://notes.example.com/plugin-sandbox/index.html", {
+      mode: "navigate",
+    });
+
+    const redirectedAsset = basicResponse("console.log('redirected')");
+    Object.defineProperty(redirectedAsset, "redirected", { value: true });
+    env.fetchMock.mockResolvedValueOnce(redirectedAsset);
+    await env.dispatchFetch("https://notes.example.com/assets/lazy-chunk.js");
+
+    const shellCache = env.stores.get(CACHE_V2);
+    expect(await shellCache?.get("/")?.clone().text()).toBe("cached:/");
+    expect(shellCache?.has("/index.html")).toBe(false);
+    expect(await shellCache?.get("/plugin-sandbox/")?.clone().text()).toBe(
+      "cached:/plugin-sandbox/",
+    );
+    expect(shellCache?.has("/assets/lazy-chunk.js")).toBe(false);
+  });
+
+  it("strips the redirected flag from cached navigation fallbacks offline (#183)", async () => {
+    const env = createMockSwEnv(CACHE_V2, PRECACHE);
+    await env.dispatchExtendable("install");
+
+    const shellCache = env.stores.get(CACHE_V2)!;
+    const redirectedRoot = basicResponse("<html>app</html>", 200, {
+      "content-type": "text/html; charset=utf-8",
+    });
+    Object.defineProperty(redirectedRoot, "redirected", { value: true });
+    shellCache.set("/", redirectedRoot);
+
+    const redirectedSandbox = basicResponse("<html>sandbox</html>", 200, {
+      "content-type": "text/html; charset=utf-8",
+    });
+    Object.defineProperty(redirectedSandbox, "redirected", { value: true });
+    shellCache.set("/plugin-sandbox/", redirectedSandbox);
+
+    env.fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const offlineApp = await env.dispatchFetch("https://notes.example.com/", {
+      mode: "navigate",
+    });
+    expect(offlineApp.response?.redirected).toBe(false);
+    expect(offlineApp.response?.status).toBe(200);
+    expect(offlineApp.response?.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await offlineApp.response?.text()).toBe("<html>app</html>");
+
+    env.fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const offlineSandbox = await env.dispatchFetch("https://notes.example.com/plugin-sandbox/", {
+      mode: "navigate",
+    });
+    expect(offlineSandbox.response?.redirected).toBe(false);
+    expect(offlineSandbox.response?.status).toBe(200);
+    expect(offlineSandbox.response?.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await offlineSandbox.response?.text()).toBe("<html>sandbox</html>");
   });
 });
