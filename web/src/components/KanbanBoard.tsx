@@ -49,6 +49,8 @@ export interface KanbanBoardCard {
   fields?: readonly KanbanBoardCardField[];
   /** False keeps the card in place: its actions are unavailable and it cannot be dragged. */
   movable?: boolean;
+  /** Why `movable: false` keeps the card in place, shown in its actions tooltip. */
+  pinnedReason?: string;
 }
 
 export interface KanbanBoardColumn {
@@ -352,7 +354,7 @@ const Card = memo(function Card({
     onMoveCard === undefined
       ? "This board is read-only"
       : !movable
-        ? "This card can't be moved"
+        ? (card.pinnedReason ?? "This card can't be moved")
         : targets.length === 0
           ? "No other column takes this card"
           : undefined;

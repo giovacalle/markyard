@@ -224,9 +224,14 @@ describe("KanbanBoard card actions tooltip", () => {
     title: "Todo",
     cards: [{ id: "p", text: "P", done: false, movable: false }],
   };
+  const PINNED_WITH_REASON: KanbanBoardColumn = {
+    ...PINNED,
+    cards: [{ id: "p", text: "P", done: false, movable: false, pinnedReason: "It is stuck" }],
+  };
   const UNAVAILABLE: [string, typeof move | undefined, KanbanBoardColumn[], string, string][] = [
     ["the board has no move callback", undefined, COLUMNS, "A", "This board is read-only"],
     ["the card is pinned", move, [PINNED, COLUMNS[1]], "P", "This card can't be moved"],
+    ["the card is pinned for a reason", move, [PINNED_WITH_REASON, COLUMNS[1]], "P", "It is stuck"],
     ["no other column takes it", move, [COLUMNS[0]], "A", "No other column takes this card"],
   ];
 

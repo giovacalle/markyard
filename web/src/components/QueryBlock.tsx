@@ -178,7 +178,7 @@ function QueryBoard({
   rows,
   pkm,
   ordinal,
-  canMove,
+  pinnedReason,
   onMove,
   drag,
   status,
@@ -188,7 +188,8 @@ function QueryBoard({
   rows: NoteQueryRow[];
   pkm: PkmApi | null;
   ordinal: number;
-  canMove: (row: NoteQueryRow) => boolean;
+  /** Why `row` cannot be moved, or undefined when it can. */
+  pinnedReason: (row: NoteQueryRow) => string | undefined;
   onMove?: (move: BoardMove) => boolean;
   drag: boolean;
   status?: string;
@@ -199,17 +200,24 @@ function QueryBoard({
     id: column.id,
     title: column.title,
     accepts: column.kind === "value",
-    cards: column.rows.map((row) => ({
-      id: row.id,
-      text: row.title,
-      done: false,
-      content: <NoteLink id={row.id} title={row.title} pkm={pkm} />,
-      subtitle: row.folder.length > 0 ? row.folder : undefined,
-      fields: view.fields
-        .filter((field) => hasFieldValue(row.getField(field.field)))
-        .map((field) => ({ label: field.label, value: renderCellValue(row, field.field, pkm) })),
-      movable: column.kind !== "multiple" && canMove(row),
-    })),
+    cards: column.rows.map((row) => {
+      const pinned =
+        column.kind === "multiple"
+          ? `This note has more than one "${view.field}" value`
+          : pinnedReason(row);
+      return {
+        id: row.id,
+        text: row.title,
+        done: false,
+        content: <NoteLink id={row.id} title={row.title} pkm={pkm} />,
+        subtitle: row.folder.length > 0 ? row.folder : undefined,
+        fields: view.fields
+          .filter((field) => hasFieldValue(row.getField(field.field)))
+          .map((field) => ({ label: field.label, value: renderCellValue(row, field.field, pkm) })),
+        movable: pinned === undefined,
+        pinnedReason: pinned,
+      };
+    }),
   }));
   const moveCard = (cardId: string, toColumnId: string): boolean => {
     const from = grouped.find((column) => column.rows.some((row) => row.id === cardId));
@@ -389,8 +397,9 @@ function QueryBlockContent({
 
   const effectiveTextById = new Map(effectiveDocs.map((doc) => [doc.id, doc.text]));
   const boardField = result.view.kind === "board" ? result.view.field : "";
-  const canMoveCard = (row: NoteQueryRow) =>
-    canMoveBoardCard(effectiveTextById.get(row.id) ?? "", boardField);
+  const unwritable = `This note's "${boardField}" property can't be changed from the board`;
+  const pinnedReason = (row: NoteQueryRow) =>
+    canMoveBoardCard(effectiveTextById.get(row.id) ?? "", boardField) ? undefined : unwritable;
   const moveCard = ({ row, fromColumnId, to }: BoardMove): boolean => {
     let outcome: BoardCardMove["kind"] | undefined;
     const next = writeNote(row.id, (fresh) => {
@@ -399,11 +408,7 @@ function QueryBlockContent({
       return move.kind === "moved" ? move.text : null;
     });
     setBoardStatus(
-      outcome === "stale"
-        ? STALE_MOVE
-        : outcome === "unwritable"
-          ? `This note's "${boardField}" property can't be changed from the board.`
-          : undefined,
+      outcome === "stale" ? STALE_MOVE : outcome === "unwritable" ? `${unwritable}.` : undefined,
     );
     setMovedCard(next === null ? null : { id: row.id, text: next });
     return next !== null;
@@ -430,7 +435,7 @@ function QueryBlockContent({
           rows={result.rows}
           pkm={pkm}
           ordinal={ordinal}
-          canMove={canMoveCard}
+          pinnedReason={pinnedReason}
           onMove={canWrite ? moveCard : undefined}
           drag={!inEditor}
           status={boardStatus}

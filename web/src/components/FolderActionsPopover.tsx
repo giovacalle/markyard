@@ -7,9 +7,10 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "@ui-sdk/react/menu";
-import { type HTMLAttributes, useState } from "react";
+import { useState } from "react";
 import type { DriveNode } from "../api";
 import { CopyPathItem } from "./CopyPathItem";
+import type { TriggerHint } from "./FileActionsPopover";
 import {
   EditIcon,
   FolderInputIcon,
@@ -57,10 +58,7 @@ export function FolderActionsPopover({
   /** Root-relative path for "Copy path"; the row is hidden without it. */
   getPath?: () => string | null;
   /** Pointer handlers that show the ⋯ button's hover hint, such as the file tree's shared tooltip. */
-  triggerHint?: Pick<
-    HTMLAttributes<HTMLElement>,
-    "onPointerEnter" | "onPointerLeave" | "onPointerDown"
-  >;
+  triggerHint?: TriggerHint;
 }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;

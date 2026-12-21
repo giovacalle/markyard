@@ -995,10 +995,9 @@ describe("Query board via Preview", () => {
       const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
       const board = await screen.findByRole("region", { name: "Query board" });
 
-      expect(within(board).getByRole("button", { name: "Actions for Both" })).toHaveAttribute(
-        "aria-disabled",
-        "true",
-      );
+      const both = within(board).getByRole("button", { name: "Actions for Both" });
+      expect(both).toHaveAttribute("aria-disabled", "true");
+      expect(both).toHaveAccessibleDescription('This note has more than one "status" value');
       expect(dragTo(board, "Both", "todo")).toBe(false);
       expect(await menuTargets(board, "Ship")).toEqual(["todo", "review"]);
       dragTo(board, "Ship", "No status");
@@ -1099,10 +1098,11 @@ describe("Query board via Preview", () => {
       expect(within(board).getByRole("status")).toHaveTextContent(
         "This note's \"status\" property can't be changed from the board.",
       );
-      // The board shows the fresh text: the card's actions are now disabled.
-      expect(within(board).getByRole("button", { name: "Actions for Ship" })).toHaveAttribute(
-        "aria-disabled",
-        "true",
+      // The board shows the fresh text: the card's actions are now disabled, and say why.
+      const ship = within(board).getByRole("button", { name: "Actions for Ship" });
+      expect(ship).toHaveAttribute("aria-disabled", "true");
+      expect(ship).toHaveAccessibleDescription(
+        "This note's \"status\" property can't be changed from the board",
       );
     });
 
