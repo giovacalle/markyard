@@ -28,7 +28,7 @@ import {
   CACHE_STALE_TIMESTAMP,
   clearLocalCache,
   clearVaultCache,
-  customCssCacheToken,
+  localCacheToken,
   hasCachedCustomCssMarker,
   readCachedCustomCss,
   updateChangesState,
@@ -273,7 +273,7 @@ describe("bootCustomCss", () => {
   it("applies cached CSS and loaded notes at boot with no network", async () => {
     await writeCachedCustomCss(
       { css: ".boot-cached { color: rgb(7, 8, 9); }", notes: ["look.md"] },
-      customCssCacheToken(),
+      localCacheToken(),
     );
 
     await bootCustomCss();
@@ -287,7 +287,7 @@ describe("bootCustomCss", () => {
   it("skips applying cached CSS at boot when ?nocss=1 or customCss is off", async () => {
     await writeCachedCustomCss(
       { css: ".boot-cached { color: rgb(7, 8, 9); }", notes: ["look.md"] },
-      customCssCacheToken(),
+      localCacheToken(),
     );
 
     history.replaceState(null, "", "/?nocss=1");
@@ -309,18 +309,15 @@ describe("custom CSS boot marker", () => {
   it("sets the marker when non-empty CSS is cached and clears it when the cache is emptied", async () => {
     expect(hasCachedCustomCssMarker()).toBe(false);
 
-    await writeCachedCustomCss(
-      { css: ".a { color: red; }", notes: ["a.md"] },
-      customCssCacheToken(),
-    );
+    await writeCachedCustomCss({ css: ".a { color: red; }", notes: ["a.md"] }, localCacheToken());
     expect(hasCachedCustomCssMarker()).toBe(true);
 
-    await writeCachedCustomCss({ css: "", notes: [] }, customCssCacheToken());
+    await writeCachedCustomCss({ css: "", notes: [] }, localCacheToken());
     expect(hasCachedCustomCssMarker()).toBe(false);
   });
 
   it("leaves the marker unset when a stale-token write is dropped", async () => {
-    const stale = customCssCacheToken();
+    const stale = localCacheToken();
     await clearLocalCache();
     await writeCachedCustomCss({ css: ".a { color: red; }", notes: ["a.md"] }, stale);
     expect(hasCachedCustomCssMarker()).toBe(false);
@@ -328,7 +325,7 @@ describe("custom CSS boot marker", () => {
 
   it("clears the marker on clearLocalCache, clearVaultCache and account switch", async () => {
     const cache = () =>
-      writeCachedCustomCss({ css: ".a { color: red; }", notes: ["a.md"] }, customCssCacheToken());
+      writeCachedCustomCss({ css: ".a { color: red; }", notes: ["a.md"] }, localCacheToken());
 
     await cache();
     await clearLocalCache();
@@ -354,7 +351,7 @@ describe("custom CSS boot marker", () => {
   it("applies cached CSS before rendering when the marker is present", async () => {
     await writeCachedCustomCss(
       { css: ".marker-boot { color: rgb(1, 2, 3); }", notes: ["look.md"] },
-      customCssCacheToken(),
+      localCacheToken(),
     );
     let cssAtRender = "";
     const render = vi.fn(() => {
@@ -371,12 +368,12 @@ describe("custom CSS boot marker", () => {
 
 describe("custom CSS cache generation fencing", () => {
   it("drops stale writes after clearLocalCache and clearVaultCache", async () => {
-    const token1 = customCssCacheToken();
+    const token1 = localCacheToken();
     await clearLocalCache();
     await writeCachedCustomCss({ css: ".stale { color: red; }", notes: ["look.md"] }, token1);
     expect(await readCachedCustomCss()).toBeUndefined();
 
-    const token2 = customCssCacheToken();
+    const token2 = localCacheToken();
     await clearVaultCache();
     await writeCachedCustomCss({ css: ".stale2 { color: blue; }", notes: ["look.md"] }, token2);
     expect(await readCachedCustomCss()).toBeUndefined();
@@ -497,7 +494,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     await writeCachedFolder("root-id", [node("styles-dir", "_styles", "folder")]);
     await writeCachedCustomCss(
       { css: bootCss, notes: ["look.md"], updatedAt: 1234 },
-      customCssCacheToken(),
+      localCacheToken(),
     );
     setCustomCss(bootCss);
     Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
@@ -521,7 +518,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     const bootCss = ".rule-a { color: rgb(11, 22, 33); }";
     await writeCachedCustomCss(
       { css: bootCss, notes: ["look.md"], updatedAt: 4321 },
-      customCssCacheToken(),
+      localCacheToken(),
     );
     setCustomCss(bootCss);
 
@@ -555,7 +552,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     await writeCachedFolder("styles-dir", [node("look-id", "look.md", "markdown")]);
     await writeCachedCustomCss(
       { css: bootCss, notes: ["look.md"], updatedAt: 5678 },
-      customCssCacheToken(),
+      localCacheToken(),
     );
     setCustomCss(bootCss);
     Object.defineProperty(navigator, "onLine", { configurable: true, value: false });

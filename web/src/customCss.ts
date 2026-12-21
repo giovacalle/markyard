@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import {
   type CachedCustomCss,
-  customCssCacheToken,
+  localCacheToken,
   hasCachedCustomCssMarker,
   readCachedCustomCss,
   writeCachedCustomCss,
@@ -237,7 +237,7 @@ export async function bootCustomCss(timeoutMs = BOOT_TIMEOUT_MS): Promise<void> 
   if (customCssDisabledByQuery() || !getSettings().customCss) {
     return;
   }
-  const token = customCssCacheToken();
+  const token = localCacheToken();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cached: CachedCustomCss | undefined;
   try {
@@ -254,7 +254,7 @@ export async function bootCustomCss(timeoutMs = BOOT_TIMEOUT_MS): Promise<void> 
   }
   if (
     cached === undefined ||
-    token !== customCssCacheToken() ||
+    token !== localCacheToken() ||
     customCssDisabledByQuery() ||
     !getSettings().customCss
   ) {
@@ -313,8 +313,8 @@ export function useCustomCss({
     signedOut,
     enabled,
     folderPath: settings.stylesFolder,
-    getRunToken: customCssCacheToken,
-    isRunTokenCurrent: (token) => token === customCssCacheToken(),
+    getRunToken: localCacheToken,
+    isRunTokenCurrent: (token) => token === localCacheToken(),
     onReset: () => {
       setCustomCss("");
       setCustomCssLoadedNotes([]);

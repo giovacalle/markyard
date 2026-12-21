@@ -443,6 +443,61 @@ describe("loadFolderChildren", () => {
       data: fresh,
     });
   });
+
+  it("does not write a listing to IndexedDB when the local cache was cleared while it was in flight", async () => {
+    let release: (() => void) | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({ nodes: [node("secret-id", "Secret")] });
+      }),
+    );
+    const client = makeClient();
+
+    // No caller signal, so nothing cancels the request at sign out.
+    const loading = loadFolderChildren(client, ROOT.id);
+    await vi.waitFor(() => {
+      expect(release).not.toBeNull();
+    });
+    await clearLocalCache();
+
+    release!();
+    await loading;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await readAllCachedFolders()).toEqual([]);
+  });
+
+  it("does not write a templates listing abandoned at sign out to IndexedDB", async () => {
+    let release: (() => void) | null = null;
+    server.use(
+      http.get("/api/folders/root-id/children", async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return HttpResponse.json({ nodes: [node("templates-id", "Templates")] });
+      }),
+    );
+    const client = makeClient();
+
+    const controller = new AbortController();
+    const reading = readTemplates(client, controller.signal);
+    await vi.waitFor(() => {
+      expect(release).not.toBeNull();
+    });
+    // The dialog closes at sign out: it stops waiting, but the shared listing keeps going.
+    controller.abort();
+    await reading.catch(() => undefined);
+    await clearLocalCache();
+
+    release!();
+    await vi.waitFor(() => {
+      expect(client.getQueryState(childrenKey(ROOT.id))?.fetchStatus).toBe("idle");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await readAllCachedFolders()).toEqual([]);
+  });
 });
 
 describe("resolveVaultFolder shared root refresh", () => {

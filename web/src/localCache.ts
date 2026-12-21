@@ -110,11 +110,14 @@ const ACCOUNT_SCOPED_META_KEYS = [
   "claimReleases",
 ] as const;
 
-let customCssCacheGeneration = 0;
+let localCacheGeneration = 0;
 
-/** Monotonic generation token bumped on local/vault cache clears and account switches. */
-export function customCssCacheToken(): number {
-  return customCssCacheGeneration;
+/**
+ * Monotonic generation token bumped on local/vault cache clears and account switches. Async
+ * writers capture it before their work starts and drop the write when it changed meanwhile.
+ */
+export function localCacheToken(): number {
+  return localCacheGeneration;
 }
 
 // Synchronous hint that IndexedDB holds non-empty custom CSS, so boot awaits the cache only
@@ -349,12 +352,12 @@ export function writeCachedCustomCss(
   row: { css: string; notes: readonly string[]; updatedAt?: number },
   token: number,
 ): Promise<void> {
-  if (token !== customCssCacheGeneration) {
+  if (token !== localCacheGeneration) {
     return Promise.resolve();
   }
   return safe(async (db) => {
     await db.transaction("rw", db.meta, async () => {
-      if (token !== customCssCacheGeneration) {
+      if (token !== localCacheGeneration) {
         return;
       }
       await db.meta.put({
@@ -364,7 +367,7 @@ export function writeCachedCustomCss(
         updatedAt: row.updatedAt ?? Date.now(),
       });
     });
-    if (token === customCssCacheGeneration) {
+    if (token === localCacheGeneration) {
       setCustomCssMarker(row.css.length > 0);
     }
   }, undefined);
@@ -492,7 +495,7 @@ export function writeCachedSession(
     return db.transaction("rw", [db.meta, db.folders, db.files, db.outbox, db.ops], async () => {
       const existing = (await db.meta.get("account")) as CachedAccount | undefined;
       if (existing !== undefined && existing.email !== email) {
-        customCssCacheGeneration += 1;
+        localCacheGeneration += 1;
         setCustomCssMarker(false);
         clearCloudStateStamp();
         resetSettings();
@@ -547,9 +550,25 @@ export function readCachedFilesByIds(fileIds: readonly string[]): Promise<Cached
   );
 }
 
-export function writeCachedFolder(folderId: string, nodes: DriveNode[]): Promise<void> {
+/**
+ * Stores `folderId`'s listing. With a `token` from `localCacheToken()`, skips the write when the
+ * local cache was cleared since the token was taken (e.g. a Drive listing finishing after sign out).
+ */
+export function writeCachedFolder(
+  folderId: string,
+  nodes: DriveNode[],
+  token?: number,
+): Promise<void> {
+  if (token !== undefined && token !== localCacheGeneration) {
+    return Promise.resolve();
+  }
   return safe(async (db) => {
-    await db.folders.put({ folderId, nodes, updatedAt: Date.now() });
+    await db.transaction("rw", db.folders, async () => {
+      if (token !== undefined && token !== localCacheGeneration) {
+        return;
+      }
+      await db.folders.put({ folderId, nodes, updatedAt: Date.now() });
+    });
   }, undefined);
 }
 
@@ -933,7 +952,7 @@ export function discardPendingWrite(
  * cloud's state.
  */
 export function clearVaultCache(): Promise<void> {
-  customCssCacheGeneration += 1;
+  localCacheGeneration += 1;
   setCustomCssMarker(false);
   clearCloudStateStamp();
   return safe(async (db) => {
@@ -953,7 +972,7 @@ export function clearVaultCache(): Promise<void> {
 
 /** Empties the local note cache, and deletes the attachment images cached on this device. */
 export function clearLocalCache(): Promise<void> {
-  customCssCacheGeneration += 1;
+  localCacheGeneration += 1;
   setCustomCssMarker(false);
   clearCloudStateStamp();
   void clearCachedImages();
