@@ -906,6 +906,7 @@ describe("local-first structural vault operations (App integration)", () => {
     });
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("preserves db.ops and local cache on 401 when structural ops are queued", async () => {
     mockSignedInVault([node("doc-1", "keep.md", "markdown")]);
     const first = render(<App />);

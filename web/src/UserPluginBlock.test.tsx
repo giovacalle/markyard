@@ -926,7 +926,7 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container, unmount } = render(
+    const { container } = render(
       <EditablePreview initial={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
     );
     const iframe = container.querySelector("iframe")!;
@@ -954,9 +954,10 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
       rev: 2,
       source: "",
     });
-    unmount();
+  });
 
-    // Missing trailing newline on CRLF note preserves "\r\n".
+  it("preserves CRLF line endings when a proposal lacks a trailing newline", () => {
+    setUserPluginCatalogForTests({ entries: [makeRewritePluginEntry()], loaded: true });
     const onRewriteCrlf = vi.fn();
     const crlfView = render(
       <Preview text={"```counter\r\n1\r\n```\r\n"} onRewriteNote={onRewriteCrlf} />,
@@ -1058,12 +1059,12 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteNote).toHaveBeenCalledWith("Intro edited remotely\n\n```counter\n2\n```\n");
   });
 
-  it("drops malformed proposals, proposals from other iframes, source-only plugins, and read-only notes", () => {
+  it("drops malformed proposals and proposals from other iframes", () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container, unmount } = render(
+    const { container } = render(
       <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
     );
     const iframe = container.querySelector("iframe")!;
@@ -1101,8 +1102,10 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
       alienIframe.remove();
     }
     expect(onRewriteNote).not.toHaveBeenCalled();
-    unmount();
+  });
 
+  it("drops proposals from a read-only note", () => {
+    setUserPluginCatalogForTests({ entries: [makeRewritePluginEntry()], loaded: true });
     // Read-only note (no onRewriteNote).
     const readOnlyView = render(<Preview text={"```counter\n1\n```\n"} />);
     const roFrame = readOnlyView.container.querySelector("iframe")!;
@@ -1112,9 +1115,9 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     roSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
     roSandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
     expect(roFrame).not.toHaveAttribute("hidden");
-    readOnlyView.unmount();
+  });
 
-    // Plugin without rewrite-own-fence capability.
+  it("drops proposals from a plugin without the rewrite-own-fence capability", () => {
     const sourceOnly = makeRewritePluginEntry({
       hash: HASH_C,
       manifest: {

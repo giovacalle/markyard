@@ -87,6 +87,7 @@ async function enterEditor(): Promise<HTMLElement> {
 }
 
 describe("local IndexedDB read cache (Dexie)", () => {
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("opens cached dashboard, tree, and notes immediately when offline", async () => {
     server.use(
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
@@ -233,6 +234,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     expect(within(editor).getByRole("status")).toHaveTextContent("Unsaved changes");
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("updates IndexedDB after saving and creating a note", async () => {
     server.use(
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
@@ -294,6 +296,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     ).toBeInTheDocument();
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("clears IndexedDB on sign out and when the session ends (401)", async () => {
     await writeCachedSession("owner@example.com");
     await writeCachedRoot(node("root-id", "Notes", "folder"));
@@ -428,6 +431,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     expect((await readCachedAccount())?.name).toBeUndefined();
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("renders relative attachment images and broken-ref reasons offline after a reload", async () => {
     const noteText = [
       "![Relative Pixel](../_attachments/pixel.png)",
@@ -555,7 +559,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     expect(await readCachedVaultIndex()).toBeUndefined();
   });
 
-  it("shows an unavailable reason instead of staying pending when the vault index fails and nothing is cached", async () => {
+  async function seedOfflineImageNote() {
     await writeCachedSession("owner@example.com");
     await writeCachedRoot(node("root-id", "Vault", "folder"));
     await writeCachedFolder("root-id", [node("notes-id", "Notes", "folder")]);
@@ -579,7 +583,11 @@ describe("local IndexedDB read cache (Dexie)", () => {
     );
 
     history.replaceState(null, "", "/?file=img-note");
-    const rendered = render(<App />);
+  }
+
+  it("shows an unavailable reason instead of staying pending when the vault index fails and nothing is cached", async () => {
+    await seedOfflineImageNote();
+    render(<App />);
     const preview = await screen.findByRole("region", { name: "Preview" });
 
     await vi.waitFor(() => {
@@ -590,9 +598,10 @@ describe("local IndexedDB read cache (Dexie)", () => {
     const legacy = within(preview).getByRole("img", { name: "Legacy Pixel" });
     expect(legacy.tagName).toBe("IMG");
     expect(legacy).toHaveAttribute("src", "/api/files/img-pixel/blob");
-    rendered.unmount();
+  });
 
-    // Also verify when React Query pauses the query offline (`navigator.onLine === false`).
+  it("shows the unavailable reason when React Query pauses the vault index offline", async () => {
+    await seedOfflineImageNote();
     onlineManager.setOnline(false);
     try {
       render(<App />);
@@ -609,6 +618,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     }
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("keeps note-relative images resolving offline after an online folder rename and reload", async () => {
     const noteText = "![X](img/x.png)\n";
     let vaultIndexFetches = 0;

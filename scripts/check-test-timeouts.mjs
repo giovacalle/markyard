@@ -2,6 +2,13 @@
 // `find*` timeout hides a timing dependency instead of fixing it (see `CODING_STANDARDS.md`):
 // the fix is fake timers or awaiting the state the assertion needs.
 //
+// Per `it(` / `test(` block it also fails on:
+// - Wait budget: literal real-time waits (`settle(<N>)`, `setTimeout(<fn>, <N>)`, `timeout: <N>`)
+//   adding up past 2000 ms, or `settle(` called more than once.
+// - Remounts: `render(<App` twice, or `render(` again after `unmount()`. One mount per test.
+// A block runs from its start line to the line before the next code line indented at or left of
+// it (prettier layout). A marker on the line directly above the block's start line allows both.
+//
 // Usage: node scripts/check-test-timeouts.mjs [dir]
 // Defaults to `<repo>/web/src`. Scans `*.test.[cm]?[jt]sx?` files only.
 //
@@ -21,6 +28,11 @@
 // - Computed keys (`{ [key]: 3000 }`) and options built at runtime are not caught (fail-open).
 // - A positional timeout such as `it(name, fn, 5000)` is out of scope.
 // - Any `timeout` key is flagged, including ones unrelated to `waitFor` / `find*` (fail-closed).
+// - Block rules count only numeric literals, once each: waits in loops, through constants or
+//   helpers, remounts through `cleanup()` without a second `<App`, or a render before the
+//   `unmount()` in a loop body are not caught (fail-open).
+// - A multi-line template string with a line left of `it(` ends the block early, and the arrow
+//   form `setTimeout(() => r(), N)` is not counted (fail-open).
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
@@ -28,6 +40,16 @@ import { basename, relative, resolve } from "node:path";
 const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 const TIMEOUT_KEY_RE = /(?<![\w$.])timeout\s*[:,}]|["'`]timeout["'`]\s*:/;
 const MARKER_RE = /^\/\/\s*test-timeout-allowed:(.*)$/;
+const MAX_WAIT_MS = 2000;
+const TEST_BLOCK_RE = /^\s*(?:it|test)(?:\.[\w$]+)*\s*\(/;
+const NUM = "(\\d[\\d_]*)";
+const SETTLE_CALL_RE = /(?<![\w$.])settle\(/g;
+const SETTLE_RE = new RegExp(`(?<![\\w$.])settle\\(\\s*${NUM}\\s*\\)`, "g");
+const SET_TIMEOUT_RE = new RegExp(`(?<![\\w$.])setTimeout\\(\\s*[\\w$]+\\s*,\\s*${NUM}\\s*\\)`, "g");
+const TIMEOUT_MS_RE = new RegExp(`(?<![\\w$.])timeout\\s*:\\s*${NUM}(?![\\w$.])`, "g");
+const RENDER_APP_RE = /(?<![\w$.])render\(\s*<App\b/g;
+const RENDER_RE = /(?<![\w$.])render\(/;
+const UNMOUNT_RE = /(?<![\w$])unmount\(\)/;
 
 const targetDir = process.argv[2]
   ? resolve(process.argv[2])
@@ -62,59 +84,111 @@ if (files.length === 0) {
 const findings = [];
 let allowed = 0;
 
-for (const fullPath of files) {
-  const where = (i) => `${relative(process.cwd(), fullPath)}:${i + 1}`;
-  const lines = readFileSync(fullPath, "utf8").split(/\r?\n/);
+/**
+ * Splits a file into per-line code text with comments removed. A comment-only line yields `""`;
+ * `markers[i]` is the marker reason on line `i` (`""` for a marker without a reason), else `null`.
+ */
+function stripComments(lines) {
+  const code = [];
+  const markers = [];
   let inBlock = false;
-  // Index of the marker on the previous line, or -1.
-  let pendingMarker = -1;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
+  for (const line of lines) {
     const trimmed = line.trim();
-    const markerAbove = pendingMarker;
-    pendingMarker = -1;
-    let textToCheck;
-
+    let text;
+    let marker = null;
     if (inBlock) {
       const closeIdx = line.indexOf("*/");
-      if (closeIdx === -1) continue;
-      inBlock = false;
-      textToCheck = line.slice(closeIdx + 2);
+      if (closeIdx !== -1) inBlock = false;
+      text = closeIdx === -1 ? "" : line.slice(closeIdx + 2);
     } else if (trimmed.startsWith("//")) {
-      const marker = MARKER_RE.exec(trimmed);
-      if (marker) {
-        if (marker[1].trim() === "") {
-          findings.push(`${where(i)}: test-timeout-allowed marker without a reason`);
-        } else {
-          pendingMarker = i;
-        }
-      }
-      if (markerAbove !== -1) {
-        findings.push(`${where(markerAbove)}: test-timeout-allowed marker with no timeout below`);
-      }
-      continue;
+      const match = MARKER_RE.exec(trimmed);
+      if (match) marker = match[1].trim();
+      text = "";
     } else if (trimmed.startsWith("/*")) {
       const closeIdx = trimmed.indexOf("*/", 2);
       if (closeIdx === -1) inBlock = true;
-      textToCheck = closeIdx === -1 ? "" : trimmed.slice(closeIdx + 2);
+      text = closeIdx === -1 ? "" : trimmed.slice(closeIdx + 2);
     } else {
-      textToCheck = line;
+      text = line;
+    }
+    code.push(text);
+    markers.push(marker);
+  }
+  return { code, markers };
+}
+
+const indentOf = (line) => /^\s*/.exec(line)[0].length;
+const sumMatches = (text, re) => {
+  let total = 0;
+  for (const match of text.matchAll(re)) total += Number(match[1].replaceAll("_", ""));
+  return total;
+};
+const countMatches = (text, re) => [...text.matchAll(re)].length;
+
+/**
+ * Returns, per `it(` / `test(` start line, the budget and remount findings of its block. A block
+ * runs from its start line to the line before the next code line indented at or left of it.
+ */
+function blockFindings(code) {
+  const found = new Map();
+  for (let i = 0; i < code.length; i += 1) {
+    if (!TEST_BLOCK_RE.test(code[i])) continue;
+    const startIndent = indentOf(code[i]);
+    let end = i + 1;
+    while (end < code.length && (code[end].trim() === "" || indentOf(code[end]) > startIndent)) {
+      end += 1;
+    }
+    const body = code.slice(i, end).join("\n");
+    const messages = [];
+
+    const waitMs =
+      sumMatches(body, SETTLE_RE) + sumMatches(body, SET_TIMEOUT_RE) + sumMatches(body, TIMEOUT_MS_RE);
+    const settles = countMatches(body, SETTLE_CALL_RE);
+    if (waitMs > MAX_WAIT_MS) {
+      messages.push(`test wait budget: ${waitMs} ms of real-time waits (max ${MAX_WAIT_MS} ms)`);
+    }
+    if (settles > 1) {
+      messages.push(`test wait budget: calls settle( ${settles} times (max 1)`);
     }
 
-    if (TIMEOUT_KEY_RE.test(textToCheck)) {
-      if (markerAbove !== -1) {
+    const unmountAt = body.search(UNMOUNT_RE);
+    const rendersAfterUnmount = unmountAt !== -1 && RENDER_RE.test(body.slice(unmountAt));
+    if (countMatches(body, RENDER_APP_RE) > 1 || rendersAfterUnmount) {
+      messages.push("test mounts more than once: split it, one mount per test");
+    }
+
+    if (messages.length > 0) found.set(i, messages);
+  }
+  return found;
+}
+
+for (const fullPath of files) {
+  const where = (i) => `${relative(process.cwd(), fullPath)}:${i + 1}`;
+  const lines = readFileSync(fullPath, "utf8").split(/\r?\n/);
+  const { code, markers } = stripComments(lines);
+  const blocks = blockFindings(code);
+  const hasMarker = (i) => i >= 0 && i < markers.length && Boolean(markers[i]);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (markers[i] === "") {
+      findings.push(`${where(i)}: test-timeout-allowed marker without a reason`);
+    }
+    const messages = [...(blocks.get(i) ?? [])];
+    if (TIMEOUT_KEY_RE.test(code[i])) messages.unshift(`explicit test timeout: ${lines[i].trim()}`);
+
+    if (hasMarker(i - 1)) {
+      if (messages.length > 0) {
         allowed += 1;
       } else {
-        findings.push(`${where(i)}: explicit test timeout: ${trimmed}`);
+        findings.push(`${where(i - 1)}: test-timeout-allowed marker with no timeout below`);
       }
-    } else if (markerAbove !== -1) {
-      findings.push(`${where(markerAbove)}: test-timeout-allowed marker with no timeout below`);
+    } else {
+      for (const message of messages) findings.push(`${where(i)}: ${message}`);
     }
   }
 
-  if (pendingMarker !== -1) {
-    findings.push(`${where(pendingMarker)}: test-timeout-allowed marker with no timeout below`);
+  if (hasMarker(lines.length - 1)) {
+    findings.push(`${where(lines.length - 1)}: test-timeout-allowed marker with no timeout below`);
   }
 }
 

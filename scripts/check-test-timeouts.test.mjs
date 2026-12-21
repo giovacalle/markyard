@@ -117,4 +117,105 @@ describe("check-test-timeouts", () => {
     const dir = fixture("t7-empty", { "prod.ts": ["export {};"] });
     assert.equal(runChecker([dir]).status, 2);
   });
+
+  it("T8: flags a test block whose real-time waits add up past 2000 ms or that settles twice", () => {
+    const dir = fixture("t8-budget-bad", {
+      "budget.test.tsx": [
+        'it("x", async () => { await settle(1300); await settle(1300); });',
+        'it("two small settles", async () => { await settle(10); await settle(10); });',
+        'describe("group", () => {',
+        '  test("slow", async () => {',
+        "    await new Promise((r) => setTimeout(r, 1_200));",
+        "    await act(async () => {",
+        "      await new Promise((resolve) => setTimeout(resolve, 900));",
+        "    });",
+        "  });",
+        "});",
+      ],
+    });
+
+    const res = runChecker([dir]);
+    assert.equal(res.status, 1, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    assert.match(res.stderr, /budget\.test\.tsx:1: .*2600 ms/);
+    assert.match(res.stderr, /budget\.test\.tsx:2: .*settle\( 2 times/);
+    assert.match(res.stderr, /budget\.test\.tsx:4: .*2100 ms/);
+  });
+
+  it("T9: accepts test blocks within the wait budget, counting each block on its own", () => {
+    const dir = fixture("t9-budget-ok", {
+      "budget.test.tsx": [
+        'it("x", async () => { await settle(1300); });',
+        'it("y", async () => {',
+        "  await new Promise((r) => setTimeout(r, 1500));",
+        "  // await settle(5000);",
+        "  vi.advanceTimersByTime(60_000);",
+        "});",
+        'it("z", async () => {',
+        "  await new Promise((r) => setTimeout(r, 1500));",
+        "});",
+      ],
+    });
+
+    const res = runChecker([dir]);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+  });
+
+  it("T10: flags a test block that renders <App twice or renders again after unmount()", () => {
+    const dir = fixture("t10-remount-bad", {
+      "remount.test.tsx": [
+        'it("x", async () => { const { unmount } = render(<App />); unmount(); render(<App />); });',
+        'it("reopen", async () => {',
+        "  const first = render(<Widget />);",
+        "  first.unmount();",
+        "  render(<Widget />);",
+        "});",
+      ],
+    });
+
+    const res = runChecker([dir]);
+    assert.equal(res.status, 1, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    assert.match(res.stderr, /remount\.test\.tsx:1: .*mounts more than once/);
+    assert.match(res.stderr, /remount\.test\.tsx:2: .*mounts more than once/);
+  });
+
+  it("T11: accepts a single mount, and an unmount with no render after it", () => {
+    const dir = fixture("t11-remount-ok", {
+      "remount.test.tsx": [
+        'it("x", async () => { render(<App />); });',
+        'it("y", async () => {',
+        "  const { unmount, rerender } = render(<App />);",
+        "  rerender(<App />);",
+        "  unmount();",
+        "});",
+        'it("z", async () => {',
+        "  render(<App />);",
+        "});",
+      ],
+    });
+
+    const res = runChecker([dir]);
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+  });
+
+  it("T12: a reasoned marker above the test line allows its budget and remount findings", () => {
+    const dir = fixture("t12-block-allowed", {
+      "allowed.test.tsx": [
+        "// test-timeout-allowed: measures a real 2.5 s backoff",
+        'it("x", async () => { await settle(1300); await settle(1300); });',
+        "// test-timeout-allowed: simulates a cold reopen from the local cache",
+        'it("reopen", async () => {',
+        "  const first = render(<App />);",
+        "  first.unmount();",
+        "  render(<App />);",
+        "});",
+        "// test-timeout-allowed: stale, the block below is fine",
+        'it("fine", async () => { render(<App />); });',
+      ],
+    });
+
+    const res = runChecker([dir]);
+    assert.equal(res.status, 1, `stdout: ${res.stdout}\nstderr: ${res.stderr}`);
+    assert.match(res.stderr, /allowed\.test\.tsx:9: .*no timeout below/);
+    assert.doesNotMatch(res.stderr, /allowed\.test\.tsx:[1-8]:/);
+  });
 });

@@ -142,14 +142,14 @@ describe("Editor inline query previews integration", () => {
     );
   });
 
-  it("disables checkboxes when onToggleTask is omitted (read-only) and never hangs when QueryClientProvider is absent", async () => {
+  it("disables checkboxes when onToggleTask is omitted (read-only)", async () => {
     const doc = "# Note\n\n```query\ntype: tasks\nwhere: NOT done\n```\n";
     const { queryClient, pkm, syncQueue, enqueueSave } = setupEditorVault(
       [{ id: "n-1", name: "Note.md", text: `${doc}\n- [ ] Read only task\n` }],
       "n-1",
     );
 
-    const { getByTestId, unmount } = render(
+    const { getByTestId } = render(
       <QueryClientProvider client={queryClient}>
         <SyncQueueContext.Provider value={syncQueue}>
           <PkmContext.Provider value={pkm}>
@@ -169,8 +169,10 @@ describe("Editor inline query previews integration", () => {
     });
     fireEvent.click(within(view.dom).getByRole("checkbox", { name: "Read only task" }));
     expect(enqueueSave).not.toHaveBeenCalled();
-    unmount();
+  });
 
+  it("never hangs on a tasks query when QueryClientProvider is absent", () => {
+    const doc = "# Note\n\n```query\ntype: tasks\nwhere: NOT done\n```\n";
     // Standalone <Editor /> without QueryClientProvider falls back to empty docs instead of "Running query…".
     const standalone = render(<Editor initialText={doc} onChange={vi.fn()} />);
     const standaloneView = getShadowView(standalone.getByTestId("editor-host"));
@@ -637,7 +639,7 @@ describe("Editor inline query previews integration", () => {
     );
   });
 
-  it("numbers boards like Preview when a blockquote or list closes an unclosed query fence", async () => {
+  function unclosedFenceBoards() {
     const body = (value: string, prefix: string) =>
       `${prefix}where: status = ${value}\n${prefix}view: board(status: ${value})\n`;
     const closed = (value: string) => `\`\`\`query\n${body(value, "")}\`\`\`\n`;
@@ -660,7 +662,11 @@ describe("Editor inline query previews integration", () => {
           board.getAttribute("aria-label"),
           within(board).getAllByRole("region")[0].getAttribute("aria-label"),
         ]);
+    return { doc, queryClient, pkm, syncQueue, boardNames };
+  }
 
+  it("numbers Preview boards when a blockquote or list closes an unclosed query fence", async () => {
+    const { doc, queryClient, pkm, syncQueue, boardNames } = unclosedFenceBoards();
     const preview = render(
       <QueryClientProvider client={queryClient}>
         <SyncQueueContext.Provider value={syncQueue}>
@@ -678,8 +684,10 @@ describe("Editor inline query previews integration", () => {
         ["Query board 4", "delta"],
       ]),
     );
-    preview.unmount();
+  });
 
+  it("numbers editor boards like Preview when a blockquote or list closes an unclosed query fence", async () => {
+    const { doc, queryClient, pkm, syncQueue, boardNames } = unclosedFenceBoards();
     const { getByTestId } = render(
       <QueryClientProvider client={queryClient}>
         <SyncQueueContext.Provider value={syncQueue}>
@@ -805,8 +813,7 @@ describe("Editor inline query previews integration", () => {
     });
   });
 
-  it("shares one vault-documents subscription across widgets, skips scans when hidden, and keeps docs across fence round-trip", async () => {
-    readVaultDocumentsSpy.mockClear();
+  function dashboardVault() {
     const doc = [
       "# Dashboard",
       "",
@@ -820,12 +827,18 @@ describe("Editor inline query previews integration", () => {
       "",
     ].join("\n");
 
-    const { queryClient, pkm, syncQueue } = setupEditorVault(
-      [{ id: "n-dash", name: "Dashboard.md", text: `${doc}\n- [ ] Ship\n` }],
-      "n-dash",
-    );
+    return {
+      doc,
+      ...setupEditorVault(
+        [{ id: "n-dash", name: "Dashboard.md", text: `${doc}\n- [ ] Ship\n` }],
+        "n-dash",
+      ),
+    };
+  }
 
-    // Hidden editor with query blocks makes zero vault scans.
+  it("makes zero vault scans for a hidden editor with query blocks", () => {
+    const { doc, queryClient, pkm, syncQueue } = dashboardVault();
+    readVaultDocumentsSpy.mockClear();
     const hidden = render(
       <QueryClientProvider client={queryClient}>
         <SyncQueueContext.Provider value={syncQueue}>
@@ -840,9 +853,10 @@ describe("Editor inline query previews integration", () => {
       ensureSyntaxTree(hiddenView.view.state, hiddenView.view.state.doc.length, 5_000);
     });
     expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(0);
-    hidden.unmount();
+  });
 
-    // Two query blocks mount under one provider -> exactly one scan.
+  it("shares one vault-documents scan across two query blocks under one provider", async () => {
+    const { doc, queryClient, pkm, syncQueue } = dashboardVault();
     readVaultDocumentsSpy.mockClear();
     const multi = render(
       <QueryClientProvider client={queryClient}>
@@ -863,8 +877,9 @@ describe("Editor inline query previews integration", () => {
       ).toBeGreaterThanOrEqual(2);
     });
     expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(1);
-    multi.unmount();
+  });
 
+  it("keeps vault docs across a closing-fence round-trip with no re-scan", async () => {
     // Closing-fence round-trip: slot drops to 0 while hasQueryFence stays true, then restores with no re-scan or "Running query…" flash.
     const singleDoc = "# One\n\n```query\ntype: notes\n```\n";
     const {
@@ -913,16 +928,17 @@ describe("Editor inline query previews integration", () => {
     expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("handles links with and without PkmContext, count view, and collapsed alert vs live status error roles", async () => {
-    const notes = [
-      { id: "n-alpha", name: "Alpha.md", text: "---\nstatus: active\n---\n- [ ] One\n- [ ] Two\n" },
-      { id: "n-beta", name: "Beta.md", text: "- [ ] Three\n" },
-    ];
-    const { queryClient, pkm, openNote, syncQueue } = setupEditorVault(notes, "n-alpha");
+  const linkNotes = [
+    { id: "n-alpha", name: "Alpha.md", text: "---\nstatus: active\n---\n- [ ] One\n- [ ] Two\n" },
+    { id: "n-beta", name: "Beta.md", text: "- [ ] Three\n" },
+  ];
+
+  it("renders the count view and opens linked notes through PkmContext", async () => {
+    const { queryClient, pkm, openNote, syncQueue } = setupEditorVault(linkNotes, "n-alpha");
 
     const countAndList =
       "Top\n\n```query\ntype: tasks\nlimit: 1\nview: count\n```\n\n```query\nview: list\n```\n";
-    const { getByTestId, unmount } = render(
+    const { getByTestId } = render(
       <QueryClientProvider client={queryClient}>
         <SyncQueueContext.Provider value={syncQueue}>
           <PkmContext.Provider value={pkm}>
@@ -943,9 +959,10 @@ describe("Editor inline query previews integration", () => {
 
     fireEvent.click(within(view.dom).getByRole("link", { name: "Alpha" }));
     expect(openNote).toHaveBeenCalledWith("n-alpha");
-    unmount();
+  });
 
-    // Without PkmContext, note titles render as plain spans (not links).
+  it("renders note titles as plain text without PkmContext", async () => {
+    const { queryClient } = setupEditorVault(linkNotes, "n-alpha");
     const noPkm = render(
       <QueryClientProvider client={queryClient}>
         <Editor initialText={"Top\n\n```query\nview: list\n```\n"} onChange={vi.fn()} />
@@ -959,8 +976,10 @@ describe("Editor inline query previews integration", () => {
       expect(within(noPkmView.view.dom).getByText("Alpha")).toBeInTheDocument();
     });
     expect(within(noPkmView.view.dom).queryByRole("link", { name: "Alpha" })).toBeNull();
-    noPkm.unmount();
+  });
 
+  it("uses an alert role for a collapsed parse error and a status role while editing it", () => {
+    const { queryClient } = setupEditorVault(linkNotes, "n-alpha");
     // Collapsed parse error uses role="alert"; live parse error uses role="status".
     const invalid = "Top\n\n```query\nselect: *\n```\n";
     const errRender = render(
