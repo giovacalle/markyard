@@ -461,7 +461,7 @@ function collapsedScalars(properties: readonly EditableFrontmatterProperty[]): s
 }
 
 /**
- * Inline editable YAML frontmatter panel rendered below the Editor formatting toolbar.
+ * Inline editable YAML frontmatter panel rendered above the CodeMirror editor surface.
  * Supports Visual property editing (tags, booleans, lists, scalars, non-destructive complex YAML)
  * and a local toggle to Raw YAML mode in CodeMirror.
  */

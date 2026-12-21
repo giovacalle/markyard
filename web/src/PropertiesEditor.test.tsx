@@ -143,7 +143,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     expect(within(toggle).getByText("#test")).toBeInTheDocument();
   });
 
-  it("hides PropertiesBar in Edit mode, places PropertiesEditor below toolbar, and edits body-only in Visual mode", async () => {
+  it("hides PropertiesBar in Edit mode, places PropertiesEditor in the canvas below the header toolbar, and edits body-only in Visual mode", async () => {
     setupNote("---\nstatus: ready\ntags: [test]\n---\n\n# Body\n\nParagraph.\n");
     render(<App />);
 
@@ -157,16 +157,18 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
 
-    // Zero duplicate `<details aria-label="Properties">` above toolbar.
+    // Zero duplicate `<details aria-label="Properties">` in Edit mode.
     expect(editor.querySelector("details[aria-label='Properties']")).toBeNull();
 
+    // The toolbar is the note header's formatting row; PropertiesEditor leads the canvas.
     const toolbar = within(editor).getByRole("toolbar", { name: "Markdown formatting" });
     const propsEditor = editor.querySelector<HTMLElement>("[data-properties-editor]")!;
     const editorHost = within(editor).getByTestId("editor-host");
+    const canvas = within(editor).getByTestId("editor-canvas");
     expect(propsEditor).not.toBeNull();
-    expect(
-      toolbar.compareDocumentPosition(propsEditor) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(editor.querySelector('[data-region="note-header"]')).toContainElement(toolbar);
+    expect(canvas).not.toContainElement(toolbar);
+    expect(canvas).toContainElement(propsEditor);
     expect(
       propsEditor.compareDocumentPosition(editorHost) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();

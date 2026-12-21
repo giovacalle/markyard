@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { useState } from "react";
 import { MAX_ATTACHMENT_BYTES, type UploadedAttachment } from "./api";
 import { relativeReference, resolveAttachmentRef } from "./attachmentResolver";
 import { Editor } from "./components/Editor";
@@ -26,9 +27,20 @@ afterAll(() => {
   server.close();
 });
 
+/** Renders the editor with a stand-in for the note header row its formatting toolbar renders into. */
+function EditorWithToolbarRow(props: Parameters<typeof Editor>[0]) {
+  const [row, setRow] = useState<HTMLDivElement | null>(null);
+  return (
+    <>
+      <div ref={setRow} />
+      <Editor {...props} toolbarContainer={row} />
+    </>
+  );
+}
+
 function mountEditor(initialText: string) {
   const onChange = vi.fn<(text: string) => void>();
-  const result = render(<Editor initialText={initialText} onChange={onChange} />);
+  const result = render(<EditorWithToolbarRow initialText={initialText} onChange={onChange} />);
   const textbox = result
     .getByTestId("editor-host")
     .shadowRoot?.querySelector<HTMLElement>('[role="textbox"]');

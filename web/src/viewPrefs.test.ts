@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   getViewPrefs,
   resetViewPrefs,
@@ -10,13 +10,14 @@ import {
 } from "./viewPrefs";
 
 describe("view preferences", () => {
-  it("defaults every mode to off", () => {
+  it("defaults every mode to off and the formatting toolbar open on a wide screen", () => {
     expect(getViewPrefs()).toEqual({
       readOnly: false,
       focusMode: false,
       typewriterMode: false,
       infoDrawerOpen: false,
       treeSortDesc: false,
+      formattingToolbarOpen: true,
     });
   });
 
@@ -39,6 +40,68 @@ describe("view preferences", () => {
       typewriterMode: true,
       infoDrawerOpen: false,
       treeSortDesc: true,
+      formattingToolbarOpen: true,
+    });
+  });
+
+  describe("formatting toolbar", () => {
+    const originalMatchMedia = window.matchMedia;
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    function stubNarrow(): void {
+      window.matchMedia = ((query: string) => ({
+        matches: query === "(max-width: 47.99rem)",
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+    }
+
+    it("defaults closed below md", () => {
+      stubNarrow();
+      resetViewPrefs();
+      expect(getViewPrefs().formattingToolbarOpen).toBe(false);
+    });
+
+    it("defaults open when matchMedia is unavailable", () => {
+      // @ts-expect-error -- simulate an environment without matchMedia
+      delete window.matchMedia;
+      resetViewPrefs();
+      expect(getViewPrefs().formattingToolbarOpen).toBe(true);
+    });
+
+    it("persists an explicit choice across reloads, whatever the viewport", () => {
+      setViewPref("formattingToolbarOpen", false);
+      expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "null")).toMatchObject({
+        formattingToolbarOpen: false,
+      });
+      resetViewPrefs();
+      expect(getViewPrefs().formattingToolbarOpen).toBe(false);
+
+      stubNarrow();
+      setViewPref("formattingToolbarOpen", true);
+      resetViewPrefs();
+      expect(getViewPrefs().formattingToolbarOpen).toBe(true);
+    });
+
+    it("keeps the viewport default when another preference is written", () => {
+      toggleViewPref("focusMode");
+      expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "null")).not.toHaveProperty(
+        "formattingToolbarOpen",
+      );
+      stubNarrow();
+      resetViewPrefs();
+      expect(getViewPrefs().formattingToolbarOpen).toBe(false);
+      toggleViewPref("focusMode");
+      expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "null")).not.toHaveProperty(
+        "formattingToolbarOpen",
+      );
     });
   });
 

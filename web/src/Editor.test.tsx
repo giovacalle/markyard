@@ -37,8 +37,19 @@ function installVisualViewport(): FakeVisualViewport {
   return viewport;
 }
 
+/** Stands in for the note header row DocumentView supplies as `toolbarContainer`. */
+function headerRow(): HTMLDivElement {
+  const row = document.createElement("div");
+  row.dataset.testid = "header-row";
+  document.body.append(row);
+  return row;
+}
+
 afterEach(() => {
   Reflect.deleteProperty(window, "visualViewport");
+  for (const row of document.querySelectorAll('[data-testid="header-row"]')) {
+    row.remove();
+  }
 });
 
 function paste(view: EditorView, text: string) {
@@ -78,16 +89,41 @@ describe("Editor", () => {
     expect(nodeNames).not.toContain("SetextHeading2");
   });
 
-  it("renders aboveEditor between the formatting toolbar and the editor host", () => {
+  it("renders the formatting toolbar into toolbarContainer and aboveEditor before the editor host", () => {
+    const row = headerRow();
     mountEditor("# Body", {
+      toolbarContainer: row,
       aboveEditor: <div data-testid="properties-slot">Properties slot</div>,
     });
     const toolbar = screen.getByRole("toolbar", { name: "Markdown formatting" });
     const slot = screen.getByTestId("properties-slot");
     const host = screen.getByTestId("editor-host");
 
-    expect(toolbar.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row).toContainElement(toolbar);
+    expect(host.parentElement).not.toContainElement(toolbar);
     expect(slot.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("renders no formatting toolbar without a toolbarContainer", () => {
+    mountEditor("# Body");
+    expect(screen.queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
+  });
+
+  it("keeps editor focus on formatting taps by cancelling pointerdown and mousedown", () => {
+    const row = headerRow();
+    const { view, onChange } = mountEditor("word", { toolbarContainer: row });
+    act(() => {
+      view.dispatch({ selection: { anchor: 0, head: 4 } });
+    });
+    const bold = within(row).getByRole("button", { name: "Bold" });
+    expect(fireEvent.pointerDown(bold)).toBe(false);
+    expect(fireEvent.mouseDown(bold)).toBe(false);
+    const focus = within(row).getByRole("button", { name: "Focus mode" });
+    expect(fireEvent.pointerDown(focus)).toBe(false);
+    expect(fireEvent.mouseDown(focus)).toBe(false);
+
+    fireEvent.click(bold);
+    expect(onChange).toHaveBeenLastCalledWith("**word**");
   });
 
   it("syncs buffer text without emitting onChange via editorRef.syncText", () => {
@@ -143,7 +179,7 @@ describe("Editor focus and typewriter modes", () => {
   });
 
   it("toggles Focus Mode from the toolbar and persists it", () => {
-    const { view } = mountEditor("a\n\nb");
+    const { view } = mountEditor("a\n\nb", { toolbarContainer: headerRow() });
     const button = screen.getByRole("button", { name: "Focus mode" });
     expect(button).toHaveAttribute("aria-pressed", "false");
     expect(button).toHaveAttribute("data-slot", "toggle");
@@ -161,7 +197,7 @@ describe("Editor focus and typewriter modes", () => {
   });
 
   it("scrolls the cursor line to the center on every edit while Typewriter Mode is on", () => {
-    const { view } = mountEditor("a\nb");
+    const { view } = mountEditor("a\nb", { toolbarContainer: headerRow() });
     const typing = () => view.state.update({ changes: { from: 0, insert: "x" } });
     expect(typing().effects).toHaveLength(0);
 

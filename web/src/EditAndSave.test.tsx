@@ -7,6 +7,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { clearLocalCache } from "./localCache";
+import { resetViewPrefs } from "./viewPrefs";
 
 const server = setupServer();
 
@@ -316,14 +317,25 @@ describe("edit and save", () => {
 
     const editor = await enterEditor();
     const view = await getEditorView(editor);
-    const toolbar = within(editor).getByRole("toolbar", { name: "Markdown formatting" });
+    const toolbar = await within(editor).findByRole("toolbar", { name: "Markdown formatting" });
 
-    // Wrap selected word in bold.
+    // The toolbar is the note header's second row, not part of the scroll area.
+    expect(editor.querySelector('[data-region="note-header"]')).toContainElement(toolbar);
+    expect(within(editor).getByTestId("editor-canvas")).not.toContainElement(toolbar);
+
+    // Wrap selected word in bold. Pressing a row button never ends the editing session.
     act(() => {
       view.dispatch({ selection: { anchor: 0, head: 5 } });
     });
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Bold" }));
+    const bold = within(toolbar).getByRole("button", { name: "Bold" });
+    fireEvent.mouseDown(bold);
+    fireEvent.click(bold);
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
     expect(view.state.doc.toString()).toBe("**hello** world\nitem");
+
+    // Neither does pressing a gap of the row.
+    fireEvent.mouseDown(toolbar.querySelector('[role="separator"]') ?? toolbar);
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
 
     // Prefix first line as Heading 1.
     fireEvent.click(within(toolbar).getByRole("button", { name: "Heading 1" }));
@@ -338,6 +350,90 @@ describe("edit and save", () => {
     expect(view.state.doc.toString()).toBe("# **hello** world\n- [ ] item");
 
     expect(within(editor).getByRole("status")).toHaveTextContent("Unsaved changes");
+  });
+
+  it("toggles the formatting row from the header chevron and keeps the choice across reloads", async () => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+    server.use(http.get("/api/files/:id/content", () => contentResponse("hello", '"etag-1"')));
+
+    render(<App />);
+    const editor = await enterEditor();
+    await getEditorView(editor);
+    const chevron = within(editor).getByRole("button", { name: "Show formatting toolbar" });
+    expect(chevron).toHaveAttribute("aria-expanded", "true");
+    expect(
+      await within(editor).findByRole("toolbar", { name: "Markdown formatting" }),
+    ).toBeInTheDocument();
+    expect(fireEvent.pointerDown(chevron)).toBe(false);
+    expect(fireEvent.mouseDown(chevron)).toBe(false);
+
+    fireEvent.click(chevron);
+    expect(chevron).toHaveAttribute("aria-expanded", "false");
+    expect(within(editor).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
+
+    // A reload reads the stored choice back.
+    act(() => resetViewPrefs());
+    expect(within(editor).getByRole("button", { name: "Show formatting toolbar" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(within(editor).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
+
+    fireEvent.click(within(editor).getByRole("button", { name: "Show formatting toolbar" }));
+    expect(
+      await within(editor).findByRole("toolbar", { name: "Markdown formatting" }),
+    ).toBeInTheDocument();
+  });
+
+  it("starts with the formatting row closed below md when no choice is stored", async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 47.99rem)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      resetViewPrefs();
+      history.replaceState(null, "", "/?file=doc-id");
+      signedInWithRoot();
+      server.use(http.get("/api/files/:id/content", () => contentResponse("hello", '"etag-1"')));
+
+      render(<App />);
+      const editor = await enterEditor();
+      await getEditorView(editor);
+      expect(
+        within(editor).getByRole("button", { name: "Show formatting toolbar" }),
+      ).toHaveAttribute("aria-expanded", "false");
+      expect(within(editor).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("shows no formatting chevron or row in Preview or read-only mode", async () => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+    server.use(http.get("/api/files/:id/content", () => contentResponse("hello", '"etag-1"')));
+
+    render(<App />);
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    await within(preview).findByTestId("editor-canvas");
+    expect(within(preview).queryByRole("button", { name: "Show formatting toolbar" })).toBeNull();
+    expect(within(preview).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
+
+    const editor = await enterEditor();
+    await within(editor).findByRole("toolbar", { name: "Markdown formatting" });
+    fireEvent.click(within(editor).getByRole("button", { name: "Read-only mode" }));
+    const locked = await screen.findByRole("region", { name: "Preview" });
+    expect(within(locked).queryByRole("button", { name: "Show formatting toolbar" })).toBeNull();
+    expect(within(locked).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
   });
 
   it("saves with Ctrl+S and Meta+S and prevents default in both modes", async () => {

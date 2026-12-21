@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { useState } from "react";
 import { App } from "./App";
 import { Editor } from "./components/Editor";
 import { DescriptionTooltip } from "./components/IconTooltip";
@@ -144,9 +145,20 @@ describe("file tree row hints", () => {
   });
 });
 
+/** Renders the editor with a stand-in for the note header row its formatting toolbar renders into. */
+function EditorWithToolbarRow() {
+  const [row, setRow] = useState<HTMLDivElement | null>(null);
+  return (
+    <>
+      <div ref={setRow} />
+      <Editor initialText="Body" onChange={() => {}} toolbarContainer={row} />
+    </>
+  );
+}
+
 describe("editor toolbar", () => {
   it("shows each formatting shortcut in its tooltip, out of the button's name", async () => {
-    render(<Editor initialText="Body" onChange={() => {}} />);
+    render(<EditorWithToolbarRow />);
     const toolbar = screen.getByRole("toolbar", { name: "Markdown formatting" });
     for (const [name, keys, aria] of [
       ["Bold", "Ctrl+B", "Control+B"],
@@ -162,7 +174,7 @@ describe("editor toolbar", () => {
   });
 
   it("explains the writing modes in their tooltips and accessible descriptions", async () => {
-    render(<Editor initialText="Body" onChange={() => {}} />);
+    render(<EditorWithToolbarRow />);
     const focus = screen.getByRole("button", { name: "Focus mode" });
     expect(focus).toHaveAttribute("aria-pressed", "false");
     expect(focus).toHaveAccessibleDescription("Dims everything but the current paragraph");

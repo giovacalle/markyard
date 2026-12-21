@@ -57,7 +57,7 @@ Dark mode toggles the `.dark` class on `<html>`. Scope dark-only overrides with 
 | Selector | Region |
 | --- | --- |
 | `[data-region="sidebar"]` | Left file tree and workspace navigation sidebar |
-| `[data-region="note-header"]` | Note title bar and toolbar actions |
+| `[data-region="note-header"]` | Note title bar, toolbar actions and, while editing, the formatting row (`[data-slot="formatting-row"]`) |
 | `[data-region="preview"]` | Note column while viewing a note in Preview mode |
 | `[data-region="editor"]` | Note column while editing a note in Edit mode |
 | `[data-region="info-drawer"]` | Right-hand Document info panel (Outline, Backlinks, Attachments, Stats) |

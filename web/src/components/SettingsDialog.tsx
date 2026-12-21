@@ -522,13 +522,13 @@ const VIEW_TOGGLES: readonly { key: ViewPrefKey; label: string; description: str
     key: "focusMode",
     label: "Focus mode",
     description:
-      "Dim everything outside the active paragraph. Also toggleable from the editor toolbar.",
+      "Dim everything outside the active paragraph. Also toggleable from the formatting row in the note header.",
   },
   {
     key: "typewriterMode",
     label: "Typewriter mode",
     description:
-      "Keep the cursor line centered while writing. Also toggleable from the editor toolbar.",
+      "Keep the cursor line centered while writing. Also toggleable from the formatting row in the note header.",
   },
 ];
 
