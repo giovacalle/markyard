@@ -775,11 +775,29 @@ export function knownFolderPath(queryClient: QueryClient, id: string): string | 
   return segments === null ? null : segments.join(" / ");
 }
 
+/**
+ * Calls `onChange` when the root, a folder listing or the vault index changes or leaves the cache.
+ * Other events are skipped: a `useQuery` mounting in another component emits `added` and
+ * `observerResultsUpdated` during its render, and a store update then would re-render the
+ * subscriber mid-render.
+ */
+export function subscribeToTree(queryClient: QueryClient, onChange: () => void): () => void {
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" && event.type !== "removed") {
+      return;
+    }
+    const key = event.query.queryKey;
+    if (key[0] === "root" || key[0] === "folders" || (key[0] === "vault" && key[1] === "index")) {
+      onChange();
+    }
+  });
+}
+
 /** Reactive lookup of a node's name across cached tree listings. */
 export function useNodeName(id: string): string | undefined {
   const queryClient = useQueryClient();
   const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+    (onChange: () => void) => subscribeToTree(queryClient, onChange),
     [queryClient],
   );
   const getSnapshot = useCallback(() => findNode(queryClient, id)?.name, [queryClient, id]);
@@ -790,7 +808,7 @@ export function useNodeName(id: string): string | undefined {
 export function useNodeFolderPath(id: string): string | null {
   const queryClient = useQueryClient();
   const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+    (onChange: () => void) => subscribeToTree(queryClient, onChange),
     [queryClient],
   );
   const getSnapshot = useCallback(() => knownFolderPath(queryClient, id), [queryClient, id]);
@@ -802,7 +820,7 @@ export function useNodeFolderSegments(id: string): readonly string[] | null {
   const queryClient = useQueryClient();
   const prevRef = useRef<readonly string[] | null>(null);
   const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
+    (onChange: () => void) => subscribeToTree(queryClient, onChange),
     [queryClient],
   );
   const getSnapshot = useCallback(() => {
