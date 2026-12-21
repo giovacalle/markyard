@@ -8,6 +8,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor, preloadPreview } from "./components/DocumentView";
+import { dismissAttachmentsMoveNotices } from "./components/MoveAttachmentsDialog";
 import { updateChangesState, writeCachedSession } from "./localCache";
 
 const server = setupServer();
@@ -18,6 +19,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  dismissAttachmentsMoveNotices();
   server.resetHandlers();
   localStorage.clear();
   history.replaceState(null, "", "/");
@@ -172,6 +174,8 @@ const WORDING = {
     bannerTitle: "This note was updated on Drive",
     bannerBody: "Your unsaved changes are kept. Reload Drive's version, or compare and merge.",
     recent: "Recently updated on Drive",
+    rootFallback: "Drive",
+    queuedAttachmentsMove: "1 attachment will move to Media once Drive responds",
   },
   s3: {
     conflict: "This note changed in storage since you opened it. Your changes are not saved.",
@@ -185,6 +189,8 @@ const WORDING = {
     bannerTitle: "This note was updated in storage",
     bannerBody: "Your unsaved changes are kept. Reload the stored version, or compare and merge.",
     recent: "Recently updated",
+    rootFallback: "Vault",
+    queuedAttachmentsMove: "1 attachment will move to Media once storage responds",
   },
 } as const;
 
@@ -312,6 +318,77 @@ describe("backend wording", () => {
       const section = await screen.findByRole("region", { name: words.recent });
       expect(section).toHaveTextContent(words.recent);
       expect(within(section).getByRole("button", { name: /b\.md/ })).toBeInTheDocument();
+    });
+
+    it("the sidebar title fallback while root is unavailable matches the backend", async () => {
+      await signedIn(backend);
+      server.use(
+        http.get("/api/root", () =>
+          HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 502 }),
+        ),
+      );
+
+      render(<App />);
+      const heading = await screen.findByRole("heading", { level: 1, name: words.rootFallback });
+      expect(heading).toHaveTextContent(words.rootFallback);
+      if (backend === "s3") {
+        expect(heading).not.toHaveTextContent(/Drive/i);
+      }
+    });
+
+    it("a queued attachments folder move notice names the backend when storage is unavailable", async () => {
+      await signedIn(backend);
+      const attachmentsFolder = node("att-id", "_attachments", "folder");
+      const mediaFolder = node("media-id", "Media", "folder");
+      const imageNode = {
+        id: "img-1",
+        name: "cat.png",
+        kind: "other" as const,
+        modifiedTime: MODIFIED,
+      };
+      server.use(
+        http.get("/api/folders/root-id/children", () =>
+          HttpResponse.json({ nodes: [attachmentsFolder, mediaFolder] }),
+        ),
+        http.get("/api/folders/att-id/children", () => HttpResponse.json({ nodes: [imageNode] })),
+        http.get("/api/folders/media-id/children", () => HttpResponse.json({ nodes: [] })),
+        http.get("/api/vault/index", () =>
+          HttpResponse.json({
+            rootId: "root-id",
+            folders: [
+              { ...attachmentsFolder, parentId: "root-id" },
+              { ...mediaFolder, parentId: "root-id" },
+            ],
+            files: [],
+            images: [],
+            truncated: false,
+          }),
+        ),
+        http.patch("/api/files/img-1", () =>
+          HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 503 }),
+        ),
+      );
+
+      render(<App />);
+      await screen.findByText("_attachments");
+
+      fireEvent.click(screen.getByRole("button", { name: /owner@example\.com/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+      const settings = await screen.findByRole("dialog", { name: "Settings" });
+      fireEvent.click(within(settings).getByRole("tab", { name: "Vault" }));
+
+      const input = within(settings).getByRole("combobox", { name: "Attachments folder" });
+      fireEvent.change(input, { target: { value: "Media" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      const moveDialog = await screen.findByRole("alertdialog", { name: "Move attachments?" });
+      fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
+
+      const notice = await screen.findByText(words.queuedAttachmentsMove);
+      expect(notice).toBeInTheDocument();
+      if (backend === "s3") {
+        expect(notice).not.toHaveTextContent(/Drive/i);
+      }
     });
   });
 });

@@ -194,6 +194,7 @@ export function startAttachmentsMove(
   queryClient: QueryClient,
   opsQueue: OpsQueue,
   offer: AttachmentsMoveOffer,
+  driveWording = true,
 ): Promise<void> {
   const items = `${offer.count} attachment${offer.count === 1 ? "" : "s"}`;
   // A fresh id per run: Retry closes the previous notice, which must not swallow this one.
@@ -202,7 +203,7 @@ export function startAttachmentsMove(
   notices.loading(`Moving ${items} to ${offer.toPath}…`, { id });
   return runAttachmentsMove(queryClient, opsQueue, offer).then(
     (result) => {
-      const title = describeAttachmentsMove(result);
+      const title = describeAttachmentsMove(result, driveWording);
       if (result.failedCount > 0) {
         notices.update(id, {
           title,
@@ -211,7 +212,12 @@ export function startAttachmentsMove(
           action: {
             label: "Retry",
             onAction: () => {
-              void startAttachmentsMove(queryClient, opsQueue, retryOffer(offer, result));
+              void startAttachmentsMove(
+                queryClient,
+                opsQueue,
+                retryOffer(offer, result),
+                driveWording,
+              );
             },
           },
         });

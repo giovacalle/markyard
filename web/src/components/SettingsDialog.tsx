@@ -626,7 +626,10 @@ export function SettingsDialog({
  * `FolderPicker` `beforeSave` (absent outside the app's query and operations providers) and the
  * open offer with its chooser.
  */
-function useAttachmentsMoveOffer(saved: string): {
+function useAttachmentsMoveOffer(
+  saved: string,
+  driveWording = true,
+): {
   beforeSave?: (next: string) => boolean | Promise<boolean>;
   offer: AttachmentsMoveOffer | null;
   choose: (choice: MoveAttachmentsChoice) => void;
@@ -652,7 +655,7 @@ function useAttachmentsMoveOffer(saved: string): {
     settle.current?.(choice !== "cancel");
     settle.current = null;
     if (choice === "move" && current !== null && client !== undefined && opsQueue !== null) {
-      void startAttachmentsMove(client, opsQueue, current);
+      void startAttachmentsMove(client, opsQueue, current, driveWording);
     }
   };
 
@@ -711,7 +714,10 @@ function SettingsBody({
   const syncQueue = useContext(SyncQueueContext);
   const queryClient = useContext(QueryClientContext);
   const { paths: vaultFolderPaths, loading: loadingFolders } = useVaultFolderPaths(true);
-  const attachmentsMove = useAttachmentsMoveOffer(settings.attachmentsFolder);
+  const attachmentsMove = useAttachmentsMoveOffer(
+    settings.attachmentsFolder,
+    usesDriveWording(backend),
+  );
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState(false);

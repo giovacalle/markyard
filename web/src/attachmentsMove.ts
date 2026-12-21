@@ -385,7 +385,10 @@ const plural = (n: number) => `${n} attachment${n === 1 ? "" : "s"}`;
  * The result notice: moved and failed counts and why the old folder stayed, or where the folder
  * is when only its rename failed.
  */
-export function describeAttachmentsMove(result: AttachmentsMoveResult): string {
+export function describeAttachmentsMove(
+  result: AttachmentsMoveResult,
+  driveWording = true,
+): string {
   if (result.renameFailed !== undefined) {
     const { path, name } = result.renameFailed;
     return `The attachments are in ${path}: renaming the folder to ${name} failed.`;
@@ -394,8 +397,11 @@ export function describeAttachmentsMove(result: AttachmentsMoveResult): string {
     return `Moved ${plural(result.moved)}; ${result.failedCount} failed. The old folder was kept.`;
   }
   if (result.queued) {
-    // Online but queued: Drive failed transiently and the operations queue keeps retrying.
-    const when = result.offline === true ? "when you are back online" : "once Drive responds";
+    // Online but queued: storage failed transiently and the operations queue keeps retrying.
+    const when =
+      result.offline === true
+        ? "when you are back online"
+        : `once ${driveWording ? "Drive" : "storage"} responds`;
     return `${plural(result.moved)} will move to ${result.toPath} ${when}`;
   }
   const moved = `Moved ${plural(result.moved)} to ${result.toPath}`;

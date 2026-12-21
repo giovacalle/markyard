@@ -1333,7 +1333,8 @@ function SessionContent({
     const openFileName =
       openFileNode?.name ?? (openFileId === createdFile?.id ? createdFile.name : undefined);
 
-    const rootTitle = rootQuery.data?.name ?? "Drive";
+    const rootTitle =
+      rootQuery.data?.name ?? (usesDriveWording(session.backend) ? "Drive" : "Vault");
 
     const mainSidebarToggle = (
       <IconTooltip
