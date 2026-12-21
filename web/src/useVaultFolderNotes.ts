@@ -335,9 +335,6 @@ export function useVaultFolderNotes<TRunToken = undefined>({
         }
         syncFolderRefs(false);
         collectRelevantDriveChanges();
-        if (result.state === "unknown") {
-          return;
-        }
         if (!isTokenCurrent(token)) {
           needsFollowUp = false;
           return;
@@ -346,7 +343,7 @@ export function useVaultFolderNotes<TRunToken = undefined>({
           queryClient.getQueryData<DriveNode>(["root"])?.id ?? lastRootIdRef.current ?? "";
         const isEpochTransition = epochTransitionRef.current;
         await onResultRef.current(result, { rootId, folderPath, isEpochTransition }, token);
-        if (result.resolution.status === "found") {
+        if (result.state === "known" && result.resolution.status === "found") {
           epochTransitionRef.current = false;
         }
       } finally {

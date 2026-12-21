@@ -5,8 +5,10 @@ import { setupServer } from "msw/node";
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
+import { Preview } from "./components/Preview";
 import { DriveChanges, DriveChangesContext } from "./driveChanges";
 import {
+  hydrateQueryClient,
   updateChangesState,
   writeCachedFile,
   writeCachedFolder,
@@ -486,5 +488,71 @@ describe("userPlugins sync and pruning", () => {
     await vi.waitFor(() => {
       expect(result.current.entries[0]?.status).toBe("needs-approval");
     });
+  });
+
+  it("loads cached approved plugins and renders them when catalog fetches reject while navigator.onLine is true (#176)", async () => {
+    const v1 = pluginSource(
+      "Chart",
+      "chart",
+      "export default (root) => { root.textContent = 'cached-chart'; };",
+    );
+    const hashV1 = await computeHash(v1);
+    const otherHash = "a".repeat(64);
+
+    await writeCachedSession("owner@example.com");
+    await writeCachedRoot(node("root-1", "Notes", "folder"));
+    await writeCachedFolder("root-1", [node("plugins-dir", "_plugins", "folder")]);
+    await writeCachedFolder("plugins-dir", [
+      node("p1", "chart.md", "markdown"),
+      node("p2", "uncached.md", "markdown"),
+    ]);
+    await writeCachedFile("p1", v1, '"e1"');
+
+    // Device previously saw both p1 and p2 approved; p2 is uncached locally and must not be pruned
+    // while the server is unreachable.
+    localStorage.setItem(
+      PLUGIN_APPROVAL_SEEN_KEY,
+      JSON.stringify({
+        p1: { hash: hashV1, rootId: "root-1", folderPath: "_plugins" },
+        p2: { hash: otherHash, rootId: "root-1", folderPath: "_plugins" },
+      }),
+    );
+    updateSettings({ approvedPlugins: [hashV1, otherHash] }, { silent: true });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await hydrateQueryClient(client, null);
+
+    expect(navigator.onLine).toBe(true);
+    server.use(
+      http.get("/api/folders/root-1/children", () => HttpResponse.error()),
+      http.get("/api/folders/plugins-dir/children", () => HttpResponse.error()),
+      http.get("/api/files/p1/content", () => HttpResponse.error()),
+      http.get("/api/files/p2/content", () => HttpResponse.error()),
+    );
+
+    const { container } = render(
+      <>
+        <Harness />
+        <Preview text={"```chart\n42\n```"} />
+      </>,
+      { wrapper: makeWrapper(client) },
+    );
+
+    await vi.waitFor(() => {
+      const snap = getUserPluginCatalog();
+      expect(snap.loaded).toBe(true);
+      expect(snap.entries).toHaveLength(1);
+      expect(snap.entries[0]).toMatchObject({
+        id: "p1",
+        fileName: "chart.md",
+        status: "enabled",
+        hash: hashV1,
+      });
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelector("iframe.user-plugin-frame")).not.toBeNull();
+    });
+    expect(getSettings().approvedPlugins).toEqual([hashV1, otherHash].sort());
   });
 });
