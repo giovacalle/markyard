@@ -777,10 +777,11 @@ export function knownFolderPath(queryClient: QueryClient, id: string): string | 
 
 /**
  * Calls `onChange` when the root, a folder listing or the vault index changes or leaves the cache.
- * Observer events are skipped: a `useQuery` mounting in another component emits them during its
- * render, and a store update then would re-render the subscriber mid-render.
+ * Other events are skipped: a `useQuery` mounting in another component emits `added` and
+ * `observerResultsUpdated` during its render, and a store update then would re-render the
+ * subscriber mid-render.
  */
-function subscribeToTree(queryClient: QueryClient, onChange: () => void): () => void {
+export function subscribeToTree(queryClient: QueryClient, onChange: () => void): () => void {
   return queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" && event.type !== "removed") {
       return;

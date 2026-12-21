@@ -54,13 +54,14 @@ describe("tree cache hooks", () => {
     );
     expect(screen.getByTestId("reader")).toHaveTextContent("plan.md | Projects | Projects");
 
-    // The rename is still uncommitted when the mounting observer notifies the cache.
+    // The renames are still uncommitted when the mounting observer notifies the cache.
     act(() => {
       queryClient.setQueryData(childrenKey(root.id), [{ ...projects, name: "Work" }]);
+      queryClient.setQueryData(childrenKey(projects.id), [{ ...note, name: "roadmap.md" }]);
       showMountsQuery(true);
     });
 
-    expect(screen.getByTestId("reader")).toHaveTextContent("plan.md | Work | Work");
+    expect(screen.getByTestId("reader")).toHaveTextContent("roadmap.md | Work | Work");
     const renderPhaseUpdates = consoleError.mock.calls.filter((args) =>
       String(args[0]).includes("Cannot update a component"),
     );

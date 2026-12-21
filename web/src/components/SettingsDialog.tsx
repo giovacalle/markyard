@@ -53,7 +53,7 @@ import {
   useSettings,
 } from "../settings";
 import type { ThemePreference } from "../theme";
-import { knownFolders } from "../treeCache";
+import { knownFolders, subscribeToTree } from "../treeCache";
 import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useOnlineStatus } from "../useOnlineStatus";
 import {
@@ -108,15 +108,7 @@ function useVaultFolderPaths(enabled: boolean): { paths: string[]; loading: bool
     if (client === undefined) {
       return;
     }
-    return client.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" && event.type !== "removed") {
-        return;
-      }
-      const key = event.query.queryKey;
-      if (key[0] === "root" || key[0] === "folders" || (key[0] === "vault" && key[1] === "index")) {
-        setCacheVersion((v) => v + 1);
-      }
-    });
+    return subscribeToTree(client, () => setCacheVersion((v) => v + 1));
   }, [client]);
 
   const paths = useMemo(() => {
