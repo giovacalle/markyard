@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { HttpResponse, http } from "msw";
+import { delay, HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { AttachmentItem } from "./api";
@@ -469,6 +469,113 @@ describe("AttachmentsPanel", () => {
     expect(deleted).toEqual(["img-c"]);
     expect(cardNames()).toEqual(["diagram.png", "orphan.png"]);
     expect(screen.getByRole("status")).toHaveTextContent("Moved “shared.png” to Drive Trash.");
+  });
+
+  it("counts notes that embed an image by relative path in Used in and the delete warning", async () => {
+    const indexRequests: URL[] = [];
+    server.use(
+      http.get("/api/vault/index", ({ request }) => {
+        indexRequests.push(new URL(request.url));
+        const t = "2026-11-01T10:00:00.000Z";
+        return HttpResponse.json({
+          rootId: "root",
+          folders: [
+            { id: "att-folder", name: "_attachments", parentId: "root", modifiedTime: t },
+            { id: "folder", name: "Work", parentId: "root", modifiedTime: t },
+          ],
+          files: [{ id: "n3", name: "Relative.md", parentId: "folder", modifiedTime: t }],
+          images: ATTACHMENTS.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            parentId: "att-folder",
+            modifiedTime: t,
+          })),
+          truncated: false,
+        });
+      }),
+    );
+    renderPanel({ docs: [...DOCS, doc("n3", "Relative.md", "![o](../_attachments/orphan.png)")] });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Details for orphan.png" }));
+    const usage = await within(
+      screen.getByRole("complementary", { name: "Attachment info" }),
+    ).findByRole("region", { name: "Used in" });
+    await waitFor(() => expect(usage).toHaveTextContent("· 1"));
+    expect(within(usage).getByRole("button", { name: /Relative/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete orphan.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(within(dialog).getByRole("note", { name: "Still referenced" })).toHaveTextContent(
+      "1 note still shows this image",
+    );
+    expect(indexRequests).toHaveLength(1);
+  });
+
+  it("waits for the vault index before confirming a delete when a note has relative references", async () => {
+    server.use(
+      http.get("/api/vault/index", async () => {
+        await delay("infinite");
+        return HttpResponse.json({});
+      }),
+    );
+    renderPanel({ docs: [...DOCS, doc("n3", "Relative.md", "![o](../_attachments/orphan.png)")] });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    const info = screen.getByRole("complementary", { name: "Attachment info" });
+    expect(within(info).getByText("Checking notes…")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Delete orphan.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Checking which notes show");
+    expect(within(dialog).getByRole("button", { name: "Move to Trash" })).toBeDisabled();
+  });
+
+  it("says usage is incomplete when the vault index cannot be loaded", async () => {
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({ code: "upstream", message: "Boom" }, { status: 500 }),
+      ),
+    );
+    const { deleted } = renderPanel({
+      docs: [...DOCS, doc("n3", "Relative.md", "![o](../_attachments/orphan.png)")],
+    });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Details for orphan.png" }));
+    const usage = within(screen.getByRole("complementary", { name: "Attachment info" })).getByRole(
+      "region",
+      { name: "Used in" },
+    );
+    expect(
+      await within(usage).findByText(
+        /No note found, but some image references could not be checked/,
+      ),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete orphan.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(within(dialog).getByRole("note", { name: "Usage not fully checked" })).toHaveTextContent(
+      "other notes may still show this image",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    await waitFor(() => expect(deleted).toEqual(["img-b"]));
+  });
+
+  it("says usage is incomplete when the vault index is truncated", async () => {
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({ rootId: "root", folders: [], files: [], images: [], truncated: true }),
+      ),
+    );
+    renderPanel({ docs: [...DOCS, doc("n3", "Relative.md", "![o](../_attachments/orphan.png)")] });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete orphan.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(
+      await within(dialog).findByRole("note", { name: "Usage not fully checked" }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Move to Trash" })).toBeEnabled();
   });
 
   it("deletes an unused image without a warning", async () => {
