@@ -164,16 +164,25 @@ function NoteList({ names }: { names: readonly string[] }) {
   );
 }
 
+/**
+ * How far the usage of attachments in cached notes is known: still being worked out, worked out
+ * without the vault index (relative references unchecked), or fully.
+ */
+export type UsageCheck = "checking" | "partial" | "complete";
+
 /** Confirms moving an attachment to Drive Trash, warning about the notes that still show it. */
 export function DeleteAttachmentDialog({
   attachment,
   usedIn,
+  usageCheck,
   onClose,
   onDeleted,
 }: {
   attachment: { id: string; name: string };
   /** Names of cached notes that still reference the image. */
   usedIn: readonly string[];
+  /** While `checking`, confirming stays disabled; `partial` warns that notes may be missing. */
+  usageCheck: UsageCheck;
   onClose: () => void;
   onDeleted: (id: string) => void;
 }) {
@@ -219,6 +228,20 @@ export function DeleteAttachmentDialog({
           <NoteList names={usedIn} />
         </div>
       )}
+      {usageCheck === "checking" && (
+        <p role="status" className="text-sm text-neutral-500 dark:text-neutral-400">
+          Checking which notes show this image…
+        </p>
+      )}
+      {usageCheck === "partial" && (
+        <p
+          role="note"
+          aria-label="Usage not fully checked"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          Some image references could not be checked, so other notes may still show this image.
+        </p>
+      )}
       {mutation.error !== null && (
         <p className="text-sm text-red-600 dark:text-red-400" role="alert">
           {deleteErrorMessage(mutation.error, driveWording)}
@@ -230,7 +253,7 @@ export function DeleteAttachmentDialog({
         </DialogClose>
         <button
           type="button"
-          disabled={mutation.isPending}
+          disabled={mutation.isPending || usageCheck === "checking"}
           onClick={() => mutation.mutate(attachment.id)}
           className={DANGER_CLASS}
         >

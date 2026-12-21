@@ -16,7 +16,12 @@ import { useVaultDocuments } from "../useVaultDocuments";
 import type { VaultDocument } from "../vaultDocuments";
 import { useViewPrefs } from "../viewPrefs";
 import { noteStem } from "../wikilinks";
-import { attachmentsQueryKey, AttachmentThumb, DeleteAttachmentDialog } from "./AttachmentDialogs";
+import {
+  attachmentsQueryKey,
+  AttachmentThumb,
+  DeleteAttachmentDialog,
+  type UsageCheck,
+} from "./AttachmentDialogs";
 import { AttachmentTagsEditor } from "./AttachmentTags";
 import { CloseIcon, CopyIcon, ImageIcon, TrashIcon } from "./icons";
 import { COPY_MENU_CONTENT_CLASS, MENU_ITEM_CLASS } from "./menuStyles";
@@ -260,6 +265,7 @@ function AttachmentDetails({
   id,
   attachment,
   usedIn,
+  usagePartial,
   vaultPinned,
   tagSuggestions,
   canEditTags,
@@ -272,6 +278,8 @@ function AttachmentDetails({
   attachment: AttachmentItem;
   /** `null` while cached notes are still being read. */
   usedIn: readonly VaultDocument[] | null;
+  /** Some references could not be resolved (vault index unavailable or truncated). */
+  usagePartial: boolean;
   vaultPinned: boolean;
   tagSuggestions: readonly string[];
   canEditTags: boolean;
@@ -386,7 +394,9 @@ function AttachmentDetails({
               <p className="text-xs text-neutral-400 dark:text-neutral-500">Checking notes…</p>
             ) : usedIn.length === 0 ? (
               <p className="text-xs text-neutral-400 dark:text-neutral-500">
-                Not used in any note cached on this device.
+                {usagePartial
+                  ? "No note found, but some image references could not be checked."
+                  : "Not used in any note cached on this device."}
               </p>
             ) : (
               <ul className="space-y-1">
@@ -409,6 +419,11 @@ function AttachmentDetails({
                   </li>
                 ))}
               </ul>
+            )}
+            {usagePartial && usedIn !== null && usedIn.length > 0 && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                Some image references could not be checked; other notes may use it too.
+              </p>
             )}
             {!vaultPinned && (
               <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
@@ -515,12 +530,14 @@ export function AttachmentsPanel({
     ...vaultIndexQueryOptions(opsQueue),
     enabled: needsIndex,
   });
-  const usageReady =
-    docs !== null &&
-    (!needsIndex ||
-      vaultIndex.data !== undefined ||
-      vaultIndex.isError ||
-      vaultIndex.fetchStatus === "paused");
+  const indexSettled =
+    vaultIndex.data !== undefined || vaultIndex.isError || vaultIndex.fetchStatus === "paused";
+  const usageCheck: UsageCheck =
+    docs === null || (needsIndex && !indexSettled)
+      ? "checking"
+      : needsIndex && (vaultIndex.data === undefined || vaultIndex.data.truncated)
+        ? "partial"
+        : "complete";
   const usage = useMemo(
     () => attachmentUsage(docs ?? [], { index: vaultIndex.data, attachmentsFolder }),
     [docs, vaultIndex.data, attachmentsFolder],
@@ -670,7 +687,8 @@ export function AttachmentsPanel({
         <AttachmentDetails
           id={detailsId}
           attachment={selected}
-          usedIn={usageReady ? (usage.get(selected.id) ?? []) : null}
+          usedIn={usageCheck === "checking" ? null : (usage.get(selected.id) ?? [])}
+          usagePartial={usageCheck === "partial"}
           vaultPinned={vaultPinned}
           tagSuggestions={tagSuggestions}
           canEditTags={canDelete}
@@ -686,6 +704,7 @@ export function AttachmentsPanel({
           key={deleting.id}
           attachment={deleting}
           usedIn={usedNames(deleting.id)}
+          usageCheck={usageCheck}
           onClose={() => setDeleting(null)}
           onDeleted={() =>
             setFeedback(
