@@ -702,7 +702,8 @@ describe("local IndexedDB read cache (Dexie)", () => {
       target: { value: "Journal" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Journal")).toBeInTheDocument();
+    const tree = screen.getByRole("navigation", { name: "Files" });
+    expect(await within(tree).findByText("Journal")).toBeInTheDocument();
     expect(vaultIndexFetches).toBe(1);
 
     await vi.waitFor(async () => {
