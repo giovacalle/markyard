@@ -1,5 +1,6 @@
 {
   "name": "markyard",
+  "version": "0.2.0",
   "description": "Self-hosted, offline-first Markdown notes PWA backed by Google Drive on Cloudflare Workers",
   "license": "MIT",
   "homepage": "https://markyard.giova.dev",

@@ -27,13 +27,17 @@ const expectSecurityHeaders = (res: Response) => {
 
 describe("lib", () => {
   it("health_returns_ok_version_and_security_headers_without_calling_upstream", async () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { version?: unknown };
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+/);
     const google = new FakeGoogle();
     const res = await send(get("/api/health"), { google });
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/json");
     expectSecurityHeaders(res);
-    expect(await res.json()).toEqual({ status: "ok", version: "0.1.0" });
+    expect(await res.json()).toEqual({ status: "ok", version: pkg.version });
     expect(google.calls).toEqual([]);
   });
 
