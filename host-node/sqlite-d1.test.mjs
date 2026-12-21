@@ -81,6 +81,23 @@ describe("the BFF D1 state store on node:sqlite", () => {
     assert.deepEqual(await run(s.get("a@b.c")), { state: STATE("dark"), updatedAt: 100 });
   });
 
+  it("counts access-code attempts in fixed windows per bucket, gives one back, and clears a bucket", async () => {
+    const s = store();
+    assert.deepEqual(await run(s.reserveAuthAttempt("ip:a", 1000, 900)), { failures: 1, windowStart: 1000 });
+    assert.deepEqual(await run(s.reserveAuthAttempt("ip:a", 1899, 900)), { failures: 2, windowStart: 1000 });
+    assert.deepEqual(await run(s.reserveAuthAttempt("global", 1899, 900)), { failures: 1, windowStart: 1899 });
+
+    await run(s.releaseAuthAttempt("ip:a", 999));
+    assert.deepEqual(await run(s.reserveAuthAttempt("ip:a", 1899, 900)), { failures: 3, windowStart: 1000 });
+    await run(s.releaseAuthAttempt("ip:a", 1000));
+    assert.deepEqual(await run(s.reserveAuthAttempt("ip:a", 1899, 900)), { failures: 3, windowStart: 1000 });
+
+    assert.deepEqual(await run(s.reserveAuthAttempt("ip:a", 1900, 900)), { failures: 1, windowStart: 1900 });
+    await run(s.clearAuthFailures("ip:a"));
+    assert.deepEqual(await run(s.reserveAuthAttempt("ip:a", 1901, 900)), { failures: 1, windowStart: 1901 });
+    assert.deepEqual(await run(s.reserveAuthAttempt("global", 1901, 900)), { failures: 2, windowStart: 1899 });
+  });
+
   it("a raw DatabaseSync passes the duck type but fails, which is why the adapter exists", async () => {
     const raw = new DatabaseSync(":memory:");
     const s = stateStoreFromEnv({ STATE_DB: raw });

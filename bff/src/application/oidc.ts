@@ -205,6 +205,34 @@ export const oidcCallback = (
     return { _tag: "SignedIn", sessionCookie: sessionCookieHeader(sealed) } as const;
   });
 
+/**
+ * Whether a session sealed at epoch `ep` is still current for `key`: the per-email epoch is read
+ * through the isolate cache (five minutes). Always current without a bound state database.
+ */
+export const epochIsCurrent = (
+  key: string,
+  ep: number,
+  now: number,
+): Effect.Effect<boolean, UpstreamError, StateStore | OidcCache> =>
+  Effect.gen(function* () {
+    const store = yield* StateStore;
+    if (!store.enabled) return true;
+    const cache = yield* OidcCache;
+    const cached = cache.getEpoch(key);
+    const cacheHit =
+      cached !== undefined &&
+      now >= cached.fetchedAt &&
+      now - cached.fetchedAt < EPOCH_CACHE_SECONDS;
+    let currentEpoch: number;
+    if (cacheHit) {
+      currentEpoch = cached.epoch;
+    } else {
+      currentEpoch = yield* store.getEpoch(key);
+      cache.setEpoch(key, currentEpoch, now);
+    }
+    return ep >= currentEpoch;
+  });
+
 /** Resolves an OIDC session cookie, enforcing `ALLOWED_EMAILS`, sliding 30-day lifetime, and epoch. */
 export const oidcAuthorized = (
   cookieHeader: string | null,
@@ -233,23 +261,7 @@ export const oidcAuthorized = (
       return yield* sessionEnded;
     }
 
-    const store = yield* StateStore;
-    if (store.enabled) {
-      const cache = yield* OidcCache;
-      const cached = cache.getEpoch(key);
-      const cacheHit =
-        cached !== undefined &&
-        now >= cached.fetchedAt &&
-        now - cached.fetchedAt < EPOCH_CACHE_SECONDS;
-      let currentEpoch: number;
-      if (cacheHit) {
-        currentEpoch = cached.epoch;
-      } else {
-        currentEpoch = yield* store.getEpoch(key);
-        cache.setEpoch(key, currentEpoch, now);
-      }
-      if (session.ep < currentEpoch) return yield* sessionEnded;
-    }
+    if (!(yield* epochIsCurrent(key, session.ep, now))) return yield* sessionEnded;
 
     if (now - session.iat >= SESSION_RENEW_AFTER) {
       const renewed: OidcSession = { ...session, iat: now };
@@ -264,7 +276,8 @@ export const oidcAuthorized = (
 
 /**
  * Bumps the signed-in account's session epoch and clears this device's cookie (`POST /api/auth/logout-everywhere`).
- * Only available in OIDC mode with a bound state database; answers 501 `not_implemented` otherwise.
+ * Only available in OIDC or access-code mode with a bound state database; answers 501
+ * `not_implemented` otherwise.
  */
 export const bumpAndClearEverywhere = (
   email: string,
@@ -276,7 +289,7 @@ export const bumpAndClearEverywhere = (
   Effect.gen(function* () {
     const config = yield* AppConfig;
     const store = yield* StateStore;
-    if (config.identity !== "oidc" || !store.enabled) {
+    if ((config.identity !== "oidc" && config.identity !== "code") || !store.enabled) {
       return yield* Effect.fail(notImplemented());
     }
     const key = asciiLower(email.trim());

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { sealSession } from "../src/application/auth.ts";
 import type { CookieKey } from "../src/application/config.ts";
 import { CookieSealer } from "../src/application/ports.ts";
-import { decodeSession } from "../src/domain/session.ts";
+import { decodeOidcSession, decodeSession, encodeOidcSession } from "../src/domain/session.ts";
 import {
   importKeyring,
   makeCookieSealer,
@@ -19,7 +19,8 @@ import {
 
 interface Vector {
   readonly name: string;
-  readonly fn: "seal" | "seal_session";
+  /** `seal_oidc_session`: an OIDC-shaped session (with `rm` for access-code mode, #191). */
+  readonly fn: "seal" | "seal_session" | "seal_oidc_session";
   readonly keys: ReadonlyArray<readonly [number, string]>;
   readonly nonceByte: number;
   readonly value: Record<string, unknown>;
@@ -48,11 +49,13 @@ describe("session golden vectors", () => {
       const sealed =
         v.fn === "seal"
           ? await seal(keyring, JSON.stringify(v.value), nonce)
-          : await Effect.runPromise(
-              sealSession(decodeSession(v.value)!, nonce).pipe(
-                Effect.provideService(CookieSealer, makeCookieSealer(keyring)),
-              ),
-            );
+          : v.fn === "seal_oidc_session"
+            ? await seal(keyring, encodeOidcSession(decodeOidcSession(v.value)!), nonce)
+            : await Effect.runPromise(
+                sealSession(decodeSession(v.value)!, nonce).pipe(
+                  Effect.provideService(CookieSealer, makeCookieSealer(keyring)),
+                ),
+              );
       expect(sealed).toBe(v.cookie);
     });
 
@@ -60,7 +63,7 @@ describe("session golden vectors", () => {
       const plaintext = await unseal(await importKeyring(keysOf(v)), v.cookie);
       expect(plaintext).toBeDefined();
       const opened = JSON.parse(plaintext!) as Record<string, unknown>;
-      if (v.fn === "seal") expect(opened).toEqual(v.value);
+      if (v.fn !== "seal_session") expect(opened).toEqual(v.value);
       else expect(opened).toEqual({ rt: v.value["rt"], email: v.value["email"] });
     });
   }

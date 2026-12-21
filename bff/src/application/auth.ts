@@ -2,6 +2,7 @@
 
 import * as Effect from "effect/Effect";
 
+import { codeAuthorized } from "./access-code-auth.ts";
 import { asciiLower } from "../domain/drive.ts";
 import { base64UrlNoPad, hex, utf8 } from "../domain/encoding.ts";
 import {
@@ -269,6 +270,7 @@ export const authorized = (
   Effect.gen(function* () {
     const config = yield* AppConfig;
     if (config.identity === "oidc") return yield* oidcAuthorized(cookieHeader);
+    if (config.identity === "code") return yield* codeAuthorized(cookieHeader);
     const raw = cookieValue(cookieHeader, SESSION_COOKIE);
     if (raw === undefined) return yield* Effect.fail(notSignedIn());
     const plaintext = yield* (yield* CookieSealer).unseal(raw);
@@ -323,7 +325,9 @@ export const resealSession = (
   Effect.gen(function* () {
     const random = yield* (yield* Entropy).random64;
     const sealed = yield* sealSession(session, nonceOf(random));
-    (yield* ResponseSink).refreshSession(sessionCookieHeader(sealed));
+    // An access-code session without "remember me" stays a browser-session cookie.
+    const persistent = isDriveSession(session) || session.rm !== false;
+    (yield* ResponseSink).refreshSession(sessionCookieHeader(sealed, persistent));
   });
 
 /** The Drive access token of a session, or `""` for an OIDC session (which carries none). */

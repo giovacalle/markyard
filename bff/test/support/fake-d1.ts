@@ -1,5 +1,7 @@
 // An in-memory stand-in for a Cloudflare D1 binding, just enough for `d1-state-store.ts`: it
-// recognises the store's three statements and applies the same monotonic upsert rule as SQLite.
+// recognises the store's statements and applies the same rules as SQLite (monotonic state upsert,
+// epoch increment, fixed-window `auth_failure` counters). `host-node/sqlite-d1.test.mjs` runs the
+// real SQL.
 
 import type {
   D1DatabaseLike,
@@ -11,9 +13,16 @@ interface Row {
   updated_at: number;
 }
 
+export interface AuthFailureRow {
+  failures: number;
+  window_start: number;
+}
+
 export class FakeD1 implements D1DatabaseLike {
   readonly rows = new Map<string, Row>();
   readonly epochs = new Map<string, number>();
+  /** `auth_failure` rows by bucket (`ip:<addr>` or `global`). */
+  readonly authFailures = new Map<string, AuthFailureRow>();
   readonly queries: Array<string> = [];
   /** When set, every statement rejects with this message. */
   failWith: string | undefined;
@@ -50,6 +59,20 @@ export class FakeD1 implements D1DatabaseLike {
           this.epochs.set(email, next);
           return Promise.resolve({ epoch: next } as T);
         }
+        if (
+          sql.startsWith("INSERT INTO auth_failure") &&
+          sql.includes("ON CONFLICT(bucket) DO UPDATE SET") &&
+          sql.includes("RETURNING failures, window_start")
+        ) {
+          const [bucket, now, window] = values as [string, number, number];
+          const current = this.authFailures.get(bucket);
+          const next =
+            current === undefined || now - current.window_start >= window
+              ? { failures: 1, window_start: now }
+              : { failures: current.failures + 1, window_start: current.window_start };
+          this.authFailures.set(bucket, next);
+          return Promise.resolve({ ...next } as T);
+        }
         return Promise.reject(new Error(`unexpected first(): ${sql}`));
       },
       run: () => {
@@ -58,6 +81,22 @@ export class FakeD1 implements D1DatabaseLike {
         if (failed !== undefined) return failed;
         if (sql.startsWith("CREATE TABLE IF NOT EXISTS user_state")) return Promise.resolve({});
         if (sql.startsWith("CREATE TABLE IF NOT EXISTS session_epoch")) return Promise.resolve({});
+        if (sql.startsWith("CREATE TABLE IF NOT EXISTS auth_failure")) return Promise.resolve({});
+        if (
+          sql.startsWith(
+            "UPDATE auth_failure SET failures = failures - 1 WHERE bucket = ?1 AND window_start = ?2 AND failures > 0",
+          )
+        ) {
+          const [bucket, windowStart] = values as [string, number];
+          const current = this.authFailures.get(bucket);
+          if (current !== undefined && current.window_start === windowStart && current.failures > 0)
+            current.failures -= 1;
+          return Promise.resolve({});
+        }
+        if (sql.startsWith("DELETE FROM auth_failure WHERE bucket = ?1")) {
+          this.authFailures.delete(values[0] as string);
+          return Promise.resolve({});
+        }
         if (
           sql.startsWith("INSERT INTO user_state") &&
           sql.includes("WHERE excluded.updated_at >= user_state.updated_at")

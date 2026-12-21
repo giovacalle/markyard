@@ -99,7 +99,18 @@ export class ResponseSink extends Context.Service<
   }
 >()("@markyard/bff/ResponseSink") {}
 
-/** The synced UI state and per-email session epoch, keyed by account email. Disabled when no database is bound. */
+/** One `auth_failure` bucket after an attempt was counted in it. */
+export interface AuthAttemptCount {
+  /** Attempts counted in the current window, this one included. */
+  readonly failures: number;
+  /** Unix seconds of the first attempt of the current window. */
+  readonly windowStart: number;
+}
+
+/**
+ * The synced UI state, per-email session epoch, and access-code failure counters. Disabled when
+ * no database is bound.
+ */
 export interface StateStoreService {
   /** `false` when the Worker has no `STATE_DB` binding: reads and writes answer `null`. */
   readonly enabled: boolean;
@@ -117,6 +128,23 @@ export interface StateStoreService {
   readonly getEpoch: (email: string) => Effect.Effect<number, UpstreamError>;
   /** Atomically increments and returns the per-email session epoch, or `null` when disabled. */
   readonly bumpEpoch: (email: string) => Effect.Effect<number | null, UpstreamError>;
+  /**
+   * Atomically counts one access-code attempt in `bucket` (fixed window of `windowSeconds` from its
+   * first attempt; an expired window starts over at 1) and answers the new count. Fails when the
+   * store is disabled.
+   */
+  readonly reserveAuthAttempt: (
+    bucket: string,
+    now: number,
+    windowSeconds: number,
+  ) => Effect.Effect<AuthAttemptCount, UpstreamError>;
+  /** Gives back one attempt counted in `bucket`'s window starting at `windowStart` (no-op otherwise). */
+  readonly releaseAuthAttempt: (
+    bucket: string,
+    windowStart: number,
+  ) => Effect.Effect<void, UpstreamError>;
+  /** Forgets every attempt counted in `bucket`. */
+  readonly clearAuthFailures: (bucket: string) => Effect.Effect<void, UpstreamError>;
 }
 
 export class StateStore extends Context.Service<StateStore, StateStoreService>()(
@@ -317,6 +345,12 @@ export class VaultStore extends Context.Service<VaultStore, VaultStoreService>()
   "@markyard/bff/VaultStore",
 ) {}
 
+/** The client address of the current request (`CF-Connecting-IP`, or the socket peer on the Node host). */
+export class ClientAddress extends Context.Service<
+  ClientAddress,
+  { readonly ip: string | undefined }
+>()("@markyard/bff/ClientAddress") {}
+
 /** Everything a handler may require from the per-request context. */
 export type RequestServices =
   | WorkerEnv
@@ -326,4 +360,5 @@ export type RequestServices =
   | CookieSealer
   | ResponseSink
   | StateStore
-  | OidcCache;
+  | OidcCache
+  | ClientAddress;

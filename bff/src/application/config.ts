@@ -31,20 +31,20 @@ export interface CookieKey {
 export const VAULT_BACKENDS = ["drive", "s3"] as const;
 export type VaultBackend = (typeof VAULT_BACKENDS)[number];
 
-/** Identity mode derived from the storage backend (`drive` OAuth vs Google OIDC). */
-export type IdentityMode = "drive" | "oidc";
+/** Sign-in mode selected by `AUTH_MODE` (only on `s3`; `drive` is always Google). */
+export type AuthMode = "google" | "code";
 
-export const identityFor = (vaultBackend: VaultBackend): IdentityMode => {
+/** Identity mode: Drive OAuth, Google OIDC, or the single-owner access code (#191). */
+export type IdentityMode = "drive" | "oidc" | "code";
+
+export const identityFor = (vaultBackend: VaultBackend, authMode: AuthMode): IdentityMode => {
   switch (vaultBackend) {
     case "drive":
       return "drive";
     case "s3":
-      return "oidc";
+      return authMode === "code" ? "code" : "oidc";
   }
 };
-
-/** Sign-in mode selected by `AUTH_MODE` (only on `s3`; `drive` is always Google). */
-export type AuthMode = "google" | "code";
 
 /** The single-owner access code of `AUTH_MODE=code`. */
 export interface AccessCodeConfig {
@@ -292,7 +292,7 @@ export const parseConfig = (
         keys,
         google,
         vaultBackend,
-        identity: identityFor(vaultBackend),
+        identity: identityFor(vaultBackend, authMode),
         authMode,
         ...(accessCode === undefined ? {} : { accessCode }),
         ...(s3 === undefined ? {} : { s3 }),

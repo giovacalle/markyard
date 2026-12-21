@@ -53,6 +53,8 @@ export const createHost = ({ distDir, env, fetch: upstreamFetch, entropy, google
     fetch: upstreamFetch ?? createGuardedFetch(),
     entropy: entropy ?? systemEntropy,
     google,
+    // The socket peer (srvx `request.ip`), never a client-supplied `CF-Connecting-IP`.
+    clientIp: (request) => request.ip,
   });
   const serveStatic = createStaticHandler({ distDir });
 

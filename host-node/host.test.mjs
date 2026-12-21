@@ -12,12 +12,15 @@ import {
   FAKE_GOOGLE,
   FakeGoogle,
   NOW,
+  ORIGIN,
   RANDOM,
+  codeEnv,
   json,
   on,
   signedInCookie,
   testEnv,
 } from "../bff/test/support/harness.ts";
+import { FakeD1 } from "../bff/test/support/fake-d1.ts";
 import { CSP, NO_STORE_NO_TRANSFORM, SANDBOX_CSP } from "../bff/src/http/app.ts";
 import { BFF_ENV_NAMES, bffEnvFrom, createHost, withAccessLog } from "./host.mjs";
 import { startServer } from "./server.mjs";
@@ -143,6 +146,28 @@ describe("createHost routing", () => {
     writeFileSync(join(dir, "api", "health"), "shadow");
     const res = await send("/api/health");
     assert.equal(res.headers.get("content-type"), "application/json");
+  });
+});
+
+describe("createHost client address", () => {
+  it("rate-limits access-code attempts by the socket peer, never a client-sent CF-Connecting-IP", async () => {
+    const { parent, dir } = makeDist();
+    try {
+      const db = new FakeD1();
+      const host = createHost({ distDir: dir, env: { ...codeEnv(), STATE_DB: db }, entropy });
+      const request = new Request(`${ORIGIN}/api/auth/code`, {
+        method: "POST",
+        headers: { origin: ORIGIN, "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" },
+        body: JSON.stringify({ code: "wrong code value", remember: false }),
+      });
+      // srvx exposes the socket peer as `request.ip`.
+      Object.defineProperty(request, "ip", { value: "198.51.100.4" });
+
+      assert.equal((await host(request)).status, 401);
+      assert.deepEqual([...db.authFailures.keys()].sort(), ["global", "ip:198.51.100.4"]);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 

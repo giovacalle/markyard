@@ -21,6 +21,7 @@ import {
 import { makeOidcCache } from "../application/oidc.ts";
 import {
   AppConfig,
+  ClientAddress,
   CookieSealer,
   Entropy,
   OidcCache,
@@ -186,7 +187,15 @@ export interface Deps {
   readonly google?: GoogleUrls;
   /** Test seam overriding the derived identity mode for OIDC route tests. */
   readonly identity?: IdentityMode;
+  /**
+   * The client address of a request, for the access-code rate limit. Defaults to the
+   * `CF-Connecting-IP` header the Cloudflare edge sets; the Node host passes the socket peer.
+   */
+  readonly clientIp?: (request: Request) => string | undefined;
 }
+
+const cfConnectingIp = (request: Request): string | undefined =>
+  request.headers.get("cf-connecting-ip") ?? undefined;
 
 type Env = Readonly<Record<string, unknown>>;
 
@@ -208,6 +217,7 @@ export const makeFetch = (deps: Deps) => {
   const upstream = fetchUpstream(deps.fetch);
   const google = deps.google ?? productionGoogleUrls;
   const oidcCache = makeOidcCache();
+  const clientIp = deps.clientIp ?? cfConnectingIp;
 
   const prepare = (env: Env): Prepared => {
     const cached = cache.get(env);
@@ -257,6 +267,7 @@ export const makeFetch = (deps: Deps) => {
       Context.add(ResponseSink, makeSink(recorded)),
       Context.add(StateStore, prepared.stateStore),
       Context.add(OidcCache, oidcCache),
+      Context.add(ClientAddress, { ip: clientIp(request) }),
     );
     const response = await app.handler(request, context);
     return withSecurityHeaders(applySink(response, recorded));

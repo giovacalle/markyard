@@ -12,7 +12,11 @@ const fields = {
 };
 
 export class InvalidRequest extends Schema.Error<InvalidRequest>("InvalidRequest")(fields) {}
-export class Unauthenticated extends Schema.Error<Unauthenticated>("Unauthenticated")(fields) {}
+/** `authMode` is set only on `GET /api/session` in access-code mode, so the web picks its sign-in UI. */
+export class Unauthenticated extends Schema.Error<Unauthenticated>("Unauthenticated")({
+  ...fields,
+  authMode: Schema.optionalKey(Schema.Literal("code")),
+}) {}
 export class Forbidden extends Schema.Error<Forbidden>("Forbidden")(fields) {}
 export class NotFound extends Schema.Error<NotFound>("NotFound")(fields) {}
 export class NameExists extends Schema.Error<NameExists>("NameExists")(fields) {}
@@ -49,6 +53,10 @@ export const forbidden = (message: string): Forbidden =>
 
 export const notSignedIn = (): Unauthenticated =>
   new Unauthenticated({ code: "unauthenticated", message: "Not signed in" });
+
+/** `POST /api/auth/code` with a code that does not match `ACCESS_CODE_HASH`. */
+export const wrongCode = (): Unauthenticated =>
+  new Unauthenticated({ code: "unauthenticated", message: "Wrong code" });
 
 /** The body of a session that came in but cannot be used. Its cookie is cleared by the caller. */
 export const sessionEndedError = (): Unauthenticated =>
@@ -89,6 +97,10 @@ export const rateLimitedError = (drive = true): RateLimited =>
       ? "Google Drive is busy. Try again shortly."
       : "Storage is busy. Try again shortly.",
   });
+
+/** Too many failed access-code attempts; its `Retry-After` header is set by the caller. */
+export const tooManyAttempts = (): RateLimited =>
+  new RateLimited({ code: "rate_limited", message: "Too many attempts. Try again later." });
 
 export const lengthRequired = (): LengthRequired =>
   new LengthRequired({

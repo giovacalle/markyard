@@ -37,6 +37,11 @@ export interface OidcSession {
   readonly iat: number;
   /** Per-email session epoch captured at sign-in (`0` when no state database is bound). */
   readonly ep: number;
+  /**
+   * Access-code sessions only (#191): "remember me" was ticked. `true` is a 30-day sliding
+   * session; `false` a browser-session cookie capped at 24 hours. Absent on Google OIDC sessions.
+   */
+  readonly rm?: boolean | undefined;
 }
 
 export type AnySession = Session | OidcSession;
@@ -69,6 +74,7 @@ const optional = <T>(
 };
 
 const isString = (u: unknown): u is string => typeof u === "string";
+const isBoolean = (u: unknown): u is boolean => typeof u === "boolean";
 
 /** A display name trimmed and capped, or `undefined` when it is not a non-blank string. */
 export const normalizeName = (u: unknown): string | undefined => {
@@ -124,6 +130,7 @@ export const encodeOidcSession = (session: OidcSession): string => {
     out["rootFolderId"] = session.rootFolderId;
   out["iat"] = session.iat;
   out["ep"] = session.ep;
+  if (session.rm !== undefined) out["rm"] = session.rm;
   return JSON.stringify(out);
 };
 
@@ -132,13 +139,15 @@ export const decodeOidcSession = (json: unknown): OidcSession | undefined => {
   if (!isString(json["email"]) || !isU64(json["iat"]) || !isU64(json["ep"])) return undefined;
   const name = optional(json, "name", isString);
   const root = optional(json, "rootFolderId", isString);
-  if (!name.ok || !root.ok) return undefined;
+  const rm = optional(json, "rm", isBoolean);
+  if (!name.ok || !root.ok || !rm.ok) return undefined;
   return {
     email: json["email"],
     name: normalizeName(name.value),
     rootFolderId: root.value !== undefined && isValidId(root.value) ? root.value : undefined,
     iat: json["iat"],
     ep: json["ep"],
+    ...(rm.value === undefined ? {} : { rm: rm.value }),
   };
 };
 
