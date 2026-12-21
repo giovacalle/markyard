@@ -6,11 +6,30 @@ import { build, defineConfig, type Plugin } from "vite-plus";
 import { sandboxPageHtml } from "./src/pluginSandboxPage";
 import { buildServiceWorkerSource, collectPrecacheUrls, SHELL_CACHE_PREFIX } from "./src/sw-source";
 
+const SANDBOX_VERSION_ID = "virtual:plugin-sandbox-version";
+
 function pluginSandboxPage(): Plugin {
+  let isBuild = false;
+  let runtimeCode: string | undefined;
+  let hash = "dev";
+
   return {
     name: "markyard-plugin-sandbox",
-    apply: "build",
-    async generateBundle() {
+    configResolved(config) {
+      isBuild = config.command === "build" && !config.build.ssr;
+    },
+    resolveId(id) {
+      return id === SANDBOX_VERSION_ID ? `\0${SANDBOX_VERSION_ID}` : undefined;
+    },
+    load(id) {
+      return id === `\0${SANDBOX_VERSION_ID}`
+        ? `export default ${JSON.stringify(hash)};`
+        : undefined;
+    },
+    async buildStart() {
+      if (!isBuild || runtimeCode !== undefined) {
+        return;
+      }
       const built = await build({
         configFile: false,
         publicDir: false,
@@ -28,7 +47,6 @@ function pluginSandboxPage(): Plugin {
         },
       });
       const outputs = Array.isArray(built) ? built : [built];
-      let runtimeCode: string | undefined;
       for (const out of outputs) {
         if (!("output" in out)) continue;
         for (const item of out.output) {
@@ -42,7 +60,12 @@ function pluginSandboxPage(): Plugin {
       if (runtimeCode === undefined) {
         throw new Error("Plugin sandbox build produced no runtime chunk.");
       }
-      const hash = createHash("sha256").update(runtimeCode).digest("hex").slice(0, 8);
+      hash = createHash("sha256").update(runtimeCode).digest("hex").slice(0, 8);
+    },
+    generateBundle() {
+      if (!isBuild || runtimeCode === undefined) {
+        return;
+      }
       const runtimeFileName = `assets/plugin-sandbox-${hash}.js`;
       this.emitFile({
         type: "asset",

@@ -112,6 +112,7 @@ export function buildServiceWorkerSource(
   const uniqueUrls = Array.from(new Set(precacheUrls)).sort();
   return `const CACHE_PREFIX = ${JSON.stringify(SHELL_CACHE_PREFIX)};
 const CACHE_NAME = ${JSON.stringify(cacheName)};
+const PLUGIN_SANDBOX_URL = ${JSON.stringify(PLUGIN_SANDBOX_URL)};
 const PRECACHE_URLS = ${JSON.stringify(uniqueUrls, null, 2)};
 const IMAGE_CACHES = ${JSON.stringify(IMAGE_CACHES)};
 const IMAGE_CACHE_LIMITS = ${JSON.stringify(IMAGE_CACHE_LIMITS)};
@@ -138,7 +139,15 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     self.caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then((cache) =>
+        cache.addAll(
+          PRECACHE_URLS.map((url) =>
+            url === PLUGIN_SANDBOX_URL
+              ? new Request(new URL(url, self.location.origin).href, { cache: "no-cache" })
+              : url,
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
