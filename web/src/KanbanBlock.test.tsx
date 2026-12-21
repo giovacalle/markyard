@@ -264,7 +264,10 @@ describe("Kanban fence write-back", () => {
   it("disables the card menus and add buttons in read-only mode", async () => {
     render(<Preview text={NOTE} />);
     const board = await screen.findByRole("region", { name: "Kanban board" });
-    expect(within(board).getByRole("button", { name: "Actions for One" })).toBeDisabled();
+    expect(within(board).getByRole("button", { name: "Actions for One" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     expect(within(board).getByRole("button", { name: "Add card to Todo" })).toBeDisabled();
     expect(within(board).getByRole("button", { name: "Add card to Done" })).toBeDisabled();
   });

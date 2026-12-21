@@ -258,7 +258,7 @@
     @apply m-0 min-w-0 break-words text-neutral-700 dark:text-neutral-300;
   }
   .markdown-preview .kanban-card-actions {
-    @apply shrink-0 disabled:cursor-not-allowed disabled:opacity-40;
+    @apply shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-40;
   }
   .markdown-preview .kanban-add {
     @apply flex items-center gap-1 rounded-md px-1 py-1 text-xs font-medium text-neutral-500 transition-colors enabled:hover:bg-neutral-200/70 enabled:hover:text-neutral-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-neutral-400 dark:enabled:hover:bg-neutral-800 dark:enabled:hover:text-neutral-100;

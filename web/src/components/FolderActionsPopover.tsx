@@ -10,6 +10,7 @@ import {
 import { useState } from "react";
 import type { DriveNode } from "../api";
 import { CopyPathItem } from "./CopyPathItem";
+import type { TriggerHint } from "./FileActionsPopover";
 import {
   EditIcon,
   FolderInputIcon,
@@ -40,6 +41,7 @@ export function FolderActionsPopover({
   onMove,
   onDelete,
   getPath,
+  triggerHint,
 }: {
   folder: DriveNode;
   /** Lets the tree open this menu from a right-click with focus on its first item. */
@@ -55,6 +57,8 @@ export function FolderActionsPopover({
   onDelete?: (folder: DriveNode) => void;
   /** Root-relative path for "Copy path"; the row is hidden without it. */
   getPath?: () => string | null;
+  /** Pointer handlers that show the ⋯ button's hover hint, such as the file tree's shared tooltip. */
+  triggerHint?: TriggerHint;
 }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
@@ -64,7 +68,7 @@ export function FolderActionsPopover({
     <Menu controller={controller} open={open} onOpenChange={(next) => setOpen(next)}>
       <MenuTrigger
         aria-label={`Actions for ${folder.name}`}
-        title="Folder actions"
+        {...triggerHint}
         onKeyDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
         className={ACTIONS_MENU_TRIGGER_CLASS}

@@ -751,7 +751,7 @@ describe("Query board via Preview", () => {
 
     expect(within(board).queryByRole("button", { name: /Add card/ })).toBeNull();
     for (const actions of within(board).getAllByRole("button", { name: /^Actions for/ })) {
-      expect(actions).toBeDisabled();
+      expect(actions).toHaveAttribute("aria-disabled", "true");
     }
     const from = within(board).getByRole("link", { name: "Ship" });
     const to = within(board).getByRole("region", { name: "todo" });
@@ -995,7 +995,9 @@ describe("Query board via Preview", () => {
       const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
       const board = await screen.findByRole("region", { name: "Query board" });
 
-      expect(within(board).getByRole("button", { name: "Actions for Both" })).toBeDisabled();
+      const both = within(board).getByRole("button", { name: "Actions for Both" });
+      expect(both).toHaveAttribute("aria-disabled", "true");
+      expect(both).toHaveAccessibleDescription('This note has more than one "status" value');
       expect(dragTo(board, "Both", "todo")).toBe(false);
       expect(await menuTargets(board, "Ship")).toEqual(["todo", "review"]);
       dragTo(board, "Ship", "No status");
@@ -1096,8 +1098,12 @@ describe("Query board via Preview", () => {
       expect(within(board).getByRole("status")).toHaveTextContent(
         "This note's \"status\" property can't be changed from the board.",
       );
-      // The board shows the fresh text: the card's actions are now disabled.
-      expect(within(board).getByRole("button", { name: "Actions for Ship" })).toBeDisabled();
+      // The board shows the fresh text: the card's actions are now disabled, and say why.
+      const ship = within(board).getByRole("button", { name: "Actions for Ship" });
+      expect(ship).toHaveAttribute("aria-disabled", "true");
+      expect(ship).toHaveAccessibleDescription(
+        "This note's \"status\" property can't be changed from the board",
+      );
     });
 
     it("writes nothing and says nothing when the move would leave the note as it is", async () => {
@@ -1132,9 +1138,14 @@ describe("Query board via Preview", () => {
       );
       const board = await screen.findByRole("region", { name: "Query board" });
 
-      expect(within(board).getByRole("button", { name: "Actions for Ship" })).toBeEnabled();
+      expect(within(board).getByRole("button", { name: "Actions for Ship" })).not.toHaveAttribute(
+        "aria-disabled",
+      );
       for (const title of ["Tagged", "Twice"]) {
-        expect(within(board).getByRole("button", { name: `Actions for ${title}` })).toBeDisabled();
+        expect(within(board).getByRole("button", { name: `Actions for ${title}` })).toHaveAttribute(
+          "aria-disabled",
+          "true",
+        );
         expect(dragTo(board, title, "doing")).toBe(false);
       }
       expect(enqueueSave).not.toHaveBeenCalled();
@@ -1144,7 +1155,7 @@ describe("Query board via Preview", () => {
       renderBoard(QUERY, { onRewriteNote: vi.fn(), withSyncQueue: false });
       const board = await screen.findByRole("region", { name: "Query board" });
       for (const actions of within(board).getAllByRole("button", { name: /^Actions for/ })) {
-        expect(actions).toBeDisabled();
+        expect(actions).toHaveAttribute("aria-disabled", "true");
       }
       expect(dragTo(board, "Ship", "todo")).toBe(false);
     });
