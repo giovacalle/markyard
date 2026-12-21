@@ -140,6 +140,11 @@ export interface AttachmentsMoveResult {
   offline?: boolean;
   /** The old folder stays because a child failed or it was not empty. */
   keptOldFolder: "failed" | "not_empty" | null;
+  /**
+   * A relocate could not rename the folder (after moving it, if it had to move): where the folder
+   * and its attachments are now. Retrying renames it from there.
+   */
+  renameFailed?: { path: string; name: string; folder: DriveNode; parentId: string };
 }
 
 /**
@@ -258,27 +263,41 @@ async function relocate(
     queued,
     keptOldFolder: failed ? "failed" : null,
   });
+  let parentId: string;
+  // Path backends (S3) give a moved folder a new id: the rename must use the one the move answers.
+  let folder = offer.folder;
+  let queued = false;
   try {
-    const parent = await ensureVaultFolder(queryClient, opsQueue, root, plan.parentPath);
-    let queued = false;
-    if (parent.folder.id !== offer.parentId) {
+    parentId = (await ensureVaultFolder(queryClient, opsQueue, root, plan.parentPath)).folder.id;
+    if (parentId !== offer.parentId) {
       const moved = await opsQueue.moveNode({
-        id: offer.folder.id,
+        id: folder.id,
         kind: "folder",
         fromParentId: offer.parentId,
-        toParentId: parent.folder.id,
-        node: offer.folder,
+        toParentId: parentId,
+        node: folder,
       });
+      folder = moved.node;
       queued = moved.status === "queued";
     }
-    if (offer.folder.name !== plan.name) {
-      const renamed = await opsQueue.renameFolder(offer.folder.id, plan.name, offer.folder.name);
-      queued = queued || renamed.status === "queued";
-    }
-    return result(false, queued);
   } catch {
     return result(true, false);
   }
+  if (folder.name !== plan.name) {
+    try {
+      const renamed = await opsQueue.renameFolder(folder.id, plan.name, folder.name);
+      queued = queued || renamed.status === "queued";
+    } catch {
+      const path = plan.parentPath === "" ? folder.name : `${plan.parentPath}/${folder.name}`;
+      return {
+        ...result(true, false),
+        failed: [folder],
+        keptOldFolder: null,
+        renameFailed: { path, name: plan.name, folder, parentId },
+      };
+    }
+  }
+  return result(false, queued);
 }
 
 async function merge(
@@ -348,7 +367,10 @@ export function retryOffer(
   result: AttachmentsMoveResult,
 ): AttachmentsMoveOffer {
   if (offer.plan.kind === "relocate") {
-    return offer;
+    const at = result.renameFailed;
+    return at === undefined
+      ? offer
+      : { ...offer, fromPath: at.path, folder: at.folder, parentId: at.parentId };
   }
   return {
     ...offer,
@@ -359,8 +381,15 @@ export function retryOffer(
 
 const plural = (n: number) => `${n} attachment${n === 1 ? "" : "s"}`;
 
-/** The result notice: moved and failed counts, and why the old folder stayed. */
+/**
+ * The result notice: moved and failed counts and why the old folder stayed, or where the folder
+ * is when only its rename failed.
+ */
 export function describeAttachmentsMove(result: AttachmentsMoveResult): string {
+  if (result.renameFailed !== undefined) {
+    const { path, name } = result.renameFailed;
+    return `The attachments are in ${path}: renaming the folder to ${name} failed.`;
+  }
   if (result.failedCount > 0) {
     return `Moved ${plural(result.moved)}; ${result.failedCount} failed. The old folder was kept.`;
   }

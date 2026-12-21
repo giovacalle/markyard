@@ -57,10 +57,17 @@ type Node = ReturnType<typeof node>;
 /**
  * An in-memory Drive behind the BFF routes the move uses: listings, folder create, file and folder
  * PATCH (move and/or rename) and folder DELETE. Records every write as `verb:id:detail`.
+ * `pathIds` behaves like the S3 backend: a moved or renamed folder gets a new id
+ * (`<parentId>/<name>`) and its old id answers 404.
  */
 function drive(
   initial: Record<string, Node[]>,
-  options?: { failMove?: Set<string>; unavailable?: boolean },
+  options?: {
+    failMove?: Set<string>;
+    failRename?: Set<string>;
+    unavailable?: boolean;
+    pathIds?: boolean;
+  },
 ) {
   const children = new Map<string, Node[]>(
     Object.entries(initial).map(([id, nodes]) => [id, [...nodes]]),
@@ -88,9 +95,27 @@ function drive(
           { status: 409 },
         );
       }
-      const current = find(id);
       const from = parentOf(id);
-      const next = { ...current, name: body.name ?? current.name };
+      if (options?.pathIds === true && from === undefined) {
+        calls.push(`not-found:${id}`);
+        return HttpResponse.json({ code: "not_found", message: "Not found." }, { status: 404 });
+      }
+      if (body.parentId === undefined && body.name !== undefined && options?.failRename?.has(id)) {
+        calls.push(`rename-failed:${id}`);
+        return HttpResponse.json(
+          { code: "name_exists", message: "An item with this name already exists." },
+          { status: 409 },
+        );
+      }
+      const current = find(id);
+      const name = body.name ?? current.name;
+      const newId =
+        options?.pathIds === true && kind === "folders" ? `${body.parentId ?? from}/${name}` : id;
+      const next = { ...current, id: newId, name };
+      if (newId !== id) {
+        children.set(newId, children.get(id) ?? []);
+        children.delete(id);
+      }
       if (body.parentId !== undefined) {
         calls.push(`move:${id}:${body.parentId}`);
         if (from !== undefined) {
@@ -113,7 +138,12 @@ function drive(
     });
 
   server.use(
-    http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+    http.get("/api/session", () =>
+      HttpResponse.json({
+        email: "owner@example.com",
+        ...(options?.pathIds === true ? { backend: "s3" } : {}),
+      }),
+    ),
     http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
     http.get("/api/folders/:id/children", ({ params }) => {
       listed.push(String(params.id));
@@ -321,6 +351,74 @@ describe("moving attachments when the Attachments path changes", () => {
     expect(getSettings().attachmentsFolder).toBe("Assets/Images");
     expect(await screen.findByText("Moved 2 attachments to Assets/Images")).toBeInTheDocument();
   });
+
+  it("renames the moved folder by its new id when a move changes it (S3)", async () => {
+    const { calls, children } = drive(
+      {
+        "root-id": [node("att", "_attachments", "folder"), node("note", "a.md", "markdown")],
+        att: IMAGES,
+      },
+      { pathIds: true },
+    );
+    render(<App />);
+    await screen.findByText("_attachments");
+
+    const settings = await openVaultSettings();
+    await changeAttachmentsPath(settings, "Assets/Images");
+    fireEvent.click(within(await moveDialog()).getByRole("button", { name: "Move" }));
+
+    await vi.waitFor(() =>
+      expect(calls).toEqual([
+        "create:root-id:Assets",
+        "move:att:new-folder-1",
+        "rename:new-folder-1/_attachments:Images",
+      ]),
+    );
+    expect(await screen.findByText("Moved 2 attachments to Assets/Images")).toBeInTheDocument();
+    expect(children.get("new-folder-1")?.map((n) => n.name)).toEqual(["Images"]);
+    expect(children.get("new-folder-1/Images")).toEqual(IMAGES);
+  });
+
+  it.each([
+    { backend: "Drive", pathIds: false, movedId: "att" },
+    { backend: "S3", pathIds: true, movedId: "new-folder-1/_attachments" },
+  ])(
+    "says where the folder is when its rename fails after the move, and Retry only renames ($backend)",
+    async ({ pathIds, movedId }) => {
+      const failRename = new Set([movedId]);
+      const { calls, children } = drive(
+        {
+          "root-id": [node("att", "_attachments", "folder"), node("note", "a.md", "markdown")],
+          att: IMAGES,
+        },
+        { pathIds, failRename },
+      );
+      render(<App />);
+      await screen.findByText("_attachments");
+
+      const settings = await openVaultSettings();
+      await changeAttachmentsPath(settings, "Assets/Images");
+      fireEvent.click(within(await moveDialog()).getByRole("button", { name: "Move" }));
+
+      expect(
+        await screen.findByText(
+          "The attachments are in Assets/_attachments: renaming the folder to Images failed.",
+        ),
+      ).toBeInTheDocument();
+      expect(calls).toEqual([
+        "create:root-id:Assets",
+        "move:att:new-folder-1",
+        `rename-failed:${movedId}`,
+      ]);
+
+      failRename.clear();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+      expect(await screen.findByText("Moved 2 attachments to Assets/Images")).toBeInTheDocument();
+      expect(calls.slice(3)).toEqual([`rename:${movedId}:Images`]);
+      expect(children.get("new-folder-1")?.map((n) => n.name)).toEqual(["Images"]);
+    },
+  );
 
   it("only renames when the new path is a sibling of the old folder", async () => {
     const { calls } = drive({
