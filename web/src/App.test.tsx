@@ -51,6 +51,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  history.replaceState(null, "", "/");
   server.resetHandlers();
   focusManager.setFocused(undefined);
   hydrationControl.pending.length = 0;
@@ -215,6 +216,69 @@ describe("App", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
     expect(sidebar).not.toHaveAttribute("hidden");
+  });
+
+  it("hides header sync and search below md, shows them on desktop only with the sidebar collapsed, and drops the copy button", async () => {
+    history.replaceState(null, "", "/?file=a-id");
+    server.use(
+      http.get("/api/session", () => signedIn()),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({
+          nodes: [
+            {
+              id: "a-id",
+              name: "alpha.md",
+              kind: "markdown",
+              modifiedTime: "2026-11-01T10:00:00.000Z",
+            },
+          ],
+        }),
+      ),
+      http.get(
+        "/api/files/a-id/content",
+        () =>
+          new HttpResponse("# Alpha", {
+            status: 200,
+            headers: { "Content-Type": "application/octet-stream", ETag: '"etag-1"' },
+          }),
+      ),
+      http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "1" })),
+    );
+    render(<App />);
+
+    const sidebar = await screen.findByRole("complementary", { name: "Sidebar" });
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
+    const header = within(preview).getByRole("banner");
+
+    // Sidebar expanded: the header never shows sync or search, at any width.
+    for (const button of [
+      within(header).getByRole("button", { name: /^Sync status:/ }),
+      within(header).getByRole("button", { name: "Search notes and commands" }),
+    ]) {
+      expect(button).toHaveClass("hidden");
+      expect(button).not.toHaveClass("inline-flex");
+      expect(button).not.toHaveClass("md:inline-flex");
+    }
+    expect(within(header).queryByRole("button", { name: "Copy as rich text" })).toBeNull();
+
+    // The sidebar keeps sync status and search reachable at every width.
+    const sidebarSync = within(sidebar).getByRole("button", { name: /^Sync status:/ });
+    expect(sidebarSync).toHaveClass("inline-flex");
+    expect(sidebarSync).not.toHaveClass("hidden");
+    expect(sidebarSync).not.toHaveClass("md:inline-flex");
+    expect(within(sidebar).getByRole("button", { name: /Search/ })).toBeInTheDocument();
+
+    // Sidebar collapsed: desktop (md and up) shows them in the header, mobile still does not.
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Collapse sidebar" }));
+    for (const button of [
+      within(header).getByRole("button", { name: /^Sync status:/ }),
+      within(header).getByRole("button", { name: "Search notes and commands" }),
+    ]) {
+      expect(button).toHaveClass("hidden", "md:inline-flex");
+      expect(button).not.toHaveClass("inline-flex");
+    }
+    expect(within(header).queryByRole("button", { name: "Copy as rich text" })).toBeNull();
   });
 
   it("sign out posts to /api/auth/logout, clears expanded folders and settings, and returns to sign-in", async () => {

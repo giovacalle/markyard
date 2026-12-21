@@ -406,7 +406,7 @@ describe("Command Palette (Cmd+K)", () => {
     expect(posts).toEqual([{ folderId: "root-id", name: "weekend ideas.md", content: "" }]);
   });
 
-  it("> copy writes the current note as rich text, and the header button does the same", async () => {
+  it("> copy writes the current note as rich text, and the header has no copy button", async () => {
     history.replaceState(null, "", "/?file=a-id");
     server.use(
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
@@ -430,8 +430,7 @@ describe("Command Palette (Cmd+K)", () => {
       fireEvent.click(within(dialog).getByRole("option", { name: /Copy as Rich Text/ }));
       await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("# Alpha"));
 
-      fireEvent.click(within(preview).getByRole("button", { name: "Copy as rich text" }));
-      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+      expect(within(preview).queryByRole("button", { name: "Copy as rich text" })).toBeNull();
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }

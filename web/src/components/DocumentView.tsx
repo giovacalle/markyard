@@ -71,7 +71,6 @@ import { useAttachmentRefs } from "../useAttachmentRefs";
 import type { ImageResolver } from "../attachmentResolver";
 import { remapRecentFile, type HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
-import { CopyRichTextButton } from "./CopyRichTextButton";
 import { IconTooltip } from "./IconTooltip";
 import type { EditorHandle } from "./Editor";
 import { HistoryIcon, LockIcon, PanelRightIcon, UnlockIcon } from "./icons";
@@ -1636,7 +1635,6 @@ function DocumentSession({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <CopyRichTextButton getText={() => draftRef.current} />
             {capabilities.revisions && (
               <IconTooltip
                 label="Version history"

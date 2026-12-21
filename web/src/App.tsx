@@ -1389,7 +1389,7 @@ function SessionContent({
             type="button"
             {...paletteTriggerProps}
             className={`${
-              sidebarCollapsed ? "inline-flex" : "inline-flex md:hidden"
+              sidebarCollapsed ? "hidden md:inline-flex" : "hidden"
             } size-7 shrink-0 items-center justify-center rounded-md text-neutral-600 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100`}
           />
         }
@@ -1398,12 +1398,13 @@ function SessionContent({
       </IconTooltip>
     );
 
-    // The sidebar shows the sync status; the main header shows it when the sidebar is away.
+    // The sidebar shows sync status and search at every width. On desktop the main header
+    // repeats them while the sidebar is collapsed; below md the header never shows them.
     const headerControls = (
       <>
         <SyncInspector
           {...syncInspectorProps}
-          className={sidebarCollapsed ? "inline-flex" : "inline-flex md:hidden"}
+          className={sidebarCollapsed ? "hidden md:inline-flex" : "hidden"}
         />
         {headerSearchButton}
       </>
@@ -1445,11 +1446,7 @@ function SessionContent({
                     >
                       {rootTitle}
                     </h1>
-                    <SyncInspector
-                      {...syncInspectorProps}
-                      align="start"
-                      className="hidden md:inline-flex"
-                    />
+                    <SyncInspector {...syncInspectorProps} align="start" className="inline-flex" />
                   </div>
                   <IconTooltip
                     label="Collapse sidebar"
