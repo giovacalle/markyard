@@ -1845,6 +1845,7 @@ function DocumentSession({
           id={drawerId}
           fileId={fileId}
           text={draft}
+          resolveImage={attachments.resolve}
           frontmatter={frontmatter}
           drawerRef={drawerRef}
           readOnly={readOnly}

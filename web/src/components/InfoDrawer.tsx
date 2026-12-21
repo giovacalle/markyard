@@ -1,18 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { type RefObject, useMemo, useRef, useState } from "react";
 import { fetchAttachments } from "../api";
-import {
-  type AttachmentRef,
-  attachmentPreviewUrl,
-  extractAttachmentRefs,
-  removeAttachmentRefs,
-} from "../attachmentRefs";
+import { attachmentPreviewUrl } from "../attachmentRefs";
+import type { ImageResolver } from "../attachmentResolver";
 import { collectKnownTags } from "../attachmentTags";
 import { useCapabilities } from "../capabilities";
 import { extractHeadings, type HeadingItem } from "../commandSearch";
 import { documentStats } from "../documentStats";
 import { extractFrontmatterTags, type Frontmatter } from "../frontmatter";
 import { findBacklinks } from "../linkIndex";
+import {
+  type AttachmentRef,
+  extractAttachmentRefs,
+  removeAttachmentRefs,
+} from "../noteAttachments";
 import { usePkm } from "../pkm";
 import { useSettings } from "../settings";
 import { useVaultDocuments } from "../useVaultDocuments";
@@ -94,11 +95,13 @@ function Backlinks({ fileId }: { fileId: string }) {
 /** The images the open note embeds from `_attachments`, each inspectable/taggable or removable. */
 function NoteAttachments({
   text,
+  resolveImage,
   readOnly,
   offline,
   onEditText,
 }: {
   text: string;
+  resolveImage: ImageResolver;
   readOnly: boolean;
   offline: boolean;
   onEditText?: (nextText: string) => void;
@@ -106,7 +109,7 @@ function NoteAttachments({
   const { attachmentsFolder } = useSettings();
   const capabilities = useCapabilities();
   const pkm = usePkm();
-  const refs = useMemo(() => extractAttachmentRefs(text), [text]);
+  const refs = useMemo(() => extractAttachmentRefs(text, resolveImage), [text, resolveImage]);
   const noteTags = useMemo(() => extractFrontmatterTags(text), [text]);
   const textRef = useRef(text);
   textRef.current = text;
@@ -221,7 +224,9 @@ function NoteAttachments({
           attachmentId={removing.id}
           count={removing.count}
           offline={offline}
-          onRemoveFromNote={() => onEditText?.(removeAttachmentRefs(textRef.current, removing.id))}
+          onRemoveFromNote={() =>
+            onEditText?.(removeAttachmentRefs(textRef.current, removing.id, resolveImage))
+          }
           onClose={() => setRemoving(null)}
         />
       )}
@@ -233,6 +238,7 @@ export function InfoDrawer({
   id,
   fileId,
   text,
+  resolveImage,
   frontmatter,
   drawerRef,
   readOnly = false,
@@ -245,6 +251,8 @@ export function InfoDrawer({
   /** The open note, for its backlinks. */
   fileId?: string;
   text: string;
+  /** The open note's image resolver, so its attachment list matches the preview. */
+  resolveImage: ImageResolver;
   readOnly?: boolean;
   offline?: boolean;
   /** Saves `nextText` as the note's whole content (e.g. with an image removed). */
@@ -324,6 +332,7 @@ export function InfoDrawer({
 
           <NoteAttachments
             text={text}
+            resolveImage={resolveImage}
             readOnly={readOnly}
             offline={offline}
             onEditText={onEditText}
