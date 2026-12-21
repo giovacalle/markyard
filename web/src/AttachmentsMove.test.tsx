@@ -449,6 +449,7 @@ describe("moving attachments when the Attachments path changes", () => {
     expect(calls).toEqual(["move:img-1:media", "move:img-2:media"]);
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("queues the move offline, survives a reload and replays it on reconnect", async () => {
     const { calls, listed } = drive({
       "root-id": [node("att", "_attachments", "folder"), node("media", "Media", "folder")],

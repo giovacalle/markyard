@@ -305,19 +305,19 @@ describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", ()
     expect(previewWrapper?.contains(header)).toBe(true);
   });
 
-  it("tags Settings, Tasks and Attachments regions when rendered", async () => {
-    const sampleDocs: VaultDocument[] = [
-      {
-        id: "d1",
-        name: "Plan.md",
-        path: [],
-        folderId: "root-id",
-        text: "- [ ] item\n",
-        revision: "r1",
-      },
-    ];
+  const sampleDocs: VaultDocument[] = [
+    {
+      id: "d1",
+      name: "Plan.md",
+      path: [],
+      folderId: "root-id",
+      text: "- [ ] item\n",
+      revision: "r1",
+    },
+  ];
 
-    const settingsRender = render(
+  it("tags the Settings region when rendered", () => {
+    render(
       <SettingsDialog
         open
         onClose={vi.fn()}
@@ -331,18 +331,20 @@ describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", ()
       />,
     );
     expect(document.querySelector('[data-region="settings"]')).not.toBeNull();
-    settingsRender.unmount();
+  });
 
-    const tasksRender = render(
+  it("tags the Tasks region when rendered", () => {
+    render(
       <QueryClientProvider client={new QueryClient()}>
         <TasksPanel docs={sampleDocs} vaultPinned={false} onToggle={vi.fn()} onOpenNote={vi.fn()} />
       </QueryClientProvider>,
     );
     expect(document.querySelector('[data-region="tasks"]')).not.toBeNull();
-    tasksRender.unmount();
+  });
 
+  it("tags the Attachments region when rendered", () => {
     server.use(http.get("/api/attachments", () => HttpResponse.json({ attachments: [] })));
-    const attachmentsRender = render(
+    render(
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
@@ -356,7 +358,6 @@ describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", ()
       </QueryClientProvider>,
     );
     expect(document.querySelector('[data-region="attachments"]')).not.toBeNull();
-    attachmentsRender.unmount();
   });
 
   it("wires --markyard-font-text, --markyard-text-size and --markyard-line-height into the Editor shadow root", async () => {

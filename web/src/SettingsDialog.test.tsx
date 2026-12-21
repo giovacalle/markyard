@@ -530,16 +530,16 @@ describe("Settings dialog", () => {
     expect(await screen.findByRole("region", { name: "Editor" })).toBeInTheDocument();
   });
 
-  it("shows the cloud sync status", async () => {
+  it("shows the cloud sync status as local only when cloud sync is off", async () => {
     vault({ cloudSync: false });
-    const { unmount } = render(<App />);
+    render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
-    let dialog = await openSettingsFromAccount();
+    const dialog = await openSettingsFromAccount();
     showSection(dialog, "Sync & Storage");
     expect(within(dialog).getByTestId("settings-cloud-sync")).toHaveTextContent(/^Local only$/);
-    unmount();
+  });
 
-    server.resetHandlers();
+  it("shows the cloud sync status as active when cloud sync is on", async () => {
     vault({ cloudSync: true });
     server.use(
       http.get("/api/state", () =>
@@ -551,7 +551,7 @@ describe("Settings dialog", () => {
     );
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
-    dialog = await openSettingsFromAccount();
+    const dialog = await openSettingsFromAccount();
     showSection(dialog, "Sync & Storage");
     // Whatever the backend (D1 on Cloudflare, SQLite on the Node host), the copy names none.
     expect(within(dialog).getByTestId("settings-cloud-sync")).toHaveTextContent(/^Active$/);
@@ -657,7 +657,7 @@ describe("Settings dialog", () => {
     expect(document.activeElement).toBe(offlineSwitch);
   });
 
-  it("controls custom CSS via the Appearance switch and Styles folder and shows all status states", async () => {
+  it("controls custom CSS via the Appearance switch and Styles folder", async () => {
     vault({}, [node("a-id", "a.md", "markdown"), node("styles-dir", "_styles", "folder")]);
     server.use(
       http.get("/api/folders/styles-dir/children", () =>
@@ -668,12 +668,12 @@ describe("Settings dialog", () => {
       ),
     );
 
-    const { unmount } = render(<App />);
+    render(<App />);
     await vi.waitFor(() => {
       expect(getCustomCssSheet()!.cssRules.length).toBeGreaterThan(0);
     });
 
-    let dialog = await openSettingsFromAccount();
+    const dialog = await openSettingsFromAccount();
     expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
       "Loaded: look.md",
     );
@@ -718,45 +718,42 @@ describe("Settings dialog", () => {
     fireEvent.blur(stylesInput);
     resetSettings({ keepStorage: true });
     expect(getSettings()).toMatchObject({ customCss: false, stylesFolder: "theme" });
-    unmount();
+  });
 
-    // Existing _styles folder with no style notes reports "No style notes in _styles".
-    resetSettings();
-    server.resetHandlers();
+  it("reports an existing _styles folder with no style notes", async () => {
     vault({}, [node("a-id", "a.md", "markdown"), node("styles-empty", "_styles", "folder")]);
     server.use(
       http.get("/api/folders/styles-empty/children", () => HttpResponse.json({ nodes: [] })),
     );
-    const { unmount: unmountNoNotes } = render(<App />);
+    render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
-    dialog = await openSettingsFromAccount();
+    const dialog = await openSettingsFromAccount();
     await vi.waitFor(() => {
       expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
         "No style notes in _styles",
       );
     });
-    unmountNoNotes();
+  });
 
-    // Absent _styles folder in a listed root reports that the folder does not exist.
-    resetSettings();
-    server.resetHandlers();
+  it("reports an absent _styles folder in a listed root", async () => {
     vault();
-    const { unmount: unmountMissing } = render(<App />);
+    render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
-    dialog = await openSettingsFromAccount();
+    const dialog = await openSettingsFromAccount();
     await vi.waitFor(() => {
       expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
         "_styles does not exist",
       );
     });
-    unmountMissing();
+  });
 
-    // Disabled by ?nocss=1.
+  it("reports custom CSS disabled by ?nocss=1", async () => {
+    vault();
     history.replaceState(null, "", "/?nocss=1");
     resetCustomCssForTests();
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
-    dialog = await openSettingsFromAccount();
+    const dialog = await openSettingsFromAccount();
     expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
       "Disabled for this load by ?nocss=1",
     );
@@ -1752,36 +1749,38 @@ describe("Settings backend-aware wording", () => {
     );
   });
 
-  it("keeps Drive wording when backend is drive or omitted", () => {
-    for (const backend of [undefined, "drive"] as const) {
-      const { unmount } = render(
-        <SettingsDialog
-          open
-          onClose={vi.fn()}
-          vaultName="Notes"
-          onChangeVault={vi.fn()}
-          theme="system"
-          onThemeChange={vi.fn()}
-          cloudSync={false}
-          vaultPinned={false}
-          onPinVaultChange={vi.fn()}
-          pendingSyncCount={0}
-          onClearCache={vi.fn(async () => {})}
-          backend={backend}
-        />,
-      );
-      const dialog = screen.getByRole("dialog", { name: "Settings" });
-      showSection(dialog, "Sync & Storage");
-      expect(
-        within(dialog).getByText("Cached folders and notes on this device; reloaded from Drive."),
-      ).toBeInTheDocument();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
-      expect(
-        within(dialog).getByText("Clear the cache and reload the vault from Drive?"),
-      ).toBeInTheDocument();
-      unmount();
+  it.each([undefined, "drive"] as const)("keeps Drive wording when backend is %s", (backend) => {
+    render(
+      <SettingsDialog
+        open
+        onClose={vi.fn()}
+        vaultName="Notes"
+        onChangeVault={vi.fn()}
+        theme="system"
+        onThemeChange={vi.fn()}
+        cloudSync={false}
+        vaultPinned={false}
+        onPinVaultChange={vi.fn()}
+        pendingSyncCount={0}
+        onClearCache={vi.fn(async () => {})}
+        backend={backend}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    showSection(dialog, "Sync & Storage");
+    expect(
+      within(dialog).getByText("Cached folders and notes on this device; reloaded from Drive."),
+    ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear local cache" }));
+    expect(
+      within(dialog).getByText("Clear the cache and reload the vault from Drive?"),
+    ).toBeInTheDocument();
+  });
 
-      const pending = render(
+  it.each([undefined, "drive"] as const)(
+    "keeps Drive wording with pending saves when backend is %s",
+    (backend) => {
+      render(
         <SettingsDialog
           open
           onClose={vi.fn()}
@@ -1797,19 +1796,18 @@ describe("Settings backend-aware wording", () => {
           backend={backend}
         />,
       );
-      const pendingDialog = screen.getByRole("dialog", { name: "Settings" });
-      showSection(pendingDialog, "Sync & Storage");
+      const dialog = screen.getByRole("dialog", { name: "Settings" });
+      showSection(dialog, "Sync & Storage");
       expect(
-        within(pendingDialog).getByText("Wait until every note is saved to Drive before clearing."),
+        within(dialog).getByText("Wait until every note is saved to Drive before clearing."),
       ).toBeInTheDocument();
-      showSection(pendingDialog, "Vault");
-      expect(within(pendingDialog).getByRole("button", { name: "Change vault…" })).toHaveAttribute(
+      showSection(dialog, "Vault");
+      expect(within(dialog).getByRole("button", { name: "Change vault…" })).toHaveAttribute(
         "title",
         "Wait until every note is saved to Drive before changing vault.",
       );
-      pending.unmount();
-    }
-  });
+    },
+  );
 
   it("passes session.backend from App to SettingsDialog", async () => {
     vault({ backend: "s3" });

@@ -131,6 +131,7 @@ describe("file tree of the root folder", () => {
     expect(screen.queryByRole("tree", { name: "Notes" })).not.toBeInTheDocument();
   });
 
+  // test-timeout-allowed: waits out the real 1 s Retry-After delay the assertions measure.
   it("retries a rate_limited answer after the delay the BFF gives, without an error flash", async () => {
     signedInWithRoot();
     const calledAt: number[] = [];
@@ -675,6 +676,7 @@ describe("lazy tree expansion", () => {
     }
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("remembers expanded folders (including nested ones) across reloads", async () => {
     signedInWithRoot();
     server.use(
@@ -716,6 +718,7 @@ describe("lazy tree expansion", () => {
     expect(screen.queryByRole("treeitem", { name: /nested/ })).not.toBeInTheDocument();
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("Collapse all folders closes every expanded folder, nested ones included, and persists it", async () => {
     signedInWithRoot();
     server.use(
@@ -755,6 +758,7 @@ describe("lazy tree expansion", () => {
     expect(screen.queryByRole("treeitem", { name: /nested/ })).not.toBeInTheDocument();
   });
 
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("Sort descending reverses names in every folder, mixing folders and files, and persists", async () => {
     signedInWithRoot();
     server.use(

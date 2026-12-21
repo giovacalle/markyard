@@ -52,6 +52,7 @@ function signedIn() {
 }
 
 describe("last open note", () => {
+  // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
   it("reopens the note that was open last time when the app starts at /", async () => {
     signedIn();
     history.replaceState(null, "", "/?file=doc-2");

@@ -271,15 +271,16 @@ describe("App", () => {
     expect(screen.queryByText(ENDED_MESSAGE)).not.toBeInTheDocument();
   });
 
-  it("hides Sign out everywhere by default and posts to /api/auth/logout-everywhere when enabled", async () => {
+  it("hides Sign out everywhere by default", async () => {
     server.use(http.get("/api/session", () => signedIn()));
-    const { unmount } = render(<App />);
+    render(<App />);
 
     fireEvent.click(await screen.findByRole("button", { name: /Account: owner@example\.com/ }));
     expect(await screen.findByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Sign out everywhere" })).not.toBeInTheDocument();
-    unmount();
+  });
 
+  it("posts to /api/auth/logout-everywhere when Sign out everywhere is enabled", async () => {
     let active = true;
     let logoutEverywhereCalls = 0;
     server.use(
