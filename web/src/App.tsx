@@ -2010,6 +2010,15 @@ export function App() {
 
   const [driveChanges] = useState(() => new DriveChanges(queryClient));
   useEffect(() => driveChanges.connect(), [driveChanges]);
+  useEffect(
+    () =>
+      opsQueue.onIdRemapped(({ localId, node, kind }) => {
+        if (kind === "file") {
+          void driveChanges.renameNote(localId, node);
+        }
+      }),
+    [opsQueue, driveChanges],
+  );
 
   const [vaultSync] = useState(() => new VaultSync(queryClient));
   // Stop (not dispose) on unmount: Strict Mode remounts effects and the instance must keep working.
