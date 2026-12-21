@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
+import { ATTACHMENT_SIDECAR_NAME } from "../src/domain/attachments.ts";
 import { base64UrlNoPad, hex, utf8 } from "../src/domain/encoding.ts";
 import { claimedTrashFolderName, isValidTrashFolderName } from "../src/domain/vault-paths.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
@@ -2567,5 +2568,91 @@ describe("S3 folder claim release (#145)", () => {
     });
 
     expect(noS3Writes(s3, 0)).toEqual([]);
+  });
+});
+
+describe("S3 attachments folder relocate (#160)", () => {
+  /** Runs a folder PATCH through its plan and every batch; answers the final status and body. */
+  const patchFolder = async (
+    s3: FakeS3,
+    cookie: string,
+    id: string,
+    body: Record<string, string>,
+  ): Promise<{ status: number; node?: { id: string; name: string; kind: string } }> => {
+    const init = {
+      cookie,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    };
+    let res = await send(request("PATCH", `/api/folders/${id}`, init), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    for (let rounds = 0; res.status === 202 && rounds < 20; rounds++) {
+      const { cursor } = (await res.json()) as { cursor: string };
+      res = await send(
+        request("PATCH", `/api/folders/${id}?cursor=${encodeURIComponent(cursor)}`, init),
+        { env: s3Env(), upstream: s3 },
+      );
+    }
+    return res.status === 200
+      ? { status: 200, node: (await res.json()) as { id: string; name: string; kind: string } }
+      : { status: res.status };
+  };
+
+  it("answers_the_new_id_on_move_so_only_that_id_renames_into_a_new_nested_path", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/`, "");
+    const files = ["cat.png", "dog.jpg", ATTACHMENT_SIDECAR_NAME];
+    for (const name of files) {
+      await s3.seed(`${PREFIX}/Vault/_attachments/${name}`, `bytes-of-${name}`);
+    }
+    const cookie = await oidcCookieHeader({
+      email: EMAIL,
+      rootFolderId: pathId("Vault"),
+      iat: NOW,
+      ep: 0,
+    });
+
+    const created = await send(
+      request("POST", `/api/folders/${pathId("Vault")}/folders`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Assets" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(created.status).toBe(201);
+    const assets = (await created.json()) as { id: string };
+
+    const oldId = pathId("Vault/_attachments");
+    const moved = await patchFolder(s3, cookie, oldId, { parentId: assets.id });
+    expect(moved).toEqual({
+      status: 200,
+      node: expect.objectContaining({
+        id: pathId("Vault/Assets/_attachments"),
+        name: "_attachments",
+      }),
+    });
+
+    // The id the client held before the move is stale now: renaming it is the 404 of #160.
+    expect((await patchFolder(s3, cookie, oldId, { name: "Images" })).status).toBe(404);
+
+    const renamed = await patchFolder(s3, cookie, moved.node!.id, { name: "Images" });
+    expect(renamed).toEqual({
+      status: 200,
+      node: expect.objectContaining({ id: pathId("Vault/Assets/Images"), name: "Images" }),
+    });
+    for (const name of files) {
+      const object = s3.objects.get(`${PREFIX}/Vault/Assets/Images/${name}`);
+      expect(new TextDecoder().decode(object?.bytes), name).toBe(`bytes-of-${name}`);
+    }
+    const leftovers = [...s3.objects.keys()].filter(
+      (key) =>
+        key.startsWith(`${PREFIX}/Vault/_attachments/`) ||
+        key.startsWith(`${PREFIX}/Vault/Assets/_attachments/`),
+    );
+    expect(leftovers).toEqual([]);
   });
 });
