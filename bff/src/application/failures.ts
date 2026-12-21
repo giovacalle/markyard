@@ -27,12 +27,13 @@ export const sessionEnded: Effect.Effect<never, Unauthenticated, ResponseSink> =
   },
 );
 
-/** Drive rate-limited the request: 429 `rate_limited` with `Retry-After: <seconds>`. */
+/** The store rate-limited the request: 429 `rate_limited` with `Retry-After: <seconds>`. */
 export const rateLimited = (
   retryAfterSeconds: number,
+  drive = true,
 ): Effect.Effect<never, RateLimited, ResponseSink> =>
   Effect.gen(function* () {
     const sink = yield* ResponseSink;
     sink.setHeader("retry-after", String(retryAfterSeconds));
-    return yield* Effect.fail(rateLimitedError());
+    return yield* Effect.fail(rateLimitedError(drive));
   });

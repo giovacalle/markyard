@@ -1,7 +1,7 @@
 {
   "name": "Markyard",
   "short_name": "Markyard",
-  "description": "Markdown notes on Google Drive",
+  "description": "Self-hosted Markdown notes",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

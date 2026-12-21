@@ -26,6 +26,7 @@ import {
   isRateLimited,
   isUnauthenticated,
 } from "../api";
+import { useBackend, usesDriveWording } from "../capabilities";
 import { fuzzyMatch } from "../commandSearch";
 import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import { useOptionalOpsQueue } from "../opsQueue";
@@ -102,7 +103,7 @@ function buildFolderOptions(
   );
 }
 
-function createTemplateNoteError(error: unknown): string {
+function createTemplateNoteError(error: unknown, drive: boolean): string {
   if (isNameExists(error)) {
     return "A file with this name already exists in this folder.";
   }
@@ -110,7 +111,9 @@ function createTemplateNoteError(error: unknown): string {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return drive
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "The destination folder could not be found.";
@@ -160,6 +163,7 @@ function OpenNewFromTemplateDialog({
 }) {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
+  const backend = useBackend();
   const online = useOnlineStatus();
   const { attachmentsFolder, showAttachmentsFolder, templatesFolder } = useSettings();
   const titleId = useId();
@@ -270,7 +274,10 @@ function OpenNewFromTemplateDialog({
   };
 
   const errorMessage =
-    validationError ?? (mutation.error !== null ? createTemplateNoteError(mutation.error) : null);
+    validationError ??
+    (mutation.error !== null
+      ? createTemplateNoteError(mutation.error, usesDriveWording(backend))
+      : null);
 
   return (
     <Dialog

@@ -178,7 +178,13 @@ describe.each<Backend>(["drive", "s3"])("storage-agnostic scenarios (%s)", (back
       }),
     );
     expect(save.status).toBe(412);
-    expect((await save.json()) as { code: string }).toMatchObject({ code: "conflict" });
+    expect(await save.json()).toEqual({
+      code: "conflict",
+      message:
+        backend === "s3"
+          ? "The note changed in storage since it was opened."
+          : "The note changed on Drive since it was opened.",
+    });
 
     const read = await h.send(get(`/api/files/${h.noteId}/content`, { cookie: h.cookie }));
     expect(read.status).toBe(200);
