@@ -67,7 +67,10 @@ function lastPerFile(changes: readonly DriveChange[]): DriveChange[] {
   return [...byId.values()];
 }
 
-/** `recent` with the entry for `oldId` pointing at `node`; the same array when none matches. */
+/**
+ * `recent` with the entry for `oldId` pointing at `node`, minus any stale entry already holding
+ * `node.id`; the same array when none matches.
+ */
 function renamedEntries(
   recent: readonly RecentDriveChange[],
   oldId: string,
@@ -76,9 +79,12 @@ function renamedEntries(
   if (!recent.some((entry) => entry.id === oldId)) {
     return recent;
   }
-  return recent.map((entry) =>
-    entry.id === oldId ? { ...entry, id: node.id, name: node.name } : entry,
-  );
+  return recent.flatMap((entry) => {
+    if (entry.id === oldId) {
+      return [{ ...entry, id: node.id, name: node.name }];
+    }
+    return entry.id === node.id ? [] : [entry];
+  });
 }
 
 /**

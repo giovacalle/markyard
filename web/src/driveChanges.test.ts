@@ -175,6 +175,20 @@ describe("DriveChanges", () => {
     expect((await readChangesState())?.recent).toEqual(expected);
   });
 
+  it("drops a stale entry that already holds a renamed note's new id", async () => {
+    await updateChangesState({
+      recent: [
+        { id: "a", name: "a.md", parentId: "root", time: T0 },
+        { id: "b", name: "b.md", parentId: "root", time: T0 },
+      ],
+    });
+    const changes = new DriveChanges(seededClient());
+    await changes.renameNote("a", { id: "b", name: "b.md" });
+    const expected = [{ id: "b", name: "b.md", parentId: "root", time: T0 }];
+    expect(changes.getSnapshot().recent).toEqual(expected);
+    expect((await readChangesState())?.recent).toEqual(expected);
+  });
+
   it("re-initializes on 410 token_expired and refreshes the cached folders", async () => {
     await updateChangesState({ startPageToken: "old" });
     server.use(
