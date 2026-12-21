@@ -95,7 +95,11 @@ const TOAST_REGION_CLASS = "top-16 flex flex-col items-center px-4";
 /** The pill look of the former inline notices, lifted off the page by a ring and a shadow. */
 const TOAST_CLASS =
   "mb-2 w-fit rounded-full bg-neutral-100 px-3 py-1 text-center text-xs font-medium text-neutral-600 shadow-sm ring-1 ring-neutral-200 transition-opacity duration-150 select-none data-ending-style:opacity-0 data-starting-style:opacity-0 dark:bg-neutral-800 dark:text-neutral-300 dark:ring-neutral-700";
-const RELOAD_CONFIRM = "Discard your changes and load the version on Drive?";
+function reloadConfirm(drive: boolean): string {
+  return drive
+    ? "Discard your changes and load the version on Drive?"
+    : "Discard your changes and load the stored version?";
+}
 
 export type DocumentMode = "preview" | "edit";
 
@@ -245,7 +249,7 @@ const ConflictMerge = lazy(() =>
     .catch(() => ({ default: MergeLoadFailed })),
 );
 
-function renameErrorMessage(error: unknown): string {
+function renameErrorMessage(error: unknown, drive: boolean): string {
   if (isNameExists(error)) {
     return "A file with this name already exists in this folder.";
   }
@@ -253,7 +257,9 @@ function renameErrorMessage(error: unknown): string {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return drive
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "This note could not be found.";
@@ -612,6 +618,7 @@ function RenameableTitle({
   onRenamed: (node: DriveNode, revision?: string, previousName?: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const backend = useBackend();
   const opsQueue = useOptionalOpsQueue();
   const syncQueue = useSyncQueue();
   const [editing, setEditing] = useState(false);
@@ -694,7 +701,10 @@ function RenameableTitle({
   };
 
   const activeError =
-    validationError ?? (mutation.error !== null ? renameErrorMessage(mutation.error) : null);
+    validationError ??
+    (mutation.error !== null
+      ? renameErrorMessage(mutation.error, usesDriveWording(backend))
+      : null);
 
   if (editing) {
     const showExtSuffix = !rawName.trim().toLowerCase().endsWith(".md");
@@ -847,7 +857,7 @@ function DocumentSession({
   onRetry: OnRetry;
 }) {
   const queryClient = useQueryClient();
-  const backend = useBackend();
+  const drive = usesDriveWording(useBackend());
   const syncQueue = useSyncQueue();
   const syncState = useFileSyncState(fileId);
   const pendingOps = usePendingOps();
@@ -1226,7 +1236,7 @@ function DocumentSession({
             : "";
 
   const handleReload = () => {
-    if (window.confirm(RELOAD_CONFIRM)) {
+    if (window.confirm(reloadConfirm(drive))) {
       onRetry(() => reloadMutation.mutate());
     }
   };
@@ -1327,12 +1337,12 @@ function DocumentSession({
       return;
     }
     void queryClient.invalidateQueries({ queryKey: ["files", fileId, "content"], exact: true });
-    toaster(usesDriveWording(backend) ? "Updated from Drive" : "Updated from storage", {
+    toaster(drive ? "Updated from Drive" : "Updated from storage", {
       id: UPDATED_TOAST_ID,
     });
-  }, [backend, externalChange, driveChanges, fileId, queryClient, toaster]);
+  }, [drive, externalChange, driveChanges, fileId, queryClient, toaster]);
   const handleExternalReload = () => {
-    if (window.confirm(RELOAD_CONFIRM)) {
+    if (window.confirm(reloadConfirm(drive))) {
       setExternalBanner(false);
       onRetry(() => reloadMutation.mutate());
     }
@@ -1703,10 +1713,11 @@ function DocumentSession({
                 role="alert"
               >
                 <p className="font-medium text-amber-900 dark:text-amber-200">
-                  This note was updated on Drive
+                  {drive ? "This note was updated on Drive" : "This note was updated in storage"}
                 </p>
                 <p className="text-amber-800 dark:text-amber-300">
-                  Your unsaved changes are kept. Reload Drive's version, or compare and merge.
+                  Your unsaved changes are kept. Reload{" "}
+                  {drive ? "Drive's version" : "the stored version"}, or compare and merge.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -1885,6 +1896,7 @@ function SaveError({
   compareFailed: boolean;
   onCompare: () => void;
 }) {
+  const drive = usesDriveWording(useBackend());
   if (isConflict(error)) {
     return (
       <div
@@ -1892,7 +1904,8 @@ function SaveError({
         role="alert"
       >
         <p className="text-red-700 dark:text-red-300">
-          This note changed on Drive since you opened it. Your changes are not saved.
+          This note changed {drive ? "on Drive" : "in storage"} since you opened it. Your changes
+          are not saved.
         </p>
         {reloadFailed && (
           <p className="text-red-700 dark:text-red-300">
@@ -1901,7 +1914,8 @@ function SaveError({
         )}
         {compareFailed && (
           <p className="text-red-700 dark:text-red-300">
-            Unable to load the Drive version to compare. Reload it, or keep editing.
+            Unable to load the {drive ? "Drive" : "stored"} version to compare. Reload it, or keep
+            editing.
           </p>
         )}
         <div className="flex flex-wrap gap-2">
@@ -1956,10 +1970,10 @@ function SaveError({
     );
   }
   const message = isRateLimited(error)
-    ? "Google Drive is busy. Your changes are saved locally and will sync when retried."
+    ? `${drive ? "Google Drive" : "Storage"} is busy. Your changes are saved locally and will sync when retried.`
     : error instanceof TypeError
       ? "Unable to reach the server. Your changes are saved locally and will sync when online."
-      : "Unable to sync to Drive. Your changes are saved locally.";
+      : `Unable to sync to ${drive ? "Drive" : "storage"}. Your changes are saved locally.`;
   return (
     <div
       className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm dark:border-red-900/60 dark:bg-red-950/50"

@@ -753,7 +753,7 @@ export class SyncQueue {
                 : new ApiError(
                     412,
                     "conflict",
-                    "Drive did not confirm which version this edit is based on.",
+                    "The vault did not confirm which version this edit is based on.",
                   );
             }
             newRevision = outcome.remote.revision;

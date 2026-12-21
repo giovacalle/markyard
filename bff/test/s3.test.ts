@@ -507,6 +507,43 @@ describe("S3 backend-neutral wording (#138)", () => {
     });
   });
 
+  it("answers_a_stale_save_with_a_neutral_conflict_message", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`vaults/${EMAIL}/note.md`, "theirs");
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    const payload = utf8("mine");
+
+    const res = await send(
+      request("PUT", `/api/files/${pathId("note.md")}/content`, {
+        cookie,
+        headers: { "if-match": '"stale"', "content-length": String(payload.byteLength) },
+        body: payload,
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+    expect(res.status).toBe(412);
+    expect(await res.json()).toEqual({
+      code: "conflict",
+      message: "The note changed in storage since it was opened.",
+    });
+  });
+
+  it("answers_an_s3_rate_limit_with_a_neutral_busy_message", async () => {
+    const s3 = new FakeS3({ failNext: { status: 429, headers: { "retry-after": "7" } } });
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+
+    const res = await send(get(`/api/files/${pathId("note.md")}/content`, { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("7");
+    expect(await res.json()).toEqual({
+      code: "rate_limited",
+      message: "Storage is busy. Try again shortly.",
+    });
+  });
+
   it("answers_neutral_vault_not_configured_without_upstream_calls", async () => {
     const s3 = new FakeS3();
     const cookie = await oidcCookieHeader({ email: EMAIL, iat: NOW, ep: 0 });

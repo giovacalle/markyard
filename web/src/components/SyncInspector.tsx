@@ -10,6 +10,7 @@ import {
   usePendingOps,
   type OpRuntimeStatus,
 } from "../opsQueue";
+import { useBackend, usesDriveWording } from "../capabilities";
 import { isPermanentSyncError, useSyncStates, type FileSyncState } from "../syncQueue";
 import { findNode, VAULT_INDEX_KEY } from "../treeCache";
 import { useVaultSyncState } from "../vaultSync";
@@ -24,7 +25,7 @@ function isQueued(state: FileSyncState): state is QueuedState {
   return state.status === "pending" || state.status === "syncing" || state.status === "error";
 }
 
-function statusLabel(state: QueuedState): string {
+function statusLabel(state: QueuedState, drive: boolean): string {
   if (state.status === "syncing") {
     return "Syncing…";
   }
@@ -32,7 +33,7 @@ function statusLabel(state: QueuedState): string {
     return "Waiting to sync";
   }
   if (isConflict(state.error)) {
-    return "Changed on Drive — open the note to resolve";
+    return `Changed ${drive ? "on Drive" : "in storage"} — open the note to resolve`;
   }
   if (state.retry !== undefined) {
     return `Failed, retrying (attempt ${state.retry.attempt} of ${state.retry.maxAttempts})`;
@@ -40,7 +41,7 @@ function statusLabel(state: QueuedState): string {
   return isPermanentSyncError(state.error) ? "Failed" : "Failed, will retry when you ask";
 }
 
-function opStatusLabel(state: OpRuntimeStatus): string {
+function opStatusLabel(state: OpRuntimeStatus, drive: boolean): string {
   if (state.status === "syncing") {
     return "Syncing…";
   }
@@ -48,7 +49,7 @@ function opStatusLabel(state: OpRuntimeStatus): string {
     return "Waiting to sync";
   }
   if (isNameExists(state.error)) {
-    return "Name already exists on Drive";
+    return `Name already exists ${drive ? "on Drive" : "in storage"}`;
   }
   if (state.retry !== undefined) {
     return `Failed, retrying (attempt ${state.retry.attempt} of ${state.retry.maxAttempts})`;
@@ -100,6 +101,7 @@ export function SyncInspector({
 }) {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
+  const drive = usesDriveWording(useBackend());
   const [open, setOpen] = useState(false);
   const pendingOps = usePendingOps();
   const states = useSyncStates();
@@ -224,7 +226,7 @@ export function SyncInspector({
                           : "text-neutral-500 dark:text-neutral-400"
                       }`}
                     >
-                      {opStatusLabel(state)}
+                      {opStatusLabel(state, drive)}
                     </p>
                     {state.status === "error" && (
                       <p className="mt-0.5 font-mono text-[10px] break-words text-red-600/90 dark:text-red-300/80">
@@ -286,7 +288,7 @@ export function SyncInspector({
                           : "text-neutral-500 dark:text-neutral-400"
                       }`}
                     >
-                      {statusLabel(state)}
+                      {statusLabel(state, drive)}
                     </p>
                     {state.status === "error" && (
                       <p className="mt-0.5 font-mono text-[10px] break-words text-red-600/90 dark:text-red-300/80">
@@ -322,7 +324,7 @@ export function SyncInspector({
                         onClick={() => {
                           if (
                             window.confirm(
-                              `Discard the local changes to ${name}? Drive's version stays.`,
+                              `Discard the local changes to ${name}? ${drive ? "Drive's version" : "The stored version"} stays.`,
                             )
                           ) {
                             onDiscard(fileId);

@@ -346,12 +346,12 @@ const mapS3Failure = (response: Response): Effect.Effect<never, StoreFailure, Re
     }
     if (status === 429) {
       discard(response);
-      return yield* rateLimited(retryAfterOf(response.headers));
+      return yield* rateLimited(retryAfterOf(response.headers), false);
     }
     if (status === 503) {
       const text = yield* readBoundedText(response, MAX_ERROR_BYTES);
       if (text !== undefined && firstTag(text, "Code") === "SlowDown") {
-        return yield* rateLimited(retryAfterOf(response.headers));
+        return yield* rateLimited(retryAfterOf(response.headers), false);
       }
       return yield* Effect.fail(s3Unreachable());
     }
@@ -564,7 +564,7 @@ export const putObjectIfMatch = (
     const res = yield* sendPut(config, key, body, { contentType, ifMatch });
     if (res.status === 412) {
       discard(res);
-      return yield* Effect.fail(conflict());
+      return yield* Effect.fail(conflict(false));
     }
     return yield* finishPut(res);
   });
@@ -659,4 +659,4 @@ export const listObjectsV2 = (
 
 export const rateLimitedFromHeaders = (
   headers: Headers,
-): Effect.Effect<never, RateLimited, ResponseSink> => rateLimited(retryAfterOf(headers));
+): Effect.Effect<never, RateLimited, ResponseSink> => rateLimited(retryAfterOf(headers), false);

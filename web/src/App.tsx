@@ -37,6 +37,7 @@ import {
   BackendContext,
   CapabilitiesContext,
   capabilitiesOf,
+  useBackend,
   usesDriveWording,
 } from "./capabilities";
 import {
@@ -161,12 +162,14 @@ interface CreateNoteInput {
   openExistingOnConflict?: boolean;
 }
 
-function createErrorMessage(error: unknown): string {
+function createErrorMessage(error: unknown, drive: boolean): string {
   if (isUnauthenticated(error)) {
     return "Your session has ended. Sign in again.";
   }
   if (isRateLimited(error)) {
-    return "Google Drive is busy. Try again shortly.";
+    return drive
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.";
   }
   if (isNotFound(error)) {
     return "This folder could not be found.";
@@ -207,7 +210,7 @@ function SignIn({ ended }: { ended: boolean }) {
               Markyard
             </h1>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Markdown notes on Google Drive
+              Self-hosted Markdown notes
             </p>
           </div>
         </div>
@@ -373,6 +376,9 @@ function EmptyWorkspace({
   onOpenFile: (id: string) => void;
 }) {
   const recent = useRecentDriveChanges();
+  const recentLabel = usesDriveWording(useBackend())
+    ? "Recently updated on Drive"
+    : "Recently updated";
   return (
     <div className="flex flex-1 items-center justify-center p-8">
       <div className="max-w-xs text-center">
@@ -397,9 +403,9 @@ function EmptyWorkspace({
           </button>
         )}
         {recent.length > 0 && (
-          <section aria-label="Recently updated on Drive" className="mt-8 text-left">
+          <section aria-label={recentLabel} className="mt-8 text-left">
             <h3 className="px-2 text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
-              Recently updated on Drive
+              {recentLabel}
             </h3>
             <ul className="mt-1.5 space-y-0.5">
               {recent.map((change) => (
@@ -1135,7 +1141,7 @@ function SessionContent({
           }
         } catch (err) {
           setLinkNotice(
-            `Could not open the “${dailyFolderPath}” folder: ${createErrorMessage(err)}`,
+            `Could not open the “${dailyFolderPath}” folder: ${createErrorMessage(err, usesDriveWording(session.backend))}`,
           );
           return;
         }
@@ -1643,7 +1649,12 @@ function SessionContent({
                     role="alert"
                     className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs font-medium text-red-700 sm:px-6 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-300"
                   >
-                    <span>{createErrorMessage(createNoteMutation.error)}</span>
+                    <span>
+                      {createErrorMessage(
+                        createNoteMutation.error,
+                        usesDriveWording(session.backend),
+                      )}
+                    </span>
                     <button
                       type="button"
                       onClick={() => createNoteMutation.reset()}

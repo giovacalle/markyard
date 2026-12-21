@@ -69,12 +69,26 @@ export const driveUnreachable = (): UpstreamError =>
     message: "Google Drive could not be reached. Try again.",
   });
 
-export const conflict = (): Conflict =>
-  new Conflict({ code: "conflict", message: "The note changed on Drive since it was opened." });
+/** A save refused by `If-Match`; `drive: false` words it for a non-Drive store. */
+export const conflict = (drive = true): Conflict =>
+  new Conflict({
+    code: "conflict",
+    message: drive
+      ? "The note changed on Drive since it was opened."
+      : "The note changed in storage since it was opened.",
+  });
 
-/** The body of a Drive rate limit. Its `Retry-After` header is set by the caller. */
-export const rateLimitedError = (): RateLimited =>
-  new RateLimited({ code: "rate_limited", message: "Google Drive is busy. Try again shortly." });
+/**
+ * The body of a rate limit; `drive: false` words it for a non-Drive store. Its `Retry-After`
+ * header is set by the caller.
+ */
+export const rateLimitedError = (drive = true): RateLimited =>
+  new RateLimited({
+    code: "rate_limited",
+    message: drive
+      ? "Google Drive is busy. Try again shortly."
+      : "Storage is busy. Try again shortly.",
+  });
 
 export const lengthRequired = (): LengthRequired =>
   new LengthRequired({

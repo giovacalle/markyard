@@ -612,7 +612,7 @@ export const s3VaultStore = (
             const sameSize =
               destHead.contentLength === undefined || destHead.contentLength === srcSize;
             if (!sameEtag || !sameSize) {
-              return yield* Effect.fail(conflict());
+              return yield* Effect.fail(conflict(false));
             }
             yield* S3.deleteObject(config, obj.key);
             callsUsed += 1;
