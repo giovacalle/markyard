@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
@@ -206,6 +207,90 @@ describe("Info Drawer", () => {
     fireEvent.click(toggle);
     expect(screen.queryByRole("complementary", { name: "Document info" })).toBeNull();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("Version history entry", () => {
+  function setOnline(value: boolean) {
+    Object.defineProperty(navigator, "onLine", { configurable: true, value });
+    act(() => {
+      onlineManager.setOnline(value);
+      window.dispatchEvent(new Event(value ? "online" : "offline"));
+    });
+  }
+
+  afterEach(() => {
+    setOnline(true);
+  });
+
+  function revisionHandlers() {
+    server.use(
+      http.get("/api/files/:id/revisions", () =>
+        HttpResponse.json({
+          revisions: [
+            { id: "r1", modifiedTime: "2026-11-17T09:00:00.000Z", size: 1_024, keepForever: false },
+          ],
+        }),
+      ),
+    );
+  }
+
+  async function openDrawer(sessionOverride: Record<string, unknown> = {}) {
+    const preview = await openNote(NOTE, sessionOverride);
+    fireEvent.click(await within(preview).findByRole("button", { name: "Document info" }));
+    return { preview, drawer: screen.getByRole("complementary", { name: "Document info" }) };
+  }
+
+  it("shows a mobile-only entry in the drawer while the header button hides below md", async () => {
+    const { preview, drawer } = await openDrawer();
+    const entry = within(drawer).getByRole("button", { name: "Open version history" });
+    expect(entry).toHaveTextContent("Version history");
+    expect(entry.closest(".md\\:hidden")).not.toBeNull();
+
+    const header = within(preview).getByRole("banner");
+    const headerButton = within(header).getByRole("button", { name: "Version history" });
+    expect(headerButton).toHaveClass("hidden", "md:inline-flex");
+    expect(headerButton).not.toHaveClass("inline-flex");
+    // The entry's distinct name keeps the header button the only "Version history" match.
+    expect(screen.getAllByRole("button", { name: "Version history" })).toEqual([headerButton]);
+  });
+
+  it("closes the drawer and opens the single Version history dialog", async () => {
+    revisionHandlers();
+    const { drawer } = await openDrawer();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Open version history" }));
+
+    expect(await screen.findByRole("dialog", { name: "Version history" })).toBeInTheDocument();
+    expect(screen.getAllByRole("dialog", { name: "Version history" })).toHaveLength(1);
+    expect(screen.queryByRole("complementary", { name: "Document info" })).toBeNull();
+    expect(getViewPrefs().infoDrawerOpen).toBe(false);
+  });
+
+  it("is absent without the revisions capability", async () => {
+    const { drawer } = await openDrawer({
+      backend: "drive",
+      capabilities: {
+        revisions: false,
+        thumbnails: true,
+        fullTextSearch: true,
+        tags: true,
+        trash: true,
+        changes: "delta",
+      },
+    });
+    expect(within(drawer).getByRole("navigation", { name: "Outline" })).toBeInTheDocument();
+    expect(within(drawer).queryByRole("button", { name: "Open version history" })).toBeNull();
+  });
+
+  it("is aria-disabled offline and does nothing when activated", async () => {
+    const { drawer } = await openDrawer();
+    setOnline(false);
+    const entry = within(drawer).getByRole("button", { name: "Open version history" });
+    await waitFor(() => expect(entry).toHaveAttribute("aria-disabled", "true"));
+
+    fireEvent.click(entry);
+    expect(screen.getByRole("complementary", { name: "Document info" })).toBe(drawer);
+    expect(screen.queryByRole("dialog", { name: "Version history" })).toBeNull();
   });
 });
 

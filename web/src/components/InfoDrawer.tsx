@@ -20,7 +20,7 @@ import { useVaultDocuments } from "../useVaultDocuments";
 import { noteStem } from "../wikilinks";
 import { attachmentsQueryKey, AttachmentThumb, RemoveAttachmentDialog } from "./AttachmentDialogs";
 import { AttachmentInfoDialog } from "./AttachmentTags";
-import { CloseIcon, TrashIcon } from "./icons";
+import { CloseIcon, HistoryIcon, TrashIcon } from "./icons";
 import { IconTooltip } from "./IconTooltip";
 
 const LEVEL_INDENT = ["pl-2", "pl-2", "pl-5", "pl-8", "pl-11", "pl-14", "pl-17"];
@@ -244,6 +244,7 @@ export function InfoDrawer({
   readOnly = false,
   offline = false,
   onEditText,
+  onOpenVersionHistory,
   onJump,
   onClose,
 }: {
@@ -257,6 +258,11 @@ export function InfoDrawer({
   offline?: boolean;
   /** Saves `nextText` as the note's whole content (e.g. with an image removed). */
   onEditText?: (nextText: string) => void;
+  /**
+   * Opens the note's Version history dialog. Set only when the backend has revisions; the
+   * entry renders below `md` only, where the header hides its own Version history button.
+   */
+  onOpenVersionHistory?: () => void;
   frontmatter: Frontmatter | null;
   drawerRef: RefObject<HTMLElement | null>;
   onJump: (heading: HeadingItem) => void;
@@ -302,6 +308,25 @@ export function InfoDrawer({
         </div>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3.5 py-3.5">
+          {onOpenVersionHistory !== undefined && (
+            <div className="md:hidden">
+              <button
+                type="button"
+                aria-label="Open version history"
+                aria-disabled={offline || undefined}
+                title={offline ? "Needs a connection" : undefined}
+                onClick={() => {
+                  if (!offline) {
+                    onOpenVersionHistory();
+                  }
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-neutral-700 transition-colors hover:bg-neutral-200/70 hover:text-neutral-950 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-50"
+              >
+                <HistoryIcon className="size-4 shrink-0" />
+                Version history
+              </button>
+            </div>
+          )}
           <nav aria-label="Outline" className="space-y-1.5">
             <h3 className="text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
               Outline

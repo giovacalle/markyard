@@ -1654,7 +1654,7 @@ function DocumentSession({
                         setHistoryOpen(true);
                       }
                     }}
-                    className={`${HEADER_ICON_BUTTON_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
+                    className={`hidden md:inline-flex ${HEADER_ICON_BUTTON_REST_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-40`}
                   />
                 }
               >
@@ -1862,6 +1862,14 @@ function DocumentSession({
           readOnly={readOnly}
           offline={offline}
           onEditText={handleReplaceText}
+          onOpenVersionHistory={
+            capabilities.revisions
+              ? () => {
+                  setViewPref("infoDrawerOpen", false);
+                  setHistoryOpen(true);
+                }
+              : undefined
+          }
           onJump={handleDrawerJump}
           onClose={() => toggleViewPref("infoDrawerOpen")}
         />
@@ -1870,8 +1878,12 @@ function DocumentSession({
   );
 }
 
-const HEADER_ICON_BUTTON_CLASS =
-  "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 aria-expanded:bg-neutral-100 aria-expanded:text-neutral-900 data-pressed:bg-amber-100 data-pressed:text-amber-800 data-pressed:ring-1 data-pressed:ring-inset data-pressed:ring-amber-300 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:aria-expanded:bg-neutral-800 dark:aria-expanded:text-neutral-100 dark:data-pressed:bg-amber-950/70 dark:data-pressed:text-amber-300 dark:data-pressed:ring-amber-800";
+// Below `md` the Version history button moves into Document info, so it takes the display
+// token separately (`hidden md:inline-flex`) instead of the shared `inline-flex`.
+const HEADER_ICON_BUTTON_REST_CLASS =
+  "size-8 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 aria-expanded:bg-neutral-100 aria-expanded:text-neutral-900 data-pressed:bg-amber-100 data-pressed:text-amber-800 data-pressed:ring-1 data-pressed:ring-inset data-pressed:ring-amber-300 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:aria-expanded:bg-neutral-800 dark:aria-expanded:text-neutral-100 dark:data-pressed:bg-amber-950/70 dark:data-pressed:text-amber-300 dark:data-pressed:ring-amber-800";
+
+const HEADER_ICON_BUTTON_CLASS = `inline-flex ${HEADER_ICON_BUTTON_REST_CLASS}`;
 
 const CONFLICT_BUTTON_CLASS =
   "rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-900 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:bg-neutral-800";
