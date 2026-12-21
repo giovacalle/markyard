@@ -31,6 +31,8 @@
 // - Block rules count only numeric literals, once each: waits in loops, through constants or
 //   helpers, remounts through `cleanup()` without a second `<App`, or a render before the
 //   `unmount()` in a loop body are not caught (fail-open).
+// - A multi-line template string with a line left of `it(` ends the block early, and the arrow
+//   form `setTimeout(() => r(), N)` is not counted (fail-open).
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
