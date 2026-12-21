@@ -1,23 +1,23 @@
 # Markyard
 
-**Your Markdown notes, stored in your Google Drive — fast, offline-first, and self-hosted on a Cloudflare Worker or in a Docker container.**
+**Your Markdown notes, stored in your Google Drive or S3-compatible object storage — fast, offline-first, and self-hosted on a Cloudflare Worker or in a Docker container.**
 
-[Website](https://markyard.giova.dev) · [Docs](https://markyard.giova.dev/docs) · [Features](#features) · [Choose a host](#choose-a-host) · [Docker](#self-host-with-docker) · [Cloudflare](#self-host-on-cloudflare-workers) · [Development](#local-development) · [License](#license)
+[Website](https://markyard.giova.dev) · [Docs](https://markyard.giova.dev/docs) · [Features](#features) · [Choose a host](#choose-a-host) · [Storage](#storage-backends) · [Docker](#self-host-with-docker) · [Cloudflare](#self-host-on-cloudflare-workers) · [Development](#local-development) · [License](#license)
 
-Your notes stay plain `.md` files in your own Google Drive folder—editable with Google Drive for desktop, Obsidian, or any editor, with zero vendor lock-in. **Markyard** adds a clean web & mobile PWA on top with conflict-safe saves, offline editing, PKM tools (`[[wikilinks]]`, backlinks, tasks, templates), inline image attachments, Drive version history, rich link previews, and optional multi-device state sync.
+Your notes stay plain `.md` files in your own Google Drive folder (the default) or in an S3-compatible bucket (Cloudflare R2, AWS S3, MinIO)—editable with Google Drive for desktop, Obsidian, or any editor, with zero vendor lock-in. **Markyard** adds a clean web & mobile PWA on top with conflict-safe saves, offline editing, PKM tools (`[[wikilinks]]`, relative note links, backlinks, tasks, templates), image attachments referenced by portable relative paths, Drive version history, rich link previews, and optional multi-device state sync.
 
 ## Features
 
-- **Google Drive as the single source of truth** — browse, create, rename, move (drag & drop or dialog), and delete Markdown files and folders directly in your configured Drive folder, including Drive folder shortcuts; collapse every folder or flip the sort order from the file tree header.
-- **Conflict-safe saves (Compare-and-Swap)** — saves use Drive v2 `If-Match` ETags ([ADR 0002](docs/adr/0002-save-is-a-drive-v2-if-match-compare-and-swap.md)) so edits from another device, Drive for desktop or Drive's own editor are caught instead of silently overwritten (a writer that preserves the modification time, such as rclone, can still slip through; see the ADR); includes an interactive side-by-side merge view when conflicts occur.
-- **Offline-first & Live Drive Sync** — IndexedDB local cache + offline edit queue, optional full-vault offline pinning, and incremental `changes.list` background sync.
+- **Your storage as the single source of truth** — browse, create, rename, move (drag & drop or the **Move** dialog), and delete Markdown files and folders directly in your configured Google Drive folder (including Drive folder shortcuts) or S3-compatible bucket ([Storage backends](#storage-backends)); collapse every folder or flip the sort order from the file tree header.
+- **Conflict-safe saves (Compare-and-Swap)** — every backend must enforce `If-Match` ETags on saves (Drive v2 per [ADR 0002](docs/adr/0002-save-is-a-drive-v2-if-match-compare-and-swap.md), generalised to S3 by [ADR 0007](docs/adr/0007-vault-storage-behind-a-vaultstore-port.md)) so edits from another device, Drive for desktop or Drive's own editor are caught instead of silently overwritten (on Drive, a writer that preserves the modification time, such as rclone, can still slip through; see ADR 0002); includes an interactive side-by-side merge view when conflicts occur.
+- **Offline-first & Live Vault Sync** — IndexedDB local cache + offline edit queue, optional full-vault offline pinning, and background sync every 60 s (Drive's incremental `changes.list` feed, or vault-index snapshot diffs on S3).
 - **Markdown Editor & Rich Preview** — warm CodeMirror 6 editor with instant Preview switching, GFM tables & checkboxes, syntax highlighting, KaTeX math, Mermaid diagrams, callouts, frontmatter properties, focus/typewriter/read-only modes, and a mirror right Document Info sidebar (Outline, Backlinks, Attachments, Stats).
-- **PKM & Productivity** — `[[Wikilinks]]` with autocomplete & backlinks, global **Tasks** dashboard (with tag/folder/status filters and inline checkbox toggling), slash commands (`/`) & `Templates/`, live declarative `` ```query `` blocks ([Templates & Queries guide](docs/templates-and-queries.md)), `` ```kanban `` boards ([Kanban guide](docs/kanban.md)), sandboxed vault-based [User Plugins](docs/user-plugins.md) for custom Preview blocks, and a `Cmd+K` command palette with full-text search.
-- **Inline Image Attachments & Drive Version History** — paste, drop, or pick images uploaded to `_attachments/` by default (or any configured vault-relative path, such as `Assets/Images`; changing it offers to move existing attachments, even offline) and served same-origin (Drive thumbnails for previews, kept on the device for offline viewing), manage/delete unused attachments from the **Attachments** view or per-note sidebar, and browse/diff/restore previous Google Drive revisions.
+- **PKM & Productivity** — `[[Wikilinks]]` with autocomplete & backlinks, relative Markdown links between notes (`[x](../other.md#Heading)`) that open in-app and are rewritten when a note is renamed or moved, global **Tasks** dashboard (with tag/folder/status filters and inline checkbox toggling), slash commands (`/`) & `Templates/`, live declarative `` ```query `` blocks ([Templates & Queries guide](docs/templates-and-queries.md)), `` ```kanban `` boards ([Kanban guide](docs/kanban.md)), sandboxed vault-based [User Plugins](docs/user-plugins.md) for custom Preview blocks, and a `Cmd+K` command palette with full-text search.
+- **Portable Image Attachments & Drive Version History** — paste, drop, or pick images uploaded to `_attachments/` by default (or any configured vault-relative path, such as `Assets/Images`; changing it offers to move existing attachments, even offline), inserted as standard relative Markdown paths that other editors understand ([ADR 0008](docs/adr/0008-attachment-references-are-relative-paths.md)), and served same-origin (Drive thumbnails for previews, kept on the device for offline viewing). Obsidian image embeds (`![[image.png]]`, `![[image.png|300]]`) render too. Manage/delete unused attachments from the **Attachments** view or per-note sidebar, run **Convert legacy links** and **Repair links** from **Settings → Vault** to turn old `/api/files/<id>/blob` links and fallback references into note-relative paths, and browse/diff/restore previous Google Drive revisions.
 - **SSRF-Safe URL Link Previews** — hover preview cards on external links and inline Notion/Bear-style bookmark cards for standalone URLs in Preview mode, proxied through the BFF to preserve strict CSP.
-- **Multi-Account & Vault Picker** — every signed-in Google account picks or creates its own isolated Drive vault folder on first sign-in (set `ALLOWED_EMAILS=*` to allow any Google account), switchable anytime from **Settings**.
-- **Configurable Settings, Custom CSS, User Plugins & Optional Multi-Device Cloud Sync** — customize Attachments, Daily notes, Templates, Styles, and Plugins folders (all accept nested vault-relative paths such as `Assets/Images`, `Journal/Daily`, `Meta/Templates`, `Meta/Styles`, and `Meta/Plugins`, matched case-insensitively with exact case preferred, and picked from a searchable list of your vault folders or typed as a new path), default open mode, theme, link previews, [vault-based Custom CSS](docs/custom-css.md), [User Plugins](docs/user-plugins.md), and [Templates & Declarative Queries](docs/templates-and-queries.md) in **Settings** (`Cmd+K → Open Settings`). Sync vault selection, settings, last opened note, and expanded folders across devices in SQLite (Cloudflare D1 with `ENABLE_STATE_DB=1`, or a file on the Docker volume with `STATE_DB_FILE`); omit it to stay 100% stateless.
-- **Security by Design** — full Backend-for-Frontend (BFF): Google OAuth tokens never leave the server, sessions live in AES-256-GCM sealed `HttpOnly` `__Host-` cookies, and the web app runs under a strict `default-src 'self'` Content Security Policy.
+- **Multi-Account & Vault Picker** — every signed-in Google account picks or creates its own isolated vault folder on first sign-in (in its Google Drive, or under its own prefix in the S3 bucket; set `ALLOWED_EMAILS=*` to allow any Google account), switchable anytime from **Settings**.
+- **Configurable Settings, Custom CSS, User Plugins & Optional Multi-Device Cloud Sync** — customize Attachments, Daily notes, Templates, Styles, and Plugins folders (all accept nested vault-relative paths such as `Assets/Images`, `Journal/Daily`, `Meta/Templates`, `Meta/Styles`, and `Meta/Plugins`, matched case-insensitively with exact case preferred, and picked from a searchable list of your vault folders or typed as a new path), default open mode, theme, link previews, [vault-based Custom CSS](docs/custom-css.md), [User Plugins](docs/user-plugins.md), and [Templates & Declarative Queries](docs/templates-and-queries.md) in **Settings** (`Cmd+K → Open Settings`). Sync vault selection, settings, last opened note, and expanded folders across devices in SQLite, which on S3 also holds the per-account session epoch behind **Sign out everywhere** (Cloudflare D1 with `ENABLE_STATE_DB=1`, or a file on the Docker volume with `STATE_DB_FILE`); omit it to stay 100% stateless.
+- **Security by Design** — full Backend-for-Frontend (BFF): Google OAuth tokens never leave the server (S3 deployments sign in with Google OpenID Connect and store no Google token at all), sessions live in AES-256-GCM sealed `HttpOnly` `__Host-` cookies, and the web app runs under a strict `default-src 'self'` Content Security Policy.
 
 ## Architecture
 
@@ -28,7 +28,8 @@ Browser (PWA: React 19 + Vite+ + Tailwind v4 + CodeMirror 6 + Dexie)
 Host: Cloudflare Worker (deployed via Alchemy) or Node 24 container (host-node/, Docker Compose)
    │  both serve the same routes:
    ├── Static assets (web/dist)
-   ├── /api/* → BFF (TypeScript + Effect v4) → Google Drive v2/v3 & OAuth 2.0
+   ├── /api/* → BFF (TypeScript + Effect v4) → VaultStore port: Google Drive v2/v3 (OAuth 2.0)
+   │                                          or S3-compatible storage (Google OIDC sign-in)
    └── /api/state → optional state store: Cloudflare D1 on the Worker,
                     a SQLite file on the Docker volume on the Node host
 ```
@@ -40,6 +41,7 @@ Architecture Decision Records live in [`docs/adr/`](docs/adr/):
 - [ADR 0005](docs/adr/0005-second-host-node-24-in-docker.md) — A second host: Node 24 in Docker
 - [ADR 0006](docs/adr/0006-fence-plugins-and-user-plugin-sandbox.md) — Fence plugins from an internal registry; user plugins only in a sandboxed iframe
 - [ADR 0007](docs/adr/0007-vault-storage-behind-a-vaultstore-port.md) — Vault storage behind a `VaultStore` port; separate identity and mandatory conditional writes
+- [ADR 0008](docs/adr/0008-attachment-references-are-relative-paths.md) — Attachment references in Markdown are vault-relative paths resolved in the client
 - [ADR 0009](docs/adr/0009-user-plugins-sandbox-and-approvals.md) — User fence plugins: opaque-origin sandbox, CSP, and hash-pinned approvals
 
 User guides (writing, wikilinks, queries, templates, Custom CSS, shortcuts, sync) live at [markyard.giova.dev/docs](https://markyard.giova.dev/docs).
@@ -57,12 +59,43 @@ Both hosts run the same BFF and web app, so the features are identical. Pick by 
 | Config file | `.env.docker` | `.env` |
 | Upgrade | `git pull && docker compose up -d --build` | `git pull && pnpm install && pnpm build && pnpm exec alchemy deploy --stage prod` |
 
-Either way you first need a [Google OAuth client](#google-oauth-client).
+Either way you first need a [Google OAuth client](#google-oauth-client), and you pick one [storage backend](#storage-backends) per deployment.
+
+## Storage backends
+
+Storage sits behind a `VaultStore` port ([ADR 0007](docs/adr/0007-vault-storage-behind-a-vaultstore-port.md)). `VAULT_BACKEND` picks one backend per deployment, on either host:
+
+- **`drive`** (the default when unset or blank): each account's vault is a folder in its own Google Drive, and sign-in is Google OAuth with the `drive` scope.
+- **`s3`**: vaults live in one S3-compatible bucket (Cloudflare R2, AWS S3, MinIO), each account confined to `<S3_PREFIX>/<lowercased email>/`. Sign-in is Google OpenID Connect (`openid email profile`): no Drive access, and no Google token in the session. `ALLOWED_EMAILS` still applies.
+
+Any other value fails with `Server misconfigured: invalid VAULT_BACKEND`. For S3, set these in `.env.docker` or `.env` (commented examples are in both `.env*.example` files):
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `VAULT_BACKEND` | yes | `s3` |
+| `S3_ENDPOINT` | yes | `http(s)` endpoint URL, such as `https://<account-id>.r2.cloudflarestorage.com` |
+| `S3_REGION` | yes | Signing region, such as `auto` for R2 |
+| `S3_BUCKET` | yes | Bucket name |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | yes | Credentials for the bucket; deployed as Worker secrets on Cloudflare |
+| `S3_PREFIX` | no | Key prefix the account folders sit under; omit to use the bucket root |
+| `S3_FORCE_PATH_STYLE` | no | `true` or `1` for path-style URLs (common with MinIO); default `false` |
+
+The store must honour conditional writes (`If-Match` on saves, `If-None-Match: *` on creates). Choosing a vault runs a probe first, and a store that ignores or rejects those headers (such as Garage or Backblaze B2) is refused rather than risking silent overwrites.
+
+The BFF reports what the backend supports in `GET /api/session`, and the web app degrades to match. On S3:
+
+- **No version history**: the button and palette command are hidden.
+- **No thumbnails**: previews load the full image (still same-origin and cached for offline use).
+- **No server full-text search**: `Cmd+K` searches cached notes and suggests pinning the vault offline to search every note.
+- **Snapshot sync**: background sync diffs the vault index instead of following a change feed.
+- **Trash is a folder**: deleted notes, folders and attachments move to a hidden `.trash/` in the bucket, recoverable from storage, not from the app.
+- **Attachment tags** live in a `.markyard-attachments.json` file in the attachments folder. A Drive deployment can write that file with **Settings → Vault → Export attachment tags** before moving.
+- **Sign out everywhere** appears in the account menu only when state sync is on (`STATE_DB_FILE` or `ENABLE_STATE_DB=1`): it bumps a per-account session epoch stored there.
 
 ## Google OAuth client
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick a project and enable the **Google Drive API** (APIs & Services → Library).
-2. Configure the **OAuth consent screen**: user type **External**, publishing status **Testing**, and add every Google account that will sign in as a **test user**. Testing mode avoids Google's verification for personal use (see [Privacy & Google API Notice](#privacy--google-api-notice)). Google expires refresh tokens of Testing-mode apps after 7 days, so expect to sign in again about once a week.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick a project and, for the Drive backend, enable the **Google Drive API** (APIs & Services → Library). The S3 backend only needs Google sign-in.
+2. Configure the **OAuth consent screen**: user type **External**, publishing status **Testing**, and add every Google account that will sign in as a **test user**. Testing mode avoids Google's verification for personal use (see [Privacy & Google API Notice](#privacy--google-api-notice)). On the Drive backend, Google expires refresh tokens of Testing-mode apps after 7 days, so expect to sign in again about once a week; S3 sessions keep no refresh token and slide over 30 days instead.
 3. Under **Credentials**, create an **OAuth client ID** of type **Web application** and copy the client ID and secret.
 4. Add `${PUBLIC_ORIGIN}/api/auth/callback` to **Authorized redirect URIs**, one entry per origin you will open Markyard on:
 
@@ -99,6 +132,7 @@ docker compose up -d --build
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | The [OAuth client](#google-oauth-client) |
 | `COOKIE_KEYS` | yes | `<version>:<64 hex>` keys that seal the session cookie; keep them across upgrades or everyone is signed out ([rotation](#cookie-key-rotation)) |
 | `STATE_DB_FILE` | no | Set to `/data/markyard.db` to turn on state sync |
+| `VAULT_BACKEND`, `S3_*` | no | Omit for Google Drive; see [Storage backends](#storage-backends) for S3 |
 | `PORT`, `HOST` | no | Listen address inside the container (default `8080`, `0.0.0.0`); leave them unless you change the image |
 
 <a id="docker-published-port"></a>`MARKYARD_PORT` (default `8080`) sets the published host port and `MARKYARD_BIND` (default `127.0.0.1`) the host interface it is published on. Compose reads both from your shell or from a `.env` file next to `docker-compose.yml`, not from `.env.docker`. `MARKYARD_BIND=0.0.0.0` exposes the port on all interfaces; Docker's port publishing bypasses host firewalls such as ufw, so do this only when you mean it.
@@ -174,6 +208,7 @@ The design assumes the **Workers Paid** plan ([ADR 0001](docs/adr/0001-bff-on-cl
    | `COOKIE_KEYS` | yes | `<version>:<64 hex>` keys that seal the session cookie; deployed as a Worker secret ([rotation](#cookie-key-rotation)) |
    | `CUSTOM_DOMAIN` | no | A hostname in one of your Cloudflare zones, attached on `--stage prod` deploys; omit to serve on `*.workers.dev` |
    | `ENABLE_STATE_DB` | no | `1` provisions and migrates a Cloudflare D1 database for state sync; omit to stay stateless |
+   | `VAULT_BACKEND`, `S3_*` | no | Omit for Google Drive; see [Storage backends](#storage-backends) for S3 |
 
    Add `${PUBLIC_ORIGIN}/api/auth/callback` to the OAuth client's redirect URIs.
 
@@ -222,9 +257,9 @@ To check the signed-in UI without Google OAuth, run `pnpm build && pnpm preview:
 
 ## Privacy & Google API Notice
 
-Markyard is designed to be **self-hosted**: your Cloudflare Worker or Docker container talks directly to Google Drive using your own Google Cloud OAuth credentials, and no data is sent to the project author or any third-party analytics service. OAuth tokens remain server-side in AES-256-GCM sealed `HttpOnly` cookies, and optional state sync (Cloudflare D1 or SQLite) stores only UI preferences (never note contents).
+Markyard is designed to be **self-hosted**: your Cloudflare Worker or Docker container talks directly to Google Drive or to your S3-compatible bucket using your own credentials, and no data is sent to the project author or any third-party analytics service. OAuth tokens remain server-side in AES-256-GCM sealed `HttpOnly` cookies, and optional state sync (Cloudflare D1 or SQLite) stores UI preferences and, for S3 deployments, a per-account session epoch (never note contents).
 
-Markyard requests the `https://www.googleapis.com/auth/drive` scope so it can read and edit existing Markdown files in your chosen vault folder. For personal use, keeping your Google Cloud OAuth consent screen in **Testing** mode (with test users matching `ALLOWED_EMAILS`) avoids public OAuth verification. If you operate a public multi-user instance, you are responsible for completing Google OAuth verification, publishing a Privacy Policy, and complying with the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) (including the Limited Use requirements).
+On the Drive backend, Markyard requests the `https://www.googleapis.com/auth/drive` scope; the S3 backend requests only `openid email profile`. The Drive scope lets it read and edit existing Markdown files in your chosen vault folder. For personal use, keeping your Google Cloud OAuth consent screen in **Testing** mode (with test users matching `ALLOWED_EMAILS`) avoids public OAuth verification. If you operate a public multi-user instance, you are responsible for completing Google OAuth verification, publishing a Privacy Policy, and complying with the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) (including the Limited Use requirements).
 
 ## Disclaimer & Trademarks
 
