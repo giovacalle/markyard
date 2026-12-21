@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 import {
   CACHE_IMMUTABLE,
@@ -20,8 +21,73 @@ const CSP_REPORT_PATH = "/__mock/csp-reports";
 const STRONG_ETAG_PATTERN = /^"[A-Za-z0-9+/=_-]{1,200}"$/;
 const EAGER_FENCE_CHUNK_PATTERN =
   /\/assets\/(?:QueryBlock|KanbanBoard|KanbanBlock|MermaidBlock|UserPluginBlock)-/;
+// Deterministic gzip -9 ceiling for initial HTML JS+CSS assets (~479 KB baseline; raise intentionally).
+export const INITIAL_GZIP_BUDGET_BYTES = 485_000;
+const INITIAL_GZIP_LEVEL = 9;
 const STARTUP_TIMEOUT_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
+
+function readHtmlAttr(attrs, name) {
+  const pattern = new RegExp(`(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
+  const match = attrs.match(pattern);
+  return match ? (match[1] ?? match[2] ?? null) : null;
+}
+
+/** Collects deduplicated `/assets/` paths loaded eagerly by `index.html`. */
+export function extractInitialAssets(html) {
+  const assets = new Set();
+  for (const match of html.matchAll(/<(script|link)\b([^>]*)>/gi)) {
+    const tag = match[1].toLowerCase();
+    const attrs = match[2];
+    if (tag === "script") {
+      const src = readHtmlAttr(attrs, "src");
+      if (src?.startsWith("/assets/")) assets.add(src);
+      continue;
+    }
+    const rel = readHtmlAttr(attrs, "rel");
+    if (!rel) continue;
+    const relTokens = rel.toLowerCase().split(/\s+/);
+    if (!relTokens.includes("modulepreload") && !relTokens.includes("stylesheet")) continue;
+    const href = readHtmlAttr(attrs, "href");
+    if (href?.startsWith("/assets/")) assets.add(href);
+  }
+  return [...assets];
+}
+
+/** Fetches each initial `/assets/` file from `baseUrl` and enforces the gzip -9 byte budget. */
+export async function assertInitialPayloadBudget(
+  baseUrl,
+  html,
+  { budgetBytes = INITIAL_GZIP_BUDGET_BYTES } = {},
+) {
+  const assetPaths = extractInitialAssets(html);
+  assert.ok(
+    assetPaths.length > 0,
+    "index.html must reference at least one /assets/ script or stylesheet",
+  );
+
+  const assets = await Promise.all(
+    assetPaths.map(async (path) => {
+      const res = await fetch(`${baseUrl}${path}`);
+      assert.equal(res.status, 200, `expected 200 for ${path}, got ${res.status}`);
+      const raw = Buffer.from(await res.arrayBuffer());
+      const gzipBytes = gzipSync(raw, { level: INITIAL_GZIP_LEVEL }).length;
+      return { path, gzipBytes };
+    }),
+  );
+
+  const totalBytes = assets.reduce((sum, item) => sum + item.gzipBytes, 0);
+  if (totalBytes > budgetBytes) {
+    const breakdown = [...assets]
+      .sort((a, b) => b.gzipBytes - a.gzipBytes)
+      .map((item) => `  ${String(item.gzipBytes).padStart(7)} bytes  ${item.path}`)
+      .join("\n");
+    assert.fail(
+      `initial payload gzip size ${totalBytes} bytes exceeds budget ${budgetBytes} bytes (level ${INITIAL_GZIP_LEVEL}):\n${breakdown}`,
+    );
+  }
+  return { totalBytes, budgetBytes, assets };
+}
 
 /** A GET whose path and headers reach the server unchanged (`fetch` normalizes both). */
 function rawGet(baseUrl, path, headers = {}) {
@@ -161,8 +227,9 @@ function startMockApi({ distDir, fixtureFile } = {}) {
 
 export async function runMatrix(
   baseUrl,
-  { out = process.stderr } = {},
+  { out = process.stderr, budgetBytes = INITIAL_GZIP_BUDGET_BYTES } = {},
 ) {
+  let indexHtml;
   let rootId;
   let markdownFileId;
   let initialBody;
@@ -189,6 +256,13 @@ export async function runMatrix(
           res.headers.get("content-security-policy-report-only"),
           `${expectedCsp}; report-uri ${CSP_REPORT_PATH}`,
         );
+        indexHtml = html;
+      },
+    ],
+    [
+      "payload-budget",
+      async () => {
+        await assertInitialPayloadBudget(baseUrl, indexHtml, { budgetBytes });
       },
     ],
     [
@@ -398,7 +472,11 @@ function assertSecurityHeaders(headers, expected = SECURITY_HEADERS) {
  * The signed-out matrix for a real host (the Node host or its container): no fixture vault, so
  * it checks static parity and the BFF answers that need no Google account.
  */
-export async function runHostMatrix(baseUrl, { out = process.stderr } = {}) {
+export async function runHostMatrix(
+  baseUrl,
+  { out = process.stderr, budgetBytes = INITIAL_GZIP_BUDGET_BYTES } = {},
+) {
+  let indexHtml;
   let indexEtag;
   let assetPath;
 
@@ -421,6 +499,13 @@ export async function runHostMatrix(baseUrl, { out = process.stderr } = {}) {
         );
         assetPath = html.match(/(?:src|href)="(\/assets\/[^"]+\.js)"/)?.[1];
         assert.ok(assetPath, "index.html must reference a hashed /assets/*.js file");
+        indexHtml = html;
+      },
+    ],
+    [
+      "payload-budget",
+      async () => {
+        await assertInitialPayloadBudget(baseUrl, indexHtml, { budgetBytes });
       },
     ],
     [
