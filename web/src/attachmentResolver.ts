@@ -551,6 +551,12 @@ export function relativeReference(
 }
 
 export interface ParsedMarkdownDestination {
+  /** Index of the construct start (`!` of an image, `[` of a link) inside the line. */
+  readonly start: number;
+  /** Index just past the closing `)` inside the line. */
+  readonly end: number;
+  /** Raw label text between the brackets (alt text of an image). */
+  readonly label: string;
   /** Index of the destination start inside the line. */
   readonly destStart: number;
   /** Index just past the destination end inside the line. */
@@ -712,6 +718,9 @@ export function findMarkdownDestinations(
 
     if (tail < maskedLine.length && maskedLine[tail] === ")" && destEnd > destStart) {
       results.push({
+        start: kind === "image" ? bracket - 1 : bracket,
+        end: tail + 1,
+        label: rawLine.slice(bracket + 1, j),
         destStart,
         destEnd,
         rawDest: rawLine.slice(destStart, destEnd),
@@ -786,6 +795,58 @@ export function parseImageEmbed(target: string, alias?: string): ParsedImageEmbe
     return { ref, alt: fileName, width: Number(widthMatch[1]) };
   }
   return { ref, alt: trimmedAlias };
+}
+
+/** One image the note shows: a Markdown image or an Obsidian `![[…]]` image embed. */
+export interface ImageReference {
+  /** Offset of the reference's first character (`!`) in the whole text. */
+  readonly from: number;
+  /** Offset just past the reference in the whole text. */
+  readonly to: number;
+  /** Target to resolve with an `ImageResolver`. */
+  readonly ref: string;
+  /** Alt text: the image label (escapes removed) or the embed's alias / file name. */
+  readonly alt: string;
+}
+
+/**
+ * Every Markdown image and `![[…]]` image embed in `text`, in source order, skipping fenced code,
+ * inline code and (for embeds, as the preview does) frontmatter. Targets are not resolved.
+ */
+export function findImageReferences(text: string): ImageReference[] {
+  if (!text.includes("![")) {
+    return [];
+  }
+  const refs: ImageReference[] = [];
+  const fmEnd = text.includes("![[") ? (parseFrontmatter(text)?.end ?? 0) : 0;
+  for (const line of sourceLines(text)) {
+    if (line.inFence || !line.text.includes("![")) {
+      continue;
+    }
+    const masked = maskInlineCode(line.text);
+    for (const dest of findMarkdownDestinations(masked, line.text, "image")) {
+      refs.push({
+        from: line.from + dest.start,
+        to: line.from + dest.end,
+        ref: dest.rawDest,
+        alt: dest.label.replace(/\\(.)/g, "$1"),
+      });
+    }
+    if (!line.text.includes("![[")) {
+      continue;
+    }
+    for (const link of parseWikilinks(line.text)) {
+      const from = line.from + link.from - 1;
+      if (link.from === 0 || line.text[link.from - 1] !== "!" || from < fmEnd) {
+        continue;
+      }
+      const embed = parseImageEmbed(link.target, link.alias);
+      if (embed !== null) {
+        refs.push({ from, to: line.from + link.to, ref: embed.ref, alt: embed.alt });
+      }
+    }
+  }
+  return refs.sort((a, b) => a.from - b.from);
 }
 
 /** Whether `text` contains at least one non-external Obsidian image embed outside code and frontmatter. */

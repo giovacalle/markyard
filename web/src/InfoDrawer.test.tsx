@@ -339,6 +339,55 @@ describe("Info Drawer attachments", () => {
     expect(deletes).toEqual([]);
   });
 
+  it("lists and removes images the note references by relative path or embed", async () => {
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "f-att", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [{ id: "doc-id", name: "plan.md", parentId: "root-id", modifiedTime: MODIFIED }],
+          images: [
+            { id: "img-1", name: "beach.png", parentId: "f-att", modifiedTime: MODIFIED },
+            { id: "img-2", name: "dune.png", parentId: "f-att", modifiedTime: MODIFIED },
+          ],
+          truncated: false,
+        }),
+      ),
+    );
+    const preview = await openNote(
+      [
+        "# Trip",
+        "",
+        "![Beach](_attachments/beach.png)",
+        "",
+        "Text ![[beach.png]] again.",
+        "",
+        "![[dune.png]]",
+        "",
+      ].join("\n"),
+    );
+    const { puts } = trackWrites();
+    fireEvent.click(await within(preview).findByRole("button", { name: "Document info" }));
+    const drawer = screen.getByRole("complementary", { name: "Document info" });
+    const section = await within(drawer).findByRole("region", { name: "Attachments" });
+    expect(
+      within(section)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["Beach×2", "dune.png"]);
+
+    fireEvent.click(within(section).getByRole("button", { name: "Remove Beach" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove image" });
+    expect(dialog).toHaveTextContent("(2 places)");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove from note only" }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).not.toContain("beach.png");
+    expect(puts[0]).toContain("Text again.");
+    expect(puts[0]).toContain("![[dune.png]]");
+  });
+
   it("disables removal in read-only mode", async () => {
     setViewPref("readOnly", true);
     const { section } = await openAttachments();
