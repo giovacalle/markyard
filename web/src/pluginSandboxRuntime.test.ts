@@ -450,6 +450,61 @@ describe("pluginSandboxRuntime", () => {
     ]);
   });
 
+  it("ignores errors and rejections thrown by browser extension scripts injected into the sandbox", async () => {
+    // Wallet extensions such as MetaMask inject a page-world script into every frame; in the
+    // opaque-origin sandbox it rejects with "Failed to connect to MetaMask". That is not the plugin.
+    const { parent } = setup(async () => ({ default: () => {} }));
+
+    sendFrom(parent.parentWin, {
+      v: 1,
+      type: "init",
+      rev: 0,
+      code: "code",
+      source: "s",
+      theme: LIGHT_THEME,
+    });
+    await flushMicrotasks();
+
+    const extensionError = (message: string, frame: string): Error => {
+      const err = new Error(message);
+      err.stack = `Error: ${message}\n    at Object.connect (${frame}:1:1234)`;
+      return err;
+    };
+
+    const metaMask = new Event("unhandledrejection") as Event & { reason?: unknown };
+    metaMask.reason = extensionError(
+      "Failed to connect to MetaMask",
+      "chrome-extension://nkbihfbeogaeaoehlefnkodbefgpgknn/scripts/inpage.js",
+    );
+    window.dispatchEvent(metaMask);
+
+    const firefox = new Event("unhandledrejection") as Event & { reason?: unknown };
+    firefox.reason = extensionError("wallet gone", "moz-extension://1234-abcd/inpage.js");
+    window.dispatchEvent(firefox);
+
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "Uncaught Error: safari wallet",
+        filename: "safari-web-extension://ABCD/content.js",
+        error: extensionError("safari wallet", "safari-web-extension://ABCD/content.js"),
+      }),
+    );
+
+    // An error whose stack runs through the plugin module is still the plugin's.
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        message: "plugin boom",
+        filename: "blob:null/5f0c",
+        error: extensionError("plugin boom", "blob:null/5f0c"),
+      }),
+    );
+
+    expect(parent.messages()).toEqual([
+      { v: 1, type: "ready", rev: 0 },
+      { v: 1, type: "error", message: "plugin boom" },
+    ]);
+  });
+
   it("ignores invalid messages, wrong source, second init, and update or theme before init", async () => {
     const loadModule = vi.fn(async () => ({
       default: (root: HTMLElement, ctx: { source: string }) => {

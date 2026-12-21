@@ -70,6 +70,24 @@ function formatErrorMessage(err: unknown): string {
   return text.length > MAX_ERROR_MESSAGE_LENGTH ? text.slice(0, MAX_ERROR_MESSAGE_LENGTH) : text;
 }
 
+const EXTENSION_URL = /\b(?:chrome|moz|safari-web|safari)-extension:\/\//;
+
+/**
+ * Browser extensions (wallets such as MetaMask) inject page-world scripts into every frame,
+ * including this opaque-origin sandbox, where they fail on their own. Their uncaught errors
+ * reach our window handlers but are not the plugin's: an error counts as an extension's when
+ * it was thrown from an extension script (its file, or the top frame of its stack).
+ */
+function isExtensionError(err: unknown, filename = ""): boolean {
+  if (EXTENSION_URL.test(filename)) return true;
+  if (!(err instanceof Error) || typeof err.stack !== "string") return false;
+  let stack = err.stack;
+  const head = `${err.name}: ${err.message}`;
+  if (stack.startsWith(head)) stack = stack.slice(head.length);
+  const topFrame = stack.split("\n").find((line) => line.trim() !== "") ?? "";
+  return EXTENSION_URL.test(topFrame);
+}
+
 function applyTheme(doc: Document, theme: PluginTheme, appliedTokens: Set<string>): void {
   const docEl = doc.documentElement;
   for (const name of appliedTokens) {
@@ -270,12 +288,12 @@ export function startSandboxRuntime(options: SandboxRuntimeOptions): () => void 
   };
 
   const onWindowError = (event: ErrorEvent): void => {
-    if (stopped) return;
+    if (stopped || isExtensionError(event.error, event.filename)) return;
     postError(event.error ?? event.message);
   };
 
   const onUnhandledRejection = (event: PromiseRejectionEvent): void => {
-    if (stopped) return;
+    if (stopped || isExtensionError(event.reason)) return;
     postError(event.reason);
   };
 
