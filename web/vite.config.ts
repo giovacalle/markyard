@@ -100,14 +100,13 @@ function pwaServiceWorker(): Plugin {
         }
       }
 
+      const precacheUrls = collectPrecacheUrls(bundle);
+      hash.update(buildServiceWorkerSource("", precacheUrls));
       const version = hash.digest("hex").slice(0, 12);
       this.emitFile({
         type: "asset",
         fileName: "sw.js",
-        source: buildServiceWorkerSource(
-          `${SHELL_CACHE_PREFIX}${version}`,
-          collectPrecacheUrls(bundle),
-        ),
+        source: buildServiceWorkerSource(`${SHELL_CACHE_PREFIX}${version}`, precacheUrls),
       });
     },
   };
