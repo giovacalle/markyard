@@ -561,6 +561,23 @@ describe("AttachmentsPanel", () => {
     await waitFor(() => expect(deleted).toEqual(["img-b"]));
   });
 
+  it("says usage is incomplete when the vault index is truncated", async () => {
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({ rootId: "root", folders: [], files: [], images: [], truncated: true }),
+      ),
+    );
+    renderPanel({ docs: [...DOCS, doc("n3", "Relative.md", "![o](../_attachments/orphan.png)")] });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete orphan.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(
+      await within(dialog).findByRole("note", { name: "Usage not fully checked" }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Move to Trash" })).toBeEnabled();
+  });
+
   it("deletes an unused image without a warning", async () => {
     const { deleted } = renderPanel();
     await screen.findByRole("list", { name: "Attachment list" });
