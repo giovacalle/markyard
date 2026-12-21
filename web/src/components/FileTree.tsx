@@ -10,7 +10,14 @@ import {
 } from "@ui-sdk/react/tree";
 import { createMenuController, type MenuController } from "@ui-sdk/react/menu";
 import { createTooltipController, Tooltip, TooltipContent } from "@ui-sdk/react/tooltip";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type PointerEvent as ReactPointerEvent,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { fetchChildren, type DriveNode } from "../api";
 import { readAllCachedFolders, writeCachedFolder } from "../localCache";
 import { isLocalId } from "../localIds";
@@ -90,7 +97,7 @@ function useChildren(folderId: string) {
   return useQuery(childrenQuery(folderId, queryClient, opsQueue));
 }
 
-/** How long the pointer rests on a cut-off row name before its full name shows, as ui-sdk's Tooltip default. */
+/** How long the pointer rests on a row's name or control before its tooltip shows, as ui-sdk's Tooltip default. */
 const NAME_TIP_DELAY_MS = 600;
 
 /** How long a revealed row stays flagged; matches `--animate-reveal-flash` in `index.css`. */
@@ -109,6 +116,8 @@ interface TreeContextValue {
   controller: TreeController;
   /** Shows a row's full name in the tree's one tooltip, after a hover delay, when the name is cut off. */
   showNameTip: (name: HTMLElement, text: string) => void;
+  /** Shows a hint for a row's badge or menu button in the tree's one tooltip, after a hover delay. */
+  showRowHint: (anchor: HTMLElement, text: string) => void;
   hideNameTip: () => void;
   openMenuId: string | null;
   setOpenMenuId: (id: string | null) => void;
@@ -345,24 +354,28 @@ function RootTree({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [controller] = useState(() => createTreeController());
   // One visual-only tooltip for the whole tree: rows already carry their
-  // names, so the rows aren't tooltip triggers and get no ARIA from it.
+  // names, and their badges and menu buttons their own text or `aria-label`,
+  // so none of them are tooltip triggers and rows get no ARIA from it.
   const [nameTip] = useState(() => createTooltipController<string>());
   const nameTipTimer = useRef<number | undefined>(undefined);
   const hideNameTip = () => {
     window.clearTimeout(nameTipTimer.current);
     nameTip.close();
   };
-  const showNameTip = (name: HTMLElement, text: string) => {
+  const showRowHint = (anchor: HTMLElement, text: string) => {
     window.clearTimeout(nameTipTimer.current);
-    if (name.scrollWidth <= name.clientWidth) {
-      nameTip.close();
-      return;
-    }
     // Moving along the rows with the tooltip open retargets it at once.
     nameTipTimer.current = window.setTimeout(
-      () => void nameTip.open({ payload: text, anchor: name }),
+      () => void nameTip.open({ payload: text, anchor }),
       nameTip.isOpen() ? 0 : NAME_TIP_DELAY_MS,
     );
+  };
+  const showNameTip = (name: HTMLElement, text: string) => {
+    if (name.scrollWidth <= name.clientWidth) {
+      hideNameTip();
+      return;
+    }
+    showRowHint(name, text);
   };
   useEffect(() => () => window.clearTimeout(nameTipTimer.current), []);
   const [dragging, setDragging] = useState<{ node: DriveNode; parentId: string } | null>(null);
@@ -618,6 +631,7 @@ function RootTree({
         opened,
         controller,
         showNameTip,
+        showRowHint,
         hideNameTip,
         openMenuId,
         setOpenMenuId,
@@ -684,6 +698,7 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
     rootFolderId,
     opened,
     showNameTip,
+    showRowHint,
     hideNameTip,
     openMenuId,
     setOpenMenuId,
@@ -698,6 +713,16 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
   } = useTreeContext();
   const { treeSortDesc } = useViewPrefs();
   const duplicates = duplicateNames(nodes);
+  /** Pointer handlers that show `text` in the tree's tooltip while the mouse rests on an element. */
+  const rowHint = (text: string) => ({
+    onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {
+      if (event.pointerType === "mouse") {
+        showRowHint(event.currentTarget, text);
+      }
+    },
+    onPointerLeave: hideNameTip,
+    onPointerDown: hideNameTip,
+  });
   // One controller per row menu, so a right-click can open it with focus on
   // the first item, as the ⋯ button does. Its payload is the row it opened
   // from, where focus returns on close; the ⋯ button opens it without one.
@@ -825,13 +850,19 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
               </span>
               <span className="ml-auto flex shrink-0 items-center gap-1">
                 {duplicates.has(node.name) && (
-                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                  <span
+                    {...rowHint(
+                      "Another item in this folder has this name. Rename one to tell them apart.",
+                    )}
+                    className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                  >
                     Duplicate name
                   </span>
                 )}
                 {isFolder && (
                   <FolderActionsPopover
                     folder={node}
+                    triggerHint={rowHint("Folder actions")}
                     controller={menuFor(node.id)}
                     finalFocus={() => menuFor(node.id).getPayload() ?? null}
                     open={menuOpen}
@@ -847,6 +878,7 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
                 {node.kind === "markdown" && (
                   <FileActionsPopover
                     file={node}
+                    triggerHint={rowHint("More actions")}
                     controller={menuFor(node.id)}
                     finalFocus={() => menuFor(node.id).getPayload() ?? null}
                     open={menuOpen}

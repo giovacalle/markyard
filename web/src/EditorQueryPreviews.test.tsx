@@ -417,7 +417,10 @@ describe("Editor inline query previews integration", () => {
     fireEvent.click(within(done).getByRole("link", { name: "Alpha" }));
     expect(openNote).toHaveBeenCalledWith("n-alpha");
     expect(within(board).queryByRole("button", { name: /Add card/ })).toBeNull();
-    expect(within(done).getByRole("button", { name: "Actions for Alpha" })).toBeDisabled();
+    expect(within(done).getByRole("button", { name: "Actions for Alpha" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 
   it("moves query board cards through the card menu only, writing the live draft or the sync queue", async () => {
@@ -571,6 +574,15 @@ describe("Editor inline query previews integration", () => {
       expect(shadowCss).toMatch(/\.kanban-menu \{[^}]*background-color/);
       expect(shadowCss).toMatch(/\.kanban-menu-item\[data-highlighted\][^{]*\{[^}]*background/);
       expect(shadowCss).toMatch(/\.kanban-menu-item\[data-disabled\][^{]*\{[^}]*opacity/);
+      // So does the card actions tooltip, which ui-sdk renders in place too.
+      const tooltip = within(board)
+        .getByRole("button", { name: "Actions for Other" })
+        .closest("li")
+        ?.querySelector('[role="tooltip"]');
+      expect(tooltip?.getRootNode()).toBe(shadow);
+      expect(tooltip).toHaveClass("kanban-tooltip");
+      expect(shadowCss).toMatch(/\.kanban-tooltip \{[^}]*background-color/);
+      expect(shadowCss).toMatch(/\.kanban-card-actions\[aria-disabled="true"\][^{]*\{[^}]*opacity/);
 
       fireEvent.click(item);
       expect(enqueueSave).toHaveBeenCalledWith(

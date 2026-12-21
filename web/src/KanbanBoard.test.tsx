@@ -56,7 +56,10 @@ describe("KanbanBoard slots for other data sources", () => {
     expect(within(item).getByRole("link", { name: "Note X" })).toBeInTheDocument();
     expect(within(item).getByText("Projects/Work")).toHaveClass("kanban-card-subtitle");
     expect(item).not.toHaveTextContent("ignored");
-    expect(within(item).getByRole("button", { name: "Actions for Note X" })).toBeDisabled();
+    expect(within(item).getByRole("button", { name: "Actions for Note X" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   });
 
   it("renders a card's fields as a description list, keeping its actions named by its text", () => {
@@ -171,7 +174,10 @@ describe("KanbanBoard slots for other data sources", () => {
     render(<KanbanBoard columns={SOURCE_ONLY} onMoveCard={onMoveCard} reorder={false} />);
     const board = screen.getByRole("region", { name: "Kanban board" });
 
-    expect(within(board).getByRole("button", { name: "Actions for Pinned" })).toBeDisabled();
+    expect(within(board).getByRole("button", { name: "Actions for Pinned" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     expect(card(board, "pinned")).not.toHaveClass("kanban-card-movable");
     expect(card(board, "b")).toHaveClass("kanban-card-movable");
     fireEvent.pointerDown(card(board, "pinned"), { ...MOUSE, clientX: 10, clientY: 10 });
@@ -197,4 +203,44 @@ describe("KanbanBoard slots for other data sources", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Doing" }));
     expect(onMoveCard).toHaveBeenCalledWith("a", "doing");
   });
+});
+
+describe("KanbanBoard card actions tooltip", () => {
+  function actions(board: HTMLElement, name: string): HTMLElement {
+    return within(board).getByRole("button", { name: `Actions for ${name}` });
+  }
+
+  it("describes what a usable card menu does, without a native title", () => {
+    render(<KanbanBoard columns={COLUMNS} onMoveCard={() => true} />);
+    const button = actions(screen.getByRole("region", { name: "Kanban board" }), "A");
+    expect(button).not.toHaveAttribute("title");
+    expect(button).not.toHaveAttribute("aria-disabled");
+    expect(button).toHaveAccessibleDescription("Move to another column");
+  });
+
+  const move = () => true;
+  const PINNED: KanbanBoardColumn = {
+    id: "todo",
+    title: "Todo",
+    cards: [{ id: "p", text: "P", done: false, movable: false }],
+  };
+  const UNAVAILABLE: [string, typeof move | undefined, KanbanBoardColumn[], string, string][] = [
+    ["the board has no move callback", undefined, COLUMNS, "A", "This board is read-only"],
+    ["the card is pinned", move, [PINNED, COLUMNS[1]], "P", "This card can't be moved"],
+    ["no other column takes it", move, [COLUMNS[0]], "A", "No other column takes this card"],
+  ];
+
+  it.each(UNAVAILABLE)(
+    "keeps the actions focusable and says why they're unavailable when %s",
+    (_case, onMoveCard, columns, name, reason) => {
+      render(<KanbanBoard columns={columns} onMoveCard={onMoveCard} />);
+      const button = actions(screen.getByRole("region", { name: "Kanban board" }), name);
+      expect(button).not.toBeDisabled();
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(reason);
+
+      fireEvent.click(button);
+      expect(screen.queryByRole("menu")).toBeNull();
+    },
+  );
 });

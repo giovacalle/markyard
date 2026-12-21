@@ -889,7 +889,7 @@ const QUERY_PREVIEW_THEME = EditorView.theme({
     color: "var(--cm-quote, #525252)",
     cursor: "pointer",
   },
-  ".cm-query-widget .query-block .kanban-card-actions:disabled": {
+  '.cm-query-widget .query-block .kanban-card-actions[aria-disabled="true"]': {
     cursor: "not-allowed",
     opacity: "0.4",
   },
@@ -910,6 +910,22 @@ const QUERY_PREVIEW_THEME = EditorView.theme({
     color: "var(--cm-fg, #171717)",
     boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1)",
     outline: "none",
+  },
+  // A card actions tooltip, rendered in place like the menu: it mirrors `tooltipStyles.ts` as an
+  // inverted chip, so the foreground and popup tokens swap.
+  ".cm-query-widget .query-block .kanban-tooltip": {
+    maxWidth: "20rem",
+    margin: "0",
+    border: "0",
+    padding: "0.25rem 0.5rem",
+    borderRadius: "0.375rem",
+    backgroundColor: "var(--cm-fg, #171717)",
+    color: "var(--cm-popup-bg, #ffffff)",
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+    fontWeight: "500",
+    overflowWrap: "break-word",
+    boxShadow: "0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1)",
   },
   ".cm-query-widget .query-block .kanban-menu-label": {
     padding: "0.375rem 0.625rem 0.25rem",

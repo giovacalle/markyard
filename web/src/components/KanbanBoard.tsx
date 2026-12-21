@@ -19,6 +19,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
 import { MoreHorizontalIcon, PlusIcon } from "./icons";
 import { InlineMarkdown } from "./InlineMarkdown";
 import {
@@ -27,6 +28,7 @@ import {
   MENU_GROUP_LABEL_CLASS,
   MENU_ITEM_CLASS,
 } from "./menuStyles";
+import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 
 /** One labelled value a card shows under its text, e.g. a note's `priority`. */
 export interface KanbanBoardCardField {
@@ -45,7 +47,7 @@ export interface KanbanBoardCard {
   subtitle?: ReactNode;
   /** Labelled values listed under the text and subtitle, in order; none shows no list. */
   fields?: readonly KanbanBoardCardField[];
-  /** False keeps the card in place: its actions are disabled and it cannot be dragged. */
+  /** False keeps the card in place: its actions are unavailable and it cannot be dragged. */
   movable?: boolean;
 }
 
@@ -346,6 +348,14 @@ const Card = memo(function Card({
   const targets = movable
     ? columns.filter((other) => other.id !== column.id && other.accepts !== false)
     : [];
+  const unavailable =
+    onMoveCard === undefined
+      ? "This board is read-only"
+      : !movable
+        ? "This card can't be moved"
+        : targets.length === 0
+          ? "No other column takes this card"
+          : undefined;
   useEffect(() => {
     if (focusActions) actionsRef.current?.focus();
   }, [focusActions]);
@@ -390,18 +400,30 @@ const Card = memo(function Card({
         </div>
       )}
       <Menu>
-        <MenuTrigger
-          ref={actionsRef}
-          id={`${id}-actions`}
-          aria-label="Actions for"
-          aria-labelledby={`${id}-actions ${id}-text`}
-          title="Card actions"
-          disabled={targets.length === 0}
-          className={`kanban-card-actions ${KANBAN_CARD_ACTIONS_TRIGGER_CLASS}`}
-          onClick={stopPropagation}
-        >
-          <MoreHorizontalIcon className="size-3.5" />
-        </MenuTrigger>
+        {/* The card text names the button, so the tooltip only describes it. Unavailable actions
+            stay focusable (`aria-disabled`) so the tooltip can say why. */}
+        <Tooltip type="description">
+          <TooltipTrigger
+            render={
+              <MenuTrigger
+                ref={actionsRef}
+                id={`${id}-actions`}
+                aria-label="Actions for"
+                aria-labelledby={`${id}-actions ${id}-text`}
+                disabled={unavailable !== undefined}
+                focusableWhenDisabled
+                className={`kanban-card-actions ${KANBAN_CARD_ACTIONS_TRIGGER_CLASS}`}
+                onClick={stopPropagation}
+              />
+            }
+          >
+            <MoreHorizontalIcon className="size-3.5" />
+          </TooltipTrigger>
+          {/* `kanban-tooltip` styles it inside the editor's shadow root, like `kanban-menu`. */}
+          <TooltipContent className={`kanban-tooltip ${TOOLTIP_CONTENT_CLASS}`}>
+            {unavailable ?? "Move to another column"}
+          </TooltipContent>
+        </Tooltip>
         <MenuContent
           align="end"
           aria-labelledby={`${id}-actions ${id}-text`}

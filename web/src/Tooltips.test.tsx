@@ -100,6 +100,50 @@ describe("file tree row names", () => {
   });
 });
 
+describe("file tree row hints", () => {
+  /** Rests the mouse on an element for the tooltip delay. */
+  function hover(element: HTMLElement) {
+    fireEvent.pointerEnter(element, { pointerType: "mouse" });
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+  }
+
+  it("hints the row menus on hover in the tree's one tooltip, keeping their names and rows free of tooltip ARIA", async () => {
+    signedInWithRootNodes([node("f", "Projects", "folder"), node("1", "todo.md", "markdown")]);
+    render(<App />);
+    const fileMenu = await screen.findByRole("button", { name: "Actions for todo.md" });
+    const folderMenu = screen.getByRole("button", { name: "Actions for Projects" });
+
+    vi.useFakeTimers();
+    for (const [trigger, hint] of [
+      [fileMenu, "More actions"],
+      [folderMenu, "Folder actions"],
+    ] as const) {
+      expect(trigger).not.toHaveAttribute("title");
+      hover(trigger);
+      expect(screen.getByRole("tooltip")).toHaveTextContent(hint);
+      fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      expect(trigger).toHaveAccessibleName(trigger.getAttribute("aria-label") ?? "");
+      const row = trigger.closest<HTMLElement>('[role="treeitem"]');
+      expect(row?.querySelector("[aria-describedby], [aria-labelledby]")).toBeNull();
+    }
+  });
+
+  it("explains the duplicate name badge on hover", async () => {
+    signedInWithRootNodes([node("1", "notes.md", "markdown"), node("2", "notes.md", "folder")]);
+    render(<App />);
+    const [badge] = await screen.findAllByText("Duplicate name");
+
+    vi.useFakeTimers();
+    hover(badge);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "Another item in this folder has this name. Rename one to tell them apart.",
+    );
+  });
+});
+
 describe("editor toolbar", () => {
   it("shows each formatting shortcut in its tooltip, out of the button's name", async () => {
     render(<Editor initialText="Body" onChange={() => {}} />);
