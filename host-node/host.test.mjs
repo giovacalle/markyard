@@ -67,12 +67,18 @@ describe("bffEnvFrom", () => {
       COOKIE_KEYS: "1:aa",
       VAULT_BACKEND: "s3",
       S3_BUCKET: "notes",
+      AUTH_MODE: "code",
+      ACCESS_CODE_HASH: "pbkdf2-sha256$100000$aa$bb",
+      OWNER_EMAIL: "owner@example.com",
     });
     assert.deepEqual(env, {
       PUBLIC_ORIGIN: "http://localhost:8080",
       COOKIE_KEYS: "1:aa",
       VAULT_BACKEND: "s3",
       S3_BUCKET: "notes",
+      AUTH_MODE: "code",
+      ACCESS_CODE_HASH: "pbkdf2-sha256$100000$aa$bb",
+      OWNER_EMAIL: "owner@example.com",
     });
     assert.ok(Object.isFrozen(env));
     assert.deepEqual(BFF_ENV_NAMES, [
@@ -89,6 +95,9 @@ describe("bffEnvFrom", () => {
       "S3_ACCESS_KEY_ID",
       "S3_SECRET_ACCESS_KEY",
       "S3_FORCE_PATH_STYLE",
+      "AUTH_MODE",
+      "ACCESS_CODE_HASH",
+      "OWNER_EMAIL",
     ]);
   });
 });
@@ -154,7 +163,7 @@ describe("createHost client address", () => {
     const { parent, dir } = makeDist();
     try {
       const db = new FakeD1();
-      const host = createHost({ distDir: dir, env: { ...codeEnv(), STATE_DB: db }, entropy });
+      const host = createHost({ distDir: dir, env: bffEnvFrom(codeEnv(), { STATE_DB: db }), entropy });
       const request = new Request(`${ORIGIN}/api/auth/code`, {
         method: "POST",
         headers: { origin: ORIGIN, "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" },
@@ -166,6 +175,50 @@ describe("createHost client address", () => {
       assert.equal((await host(request)).status, 401);
       assert.deepEqual([...db.authFailures.keys()].sort(), ["global", "ip:198.51.100.4"]);
     } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it("startServer boots code mode with STATE_DB_FILE and shares one peer bucket across forged CF-Connecting-IP headers", async () => {
+    const { parent, dir } = makeDist();
+    let codeServer;
+    try {
+      codeServer = await startServer({
+        source: {
+          ...codeEnv(),
+          STATE_DB_FILE: join(parent, "state.db"),
+          DIST_DIR: dir,
+          PORT: "0",
+          HOST: "127.0.0.1",
+        },
+        log: () => {},
+        entropy,
+      });
+      for (let i = 1; i <= 5; i++) {
+        const res = await fetch(new URL("/api/auth/code", codeServer.url), {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "content-type": "application/json",
+            "cf-connecting-ip": `192.0.2.${i}`,
+          },
+          body: JSON.stringify({ code: "wrong code value", remember: false }),
+        });
+        assert.equal(res.status, 401, `attempt ${i}`);
+      }
+      const blocked = await fetch(new URL("/api/auth/code", codeServer.url), {
+        method: "POST",
+        headers: {
+          origin: ORIGIN,
+          "content-type": "application/json",
+          "cf-connecting-ip": "192.0.2.99",
+        },
+        body: JSON.stringify({ code: "wrong code value", remember: false }),
+      });
+      assert.equal(blocked.status, 429);
+      assert.ok(Number(blocked.headers.get("retry-after")) >= 1);
+    } finally {
+      await codeServer?.close(true);
       rmSync(parent, { recursive: true, force: true });
     }
   });

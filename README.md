@@ -15,9 +15,9 @@ Your notes stay plain `.md` files in your own Google Drive folder (the default) 
 - **PKM & Productivity** — `[[Wikilinks]]` with autocomplete & backlinks, relative Markdown links between notes (`[x](../other.md#Heading)`) that open in-app and are rewritten when a note is renamed or moved, global **Tasks** dashboard (with tag/folder/status filters and inline checkbox toggling), slash commands (`/`) & `Templates/`, live declarative `` ```query `` blocks ([Templates & Queries guide](docs/templates-and-queries.md)), `` ```kanban `` boards ([Kanban guide](docs/kanban.md)), sandboxed vault-based [User Plugins](docs/user-plugins.md) for custom Preview blocks, and a `Cmd+K` command palette with full-text search.
 - **Portable Image Attachments & Drive Version History** — paste, drop, or pick images uploaded to `_attachments/` by default (or any configured vault-relative path, such as `Assets/Images`; changing it offers to move existing attachments, even offline), inserted as standard relative Markdown paths that other editors understand ([ADR 0008](docs/adr/0008-attachment-references-are-relative-paths.md)), and served same-origin (Drive thumbnails for previews, kept on the device for offline viewing). Obsidian image embeds (`![[image.png]]`, `![[image.png|300]]`) render too. Manage/delete unused attachments from the **Attachments** view or per-note sidebar, run **Convert legacy links** and **Repair links** from **Settings → Vault** to turn old `/api/files/<id>/blob` links and fallback references into note-relative paths, and browse/diff/restore previous Google Drive revisions.
 - **SSRF-Safe URL Link Previews** — hover preview cards on external links and inline Notion/Bear-style bookmark cards for standalone URLs in Preview mode, proxied through the BFF to preserve strict CSP.
-- **Multi-Account & Vault Picker** — every signed-in Google account picks or creates its own isolated vault folder on first sign-in (in its Google Drive, or under its own prefix in the S3 bucket; set `ALLOWED_EMAILS=*` to allow any Google account), switchable anytime from **Settings**.
-- **Configurable Settings, Custom CSS, User Plugins & Optional Multi-Device Cloud Sync** — customize Attachments, Daily notes, Templates, Styles, and Plugins folders (all accept nested vault-relative paths such as `Assets/Images`, `Journal/Daily`, `Meta/Templates`, `Meta/Styles`, and `Meta/Plugins`, matched case-insensitively with exact case preferred, and picked from a searchable list of your vault folders or typed as a new path), default open mode, theme, link previews, [vault-based Custom CSS](docs/custom-css.md), [User Plugins](docs/user-plugins.md), and [Templates & Declarative Queries](docs/templates-and-queries.md) in **Settings** (`Cmd+K → Open Settings`). Sync vault selection, settings, last opened note, and expanded folders across devices in SQLite, which on S3 also holds the per-account session epoch behind **Sign out everywhere** (Cloudflare D1 with `ENABLE_STATE_DB=1`, or a file on the Docker volume with `STATE_DB_FILE`); omit it to stay 100% stateless.
-- **Security by Design** — full Backend-for-Frontend (BFF): Google OAuth tokens never leave the server (S3 deployments sign in with Google OpenID Connect and store no Google token at all), sessions live in AES-256-GCM sealed `HttpOnly` `__Host-` cookies, and the web app runs under a strict `default-src 'self'` Content Security Policy.
+- **Multi-Account & Vault Picker** — every signed-in Google account picks or creates its own isolated vault folder on first sign-in (in its Google Drive, or under its own prefix in the S3 bucket; set `ALLOWED_EMAILS=*` to allow any Google account), switchable anytime from **Settings**; S3 deployments can instead run single-user [access-code sign-in](#access-code-sign-in-s3-only) with no Google account at all.
+- **Configurable Settings, Custom CSS, User Plugins & Optional Multi-Device Cloud Sync** — customize Attachments, Daily notes, Templates, Styles, and Plugins folders (all accept nested vault-relative paths such as `Assets/Images`, `Journal/Daily`, `Meta/Templates`, `Meta/Styles`, and `Meta/Plugins`, matched case-insensitively with exact case preferred, and picked from a searchable list of your vault folders or typed as a new path), default open mode, theme, link previews, [vault-based Custom CSS](docs/custom-css.md), [User Plugins](docs/user-plugins.md), and [Templates & Declarative Queries](docs/templates-and-queries.md) in **Settings** (`Cmd+K → Open Settings`). Sync vault selection, settings, last opened note, and expanded folders across devices in SQLite, which on S3 also holds the per-account session epoch behind **Sign out everywhere** and (in access-code mode) sign-in failure counters (Cloudflare D1 with `ENABLE_STATE_DB=1` or automatic in code mode, or a file on the Docker volume with `STATE_DB_FILE`); omit it on Google-auth deployments to stay 100% stateless.
+- **Security by Design** — full Backend-for-Frontend (BFF): Google OAuth tokens never leave the server (S3 deployments sign in with Google OpenID Connect or a PBKDF2-SHA-256 access code and store no Google token at all), sessions live in AES-256-GCM sealed `HttpOnly` `__Host-` cookies, and the web app runs under a strict `default-src 'self'` Content Security Policy.
 
 ## Architecture
 
@@ -29,9 +29,9 @@ Host: Cloudflare Worker (deployed via Alchemy) or Node 24 container (host-node/,
    │  both serve the same routes:
    ├── Static assets (web/dist)
    ├── /api/* → BFF (TypeScript + Effect v4) → VaultStore port: Google Drive v2/v3 (OAuth 2.0)
-   │                                          or S3-compatible storage (Google OIDC sign-in)
-   └── /api/state → optional state store: Cloudflare D1 on the Worker,
-                    a SQLite file on the Docker volume on the Node host
+   │                                          or S3-compatible storage (Google OIDC or access-code sign-in)
+   └── /api/state → state store (optional for Google auth, required for access-code mode):
+                    Cloudflare D1 on the Worker, SQLite file on the Docker volume on the Node host
 ```
 
 Architecture Decision Records live in [`docs/adr/`](docs/adr/):
@@ -59,14 +59,14 @@ Both hosts run the same BFF and web app, so the features are identical. Pick by 
 | Config file | `.env.docker` | `.env` |
 | Upgrade | `git pull && docker compose up -d --build` | `git pull && pnpm install && pnpm build && pnpm exec alchemy deploy --stage prod` |
 
-Either way you first need a [Google OAuth client](#google-oauth-client), and you pick one [storage backend](#storage-backends) per deployment.
+Pick one [storage backend](#storage-backends) per deployment. Google Drive (and S3 with default Google sign-in) needs a [Google OAuth client](#google-oauth-client); S3 with [access-code sign-in](#access-code-sign-in-s3-only) needs no Google account or OAuth client at all.
 
 ## Storage backends
 
 Storage sits behind a `VaultStore` port ([ADR 0007](docs/adr/0007-vault-storage-behind-a-vaultstore-port.md)). `VAULT_BACKEND` picks one backend per deployment, on either host:
 
 - **`drive`** (the default when unset or blank): each account's vault is a folder in its own Google Drive, and sign-in is Google OAuth with the `drive` scope.
-- **`s3`**: vaults live in one S3-compatible bucket (Cloudflare R2, AWS S3, MinIO), each account confined to `<S3_PREFIX>/<lowercased email>/`. Sign-in is Google OpenID Connect (`openid email profile`): no Drive access, and no Google token in the session. `ALLOWED_EMAILS` still applies.
+- **`s3`**: vaults live in one S3-compatible bucket (Cloudflare R2, AWS S3, MinIO), each account confined to `<S3_PREFIX>/<lowercased email>/`. Sign-in defaults to Google OpenID Connect (`AUTH_MODE=google`: `openid email profile`, no Drive access, no Google token in the session, `ALLOWED_EMAILS` still applies), or can use a single-user access code (`AUTH_MODE=code`; see [Access-code sign-in](#access-code-sign-in-s3-only)) with no Google OAuth at all.
 
 Any other value fails with `Server misconfigured: invalid VAULT_BACKEND`. For S3, set these in `.env.docker` or `.env` (commented examples are in both `.env*.example` files):
 
@@ -90,7 +90,37 @@ The BFF reports what the backend supports in `GET /api/session`, and the web app
 - **Snapshot sync**: background sync diffs the vault index instead of following a change feed.
 - **Trash is a folder**: deleted notes, folders and attachments move to a hidden `.trash/` in the bucket, recoverable from storage, not from the app.
 - **Attachment tags** live in a `.markyard-attachments.json` file in the attachments folder. A Drive deployment can write that file with **Settings → Vault → Export attachment tags** before moving.
-- **Sign out everywhere** appears in the account menu only when state sync is on (`STATE_DB_FILE` or `ENABLE_STATE_DB=1`): it bumps a per-account session epoch stored there.
+- **Sign out everywhere** appears in the account menu whenever the state store is bound (`STATE_DB_FILE`, `ENABLE_STATE_DB=1`, or automatically in code mode): it bumps a per-account session epoch stored there.
+
+### Access-code sign-in (S3 only)
+
+An S3 deployment can sign in a single owner with an access code instead of Google OAuth (`VAULT_BACKEND=s3` and `AUTH_MODE=code`). Setting `AUTH_MODE=code` with the `drive` backend fails at startup (`invalid AUTH_MODE`). In code mode, `ALLOWED_EMAILS`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` are not needed.
+
+1. **Generate the hash** (minimum 12 characters):
+
+   ```sh
+   printf '%s' 'your-long-access-code' | pnpm -s hash-access-code
+   ```
+
+   This prints `pbkdf2-sha256$100000$<salt-b64>$<hash-b64>` using a random 16-byte salt and 100,000 PBKDF2-SHA-256 iterations (the Cloudflare Workers cap). The BFF verifies candidate codes in constant time with WebCrypto and never stores or logs the plaintext code.
+
+2. **Set the code-mode variables** alongside `PUBLIC_ORIGIN`, `COOKIE_KEYS`, `VAULT_BACKEND=s3`, and `S3_*`:
+
+   | Variable | Required | Meaning |
+   | --- | --- | --- |
+   | `AUTH_MODE` | yes | `code` (omit or `google` for Google OIDC) |
+   | `OWNER_EMAIL` | yes | Owner identifier used as the S3 prefix (`<S3_PREFIX>/<lowercased email>/`), state-store key, session epoch key, and browser cache key — reusing the same email keeps data written under Google OIDC reachable |
+   | `ACCESS_CODE_HASH` | yes | Output of `pnpm -s hash-access-code`; deployed as a Worker secret on Cloudflare |
+
+   **Quoting `$` in Docker Compose:** Docker Compose expands `$...` in unquoted `env_file` values (`.env.docker`). Either wrap the value in single quotes (`ACCESS_CODE_HASH='pbkdf2-sha256$100000$...'`) or escape every `$` as `$$` (`ACCESS_CODE_HASH=pbkdf2-sha256$$100000$$...`).
+
+3. **Bind `STATE_DB`:** code mode requires the SQLite/D1 state store for brute-force rate limiting and session epochs — startup fails with `Server misconfigured: missing STATE_DB` without it.
+   - **Docker:** set `STATE_DB_FILE=/data/markyard.db` in `.env.docker`.
+   - **Cloudflare Workers:** `alchemy.run.ts` automatically provisions and migrates the D1 database when `VAULT_BACKEND=s3` and `AUTH_MODE=code` (even if `ENABLE_STATE_DB` is unset).
+
+**Rate limits and reverse proxies:** failed attempts on `POST /api/auth/code` are limited to **5 per client IP** and **50 overall** per 15-minute window; once a limit is reached, the endpoint answers `429` with a `Retry-After` header before hashing. A successful sign-in clears that IP's failure bucket. On Cloudflare Workers the client IP is read from `CF-Connecting-IP`; on the Node/Docker host it is the TCP socket peer address (forged `CF-Connecting-IP` headers are ignored). Behind a reverse proxy such as Caddy or Tailscale Serve, the Node host sees the proxy as the peer, so all clients share one IP bucket (the 5-per-IP and 50-overall limits still hold).
+
+**Session lifetimes:** the sign-in screen has a **Remember me** checkbox. Checked, it sets a 30-day `__Host-s` cookie with daily sliding renewal; unchecked, it issues a browser-session cookie (no `Max-Age`) capped at 24 hours on the server with no renewal. **Sign out everywhere** bumps the epoch in `STATE_DB` and immediately invalidates existing cookies.
 
 ## Google OAuth client
 
@@ -128,11 +158,12 @@ docker compose up -d --build
 | Variable (`.env.docker`) | Required | Meaning |
 | --- | --- | --- |
 | `PUBLIC_ORIGIN` | yes | The origin the browser uses, no trailing slash: `http://localhost:8080`, or your HTTPS origin behind a proxy |
-| `ALLOWED_EMAILS` | yes | Comma-separated Google accounts allowed to sign in; `*` allows any |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | The [OAuth client](#google-oauth-client) |
+| `ALLOWED_EMAILS` | Google auth | Comma-separated Google accounts allowed to sign in; `*` allows any (omit when `VAULT_BACKEND=s3` and `AUTH_MODE=code`) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google auth | The [OAuth client](#google-oauth-client) (omit when `VAULT_BACKEND=s3` and `AUTH_MODE=code`) |
 | `COOKIE_KEYS` | yes | `<version>:<64 hex>` keys that seal the session cookie; keep them across upgrades or everyone is signed out ([rotation](#cookie-key-rotation)) |
-| `STATE_DB_FILE` | no | Set to `/data/markyard.db` to turn on state sync |
+| `STATE_DB_FILE` | code auth | Set to `/data/markyard.db` for state sync; **required** when `AUTH_MODE=code` |
 | `VAULT_BACKEND`, `S3_*` | no | Omit for Google Drive; see [Storage backends](#storage-backends) for S3 |
+| `AUTH_MODE`, `OWNER_EMAIL`, `ACCESS_CODE_HASH` | no | Single-user code sign-in on S3 ([Access-code sign-in](#access-code-sign-in-s3-only)); quote `ACCESS_CODE_HASH` in single quotes or double `$` as `$$` |
 | `PORT`, `HOST` | no | Listen address inside the container (default `8080`, `0.0.0.0`); leave them unless you change the image |
 
 <a id="docker-published-port"></a>`MARKYARD_PORT` (default `8080`) sets the published host port and `MARKYARD_BIND` (default `127.0.0.1`) the host interface it is published on. Compose reads both from your shell or from a `.env` file next to `docker-compose.yml`, not from `.env.docker`. `MARKYARD_BIND=0.0.0.0` exposes the port on all interfaces; Docker's port publishing bypasses host firewalls such as ufw, so do this only when you mean it.
@@ -168,7 +199,7 @@ Exactly two setups can sign in:
 
 ### Optional state sync
 
-Set `STATE_DB_FILE=/data/markyard.db` in `.env.docker` and run `docker compose up -d`. The file lives in the `markyard-data` volume, so it survives restarts and upgrades; **Settings** then shows sync as *Active*. It stores UI preferences and (for OpenID Connect sessions) the per-account session epoch, never note contents. `docker compose down -v` deletes the volume.
+Set `STATE_DB_FILE=/data/markyard.db` in `.env.docker` and run `docker compose up -d` (required when `AUTH_MODE=code`, optional otherwise). The file lives in the `markyard-data` volume, so it survives restarts and upgrades; **Settings** then shows sync as *Active*. It stores UI preferences, the per-account session epoch (on S3), and short-lived failed-attempt counters (in code mode), never note contents. `docker compose down -v` deletes the volume.
 
 ### Upgrade
 
@@ -203,14 +234,15 @@ The design assumes the **Workers Paid** plan ([ADR 0001](docs/adr/0001-bff-on-cl
    | Variable (`.env`) | Required | Meaning |
    | --- | --- | --- |
    | `PUBLIC_ORIGIN` | yes | `https://notes.example.com`, or your `https://<worker>.<account>.workers.dev` URL, no trailing slash |
-   | `ALLOWED_EMAILS` | yes | Comma-separated Google accounts allowed to sign in; `*` allows any |
-   | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | yes | The [OAuth client](#google-oauth-client); deployed as Worker secrets |
+   | `ALLOWED_EMAILS` | Google auth | Comma-separated Google accounts allowed to sign in; `*` allows any (omit when `VAULT_BACKEND=s3` and `AUTH_MODE=code`) |
+   | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google auth | The [OAuth client](#google-oauth-client); deployed as Worker secrets (omit when `VAULT_BACKEND=s3` and `AUTH_MODE=code`) |
    | `COOKIE_KEYS` | yes | `<version>:<64 hex>` keys that seal the session cookie; deployed as a Worker secret ([rotation](#cookie-key-rotation)) |
    | `CUSTOM_DOMAIN` | no | A hostname in one of your Cloudflare zones, attached on `--stage prod` deploys; omit to serve on `*.workers.dev` |
-   | `ENABLE_STATE_DB` | no | `1` provisions and migrates a Cloudflare D1 database for state sync; omit to stay stateless |
+   | `ENABLE_STATE_DB` | no | `1` provisions and migrates a Cloudflare D1 database for state sync; provisioned automatically when `VAULT_BACKEND=s3` and `AUTH_MODE=code` |
    | `VAULT_BACKEND`, `S3_*` | no | Omit for Google Drive; see [Storage backends](#storage-backends) for S3 |
+   | `AUTH_MODE`, `OWNER_EMAIL`, `ACCESS_CODE_HASH` | no | Single-user code sign-in on S3 ([Access-code sign-in](#access-code-sign-in-s3-only)); `ACCESS_CODE_HASH` is deployed as a Worker secret |
 
-   Add `${PUBLIC_ORIGIN}/api/auth/callback` to the OAuth client's redirect URIs.
+   When using Google sign-in, add `${PUBLIC_ORIGIN}/api/auth/callback` to the OAuth client's redirect URIs.
 
 3. Build and deploy:
 
@@ -244,7 +276,8 @@ To check the signed-in UI without Google OAuth, run `pnpm build && pnpm preview:
 | Command | Description |
 | --- | --- |
 | `pnpm dev` | Run local Alchemy Worker (`:8787`) and Vite+ dev server (`:5173`) |
-| `pnpm preview:mock` | Serve built `web/dist` (`:4173`) with production CSP and a fixture `/api`; `GET /__mock/csp-reports` lists CSP violations |
+| `pnpm preview:mock` | Serve built `web/dist` (`:4173`) with production CSP and a fixture `/api` (`-- --auth-mode code` previews code sign-in); `GET /__mock/csp-reports` lists CSP violations |
+| `pnpm -s hash-access-code` | Read an access code (12+ chars) from stdin and print `ACCESS_CODE_HASH` for `AUTH_MODE=code` |
 | `pnpm smoke` | Build, serve `web/dist` with the fixture `/api` on a free port, and run the request and CSP-report smoke matrix |
 | `pnpm smoke:csp` | Run the headless Chromium CSP end-to-end check against the built `web/dist` (requires `pnpm build` first) |
 | `pnpm smoke --target <url>` | Run the host smoke matrix against a running host, such as the Docker container (`http://localhost:8080`) |
@@ -257,9 +290,9 @@ To check the signed-in UI without Google OAuth, run `pnpm build && pnpm preview:
 
 ## Privacy & Google API Notice
 
-Markyard is designed to be **self-hosted**: your Cloudflare Worker or Docker container talks directly to Google Drive or to your S3-compatible bucket using your own credentials, and no data is sent to the project author or any third-party analytics service. OAuth tokens remain server-side in AES-256-GCM sealed `HttpOnly` cookies, and optional state sync (Cloudflare D1 or SQLite) stores UI preferences and, for S3 deployments, a per-account session epoch (never note contents).
+Markyard is designed to be **self-hosted**: your Cloudflare Worker or Docker container talks directly to Google Drive or to your S3-compatible bucket using your own credentials, and no data is sent to the project author or any third-party analytics service. OAuth tokens remain server-side in AES-256-GCM sealed `HttpOnly` cookies, and the state store (Cloudflare D1 or SQLite) holds UI preferences, per-account session epochs (on S3), and short-lived failed-attempt counters (in access-code mode) — never note contents or plaintext access codes.
 
-On the Drive backend, Markyard requests the `https://www.googleapis.com/auth/drive` scope; the S3 backend requests only `openid email profile`. The Drive scope lets it read and edit existing Markdown files in your chosen vault folder. For personal use, keeping your Google Cloud OAuth consent screen in **Testing** mode (with test users matching `ALLOWED_EMAILS`) avoids public OAuth verification. If you operate a public multi-user instance, you are responsible for completing Google OAuth verification, publishing a Privacy Policy, and complying with the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) (including the Limited Use requirements).
+On the Drive backend, Markyard requests the `https://www.googleapis.com/auth/drive` scope; on S3 with Google sign-in it requests only `openid email profile`, and on S3 with `AUTH_MODE=code` it calls no Google APIs at all. The Drive scope lets it read and edit existing Markdown files in your chosen vault folder. For personal use, keeping your Google Cloud OAuth consent screen in **Testing** mode (with test users matching `ALLOWED_EMAILS`) avoids public OAuth verification. If you operate a public multi-user instance, you are responsible for completing Google OAuth verification, publishing a Privacy Policy, and complying with the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) (including the Limited Use requirements).
 
 ## Disclaimer & Trademarks
 

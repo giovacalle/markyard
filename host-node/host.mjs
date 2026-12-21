@@ -21,6 +21,9 @@ export const BFF_ENV_NAMES = Object.freeze([
   "S3_ACCESS_KEY_ID",
   "S3_SECRET_ACCESS_KEY",
   "S3_FORCE_PATH_STYLE",
+  "AUTH_MODE",
+  "ACCESS_CODE_HASH",
+  "OWNER_EMAIL",
 ]);
 
 /**
