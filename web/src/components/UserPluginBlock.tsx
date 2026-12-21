@@ -1,4 +1,11 @@
-import { type ComponentType, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { loadedModule } from "../lazyModule";
 import type { ValidPluginEntry } from "../pluginCatalog";
 import {
@@ -83,6 +90,15 @@ export function UserPluginBlock({
   latestThemeRef.current = theme;
   latestRewriteRef.current = rewrite;
 
+  const failOrOffline = useCallback((message: string) => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setStatus("offline");
+      return;
+    }
+    setErrorMessage(message);
+    setStatus("error");
+  }, []);
+
   // Mount the sandbox iframe lazily once the block nears the viewport.
   useEffect(() => {
     if (mounted) {
@@ -117,15 +133,10 @@ export function UserPluginBlock({
       return;
     }
     const timer = window.setTimeout(() => {
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        setStatus("offline");
-        return;
-      }
-      setErrorMessage(`Plugin “${entry.name}” timed out while loading.`);
-      setStatus("error");
+      failOrOffline(`Plugin “${entry.name}” timed out while loading.`);
     }, PLUGIN_READY_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [mounted, status, attempt, entry.name]);
+  }, [mounted, status, attempt, entry.name, failOrOffline]);
 
   // After an offline miss, retry mounting the iframe once when the browser comes back online.
   // Triggered strictly by the `online` event (never state conjunction) so a stale online flag
@@ -212,12 +223,7 @@ export function UserPluginBlock({
     };
 
     const onFrameError = () => {
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        setStatus("offline");
-        return;
-      }
-      setErrorMessage(`Unable to load this ${entry.manifest.language} block.`);
-      setStatus("error");
+      failOrOffline(`Unable to load this ${entry.manifest.language} block.`);
     };
 
     const iframe = iframeRef.current;
@@ -229,7 +235,7 @@ export function UserPluginBlock({
       window.removeEventListener("message", onMessage);
       window.removeEventListener("resize", onWindowResize);
     };
-  }, [mounted, status, attempt, canRewrite, entry.name, entry.manifest.language]);
+  }, [mounted, status, attempt, canRewrite, entry.name, entry.manifest.language, failOrOffline]);
 
   // Forward fence source updates to an already-initialized sandbox.
   useEffect(() => {
@@ -284,12 +290,7 @@ export function UserPluginBlock({
   };
 
   const handleError = () => {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      setStatus("offline");
-      return;
-    }
-    setErrorMessage(`Unable to load this ${entry.manifest.language} block.`);
-    setStatus("error");
+    failOrOffline(`Unable to load this ${entry.manifest.language} block.`);
   };
 
   if (status === "error") {

@@ -226,6 +226,39 @@ describe("CSP end-to-end check against the built app", () => {
     });
   });
 
+  it("rendered Markdown preview with an inline wikilink has zero serious or critical axe violations", async () => {
+    await withMockBrowser(async ({ server, page }) => {
+      const welcomeFileId = resolveFixturePathId(server.fixture, "Welcome.md");
+      assert.ok(welcomeFileId, "Expected Welcome.md in mock fixture");
+
+      await page.goto(`${server.baseUrl}/?file=${welcomeFileId}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.locator(".markdown-preview .wikilink").first().waitFor({ state: "visible" });
+      await page.evaluate(axeCore.source);
+
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(
+          (expectDark) => document.documentElement.classList.contains("dark") === expectDark,
+          colorScheme === "dark",
+        );
+
+        const results = await page.evaluate(() =>
+          window.axe.run({ include: [[".markdown-preview"]] }),
+        );
+        const severe = results.violations.filter(
+          (rule) => rule.impact === "serious" || rule.impact === "critical",
+        );
+        assert.deepEqual(
+          severe.map((rule) => rule.id),
+          [],
+          `Expected zero serious or critical axe violations in .markdown-preview (${colorScheme}), got:\n${describeAxeResults(severe)}`,
+        );
+      }
+    });
+  });
+
   it("loads Notes/Images.md and exercises Preview, Editor, Account, and Settings -> Vault with zero CSP violations", async () => {
     await withMockBrowser(async ({ server, page }) => {
       await page.addInitScript(() => {
