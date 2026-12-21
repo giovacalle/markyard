@@ -151,6 +151,13 @@ describe("removeAttachmentRefs with the note's resolver", () => {
     );
   });
 
+  it("keeps a space before the next image when removing the one before it", () => {
+    expect(
+      removeAttachmentRefs("Text ![[x.png]] ![[local.png]] end!\n", "img-x", resolveFromWork),
+    ).toBe("Text ![[local.png]] end!\n");
+    expect(removeAttachmentRefs("Wow ![[x.png]]!\n", "img-x", resolveFromWork)).toBe("Wow!\n");
+  });
+
   it("leaves frontmatter and unresolved references untouched", () => {
     const text = "---\ncover: ![[x.png]]\n---\n![m](../_attachments/missing.png)\n";
     expect(removeAttachmentRefs(text, "img-x", resolveFromWork)).toBe(text);

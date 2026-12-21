@@ -13,8 +13,8 @@ export interface AttachmentRef {
 
 /** A line left with only a list, task or quote marker. */
 const EMPTY_BLOCK = /^[ \t]*(?:(?:[-*+]|\d+[.)])(?:[ \t]+\[[ xX]\])?|>)?[ \t]*$/;
-/** Characters that attach to the previous word, so no space goes before them. */
-const CLOSING_PUNCTUATION = /^[.,;:!?)\]]/;
+/** Characters that attach to the previous word, so no space goes before them (not `![`). */
+const CLOSING_PUNCTUATION = /^(?:[.,;:?)\]]|!(?!\[))/;
 
 /** Image references in `markdown` that `resolve` maps to an attachment, with its id. */
 function resolvedImages(
