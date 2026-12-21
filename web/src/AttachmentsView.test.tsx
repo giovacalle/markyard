@@ -471,6 +471,47 @@ describe("AttachmentsPanel", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Moved “shared.png” to Drive Trash.");
   });
 
+  it("counts notes that embed an image by relative path in Used in and the delete warning", async () => {
+    const indexRequests: URL[] = [];
+    server.use(
+      http.get("/api/vault/index", ({ request }) => {
+        indexRequests.push(new URL(request.url));
+        const t = "2026-11-01T10:00:00.000Z";
+        return HttpResponse.json({
+          rootId: "root",
+          folders: [
+            { id: "att-folder", name: "_attachments", parentId: "root", modifiedTime: t },
+            { id: "folder", name: "Work", parentId: "root", modifiedTime: t },
+          ],
+          files: [{ id: "n3", name: "Relative.md", parentId: "folder", modifiedTime: t }],
+          images: ATTACHMENTS.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            parentId: "att-folder",
+            modifiedTime: t,
+          })),
+          truncated: false,
+        });
+      }),
+    );
+    renderPanel({ docs: [...DOCS, doc("n3", "Relative.md", "![o](../_attachments/orphan.png)")] });
+    await screen.findByRole("list", { name: "Attachment list" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Details for orphan.png" }));
+    const usage = await within(
+      screen.getByRole("complementary", { name: "Attachment info" }),
+    ).findByRole("region", { name: "Used in" });
+    await waitFor(() => expect(usage).toHaveTextContent("· 1"));
+    expect(within(usage).getByRole("button", { name: /Relative/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete orphan.png" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete image" });
+    expect(within(dialog).getByRole("note", { name: "Still referenced" })).toHaveTextContent(
+      "1 note still shows this image",
+    );
+    expect(indexRequests).toHaveLength(1);
+  });
+
   it("deletes an unused image without a warning", async () => {
     const { deleted } = renderPanel();
     await screen.findByRole("list", { name: "Attachment list" });

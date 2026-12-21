@@ -1,5 +1,3 @@
-import type { VaultDocument } from "./vaultDocuments";
-
 // Markdown references to Drive attachments (`/api/files/<id>/blob`, see `uploadAttachment`).
 
 /** One attachment an open note embeds as an image, deduplicated by file id. */
@@ -172,20 +170,4 @@ export function attachmentIdsIn(text: string): Set<string> {
     ids.add(decodeId(match[1]));
   }
   return ids;
-}
-
-/** For each referenced attachment id, the cached notes that reference it (in `docs` order). */
-export function attachmentUsage(docs: readonly VaultDocument[]): Map<string, VaultDocument[]> {
-  const usage = new Map<string, VaultDocument[]>();
-  for (const doc of docs) {
-    for (const id of attachmentIdsIn(doc.text)) {
-      const notes = usage.get(id);
-      if (notes === undefined) {
-        usage.set(id, [doc]);
-      } else {
-        notes.push(doc);
-      }
-    }
-  }
-  return usage;
 }

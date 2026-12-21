@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  attachmentIdsIn,
-  attachmentUsage,
-  extractAttachmentRefs,
-  removeAttachmentRefs,
-} from "./attachmentRefs";
-import type { VaultDocument } from "./vaultDocuments";
+import { attachmentIdsIn, extractAttachmentRefs, removeAttachmentRefs } from "./attachmentRefs";
 
 describe("extractAttachmentRefs", () => {
   it("dedupes image references by file id, keeping the first alt and counting occurrences", () => {
@@ -72,29 +66,11 @@ describe("removeAttachmentRefs", () => {
   });
 });
 
-describe("attachment usage", () => {
-  const doc = (id: string, text: string): VaultDocument => ({
-    id,
-    name: `${id}.md`,
-    path: [],
-    folderId: "root",
-    text,
-    revision: "r",
-  });
-
+describe("attachmentIdsIn", () => {
   it("finds every blob id a note references, image or link", () => {
     expect([...attachmentIdsIn("![a](/api/files/a/blob) [b](/api/files/b/blob) /x")]).toEqual([
       "a",
       "b",
     ]);
-  });
-
-  it("maps attachment ids to the cached notes that reference them", () => {
-    const one = doc("n1", "![a](/api/files/a/blob)\n![a](/api/files/a/blob)");
-    const two = doc("n2", "![a](/api/files/a/blob) ![b](/api/files/b/blob)");
-    const usage = attachmentUsage([one, two, doc("n3", "nothing")]);
-    expect(usage.get("a")).toEqual([one, two]);
-    expect(usage.get("b")).toEqual([two]);
-    expect(usage.get("c")).toBeUndefined();
   });
 });

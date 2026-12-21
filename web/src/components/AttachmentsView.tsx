@@ -2,12 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/react/menu";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type AttachmentItem, describeError, fetchAttachments, type UploadedRange } from "../api";
-import { attachmentPreviewUrl, attachmentUsage } from "../attachmentRefs";
+import { attachmentPreviewUrl } from "../attachmentRefs";
+import { hasImageEmbed, hasResolvableImageRef } from "../attachmentResolver";
+import { attachmentUsage } from "../attachmentUsage";
 import { collectKnownTags, matchesAttachmentSearch } from "../attachmentTags";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
+import { useOptionalOpsQueue } from "../opsQueue";
 import { usePkm } from "../pkm";
 import { useSettings } from "../settings";
+import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useVaultDocuments } from "../useVaultDocuments";
 import type { VaultDocument } from "../vaultDocuments";
 import { useViewPrefs } from "../viewPrefs";
@@ -501,7 +505,26 @@ export function AttachmentsPanel({
   }, [feedback]);
 
   const capabilities = useCapabilities();
-  const usage = useMemo(() => attachmentUsage(docs ?? []), [docs]);
+  // Relative references and embeds resolve through the vault index, fetched only when a note has one.
+  const needsIndex = useMemo(
+    () => (docs ?? []).some((doc) => hasResolvableImageRef(doc.text) || hasImageEmbed(doc.text)),
+    [docs],
+  );
+  const opsQueue = useOptionalOpsQueue();
+  const vaultIndex = useQuery({
+    ...vaultIndexQueryOptions(opsQueue),
+    enabled: needsIndex,
+  });
+  const usageReady =
+    docs !== null &&
+    (!needsIndex ||
+      vaultIndex.data !== undefined ||
+      vaultIndex.isError ||
+      vaultIndex.fetchStatus === "paused");
+  const usage = useMemo(
+    () => attachmentUsage(docs ?? [], { index: vaultIndex.data, attachmentsFolder }),
+    [docs, vaultIndex.data, attachmentsFolder],
+  );
   const attachments = useMemo(
     () =>
       [...(query.data?.attachments ?? [])].sort((a, b) =>
@@ -647,7 +670,7 @@ export function AttachmentsPanel({
         <AttachmentDetails
           id={detailsId}
           attachment={selected}
-          usedIn={docs === null ? null : (usage.get(selected.id) ?? [])}
+          usedIn={usageReady ? (usage.get(selected.id) ?? []) : null}
           vaultPinned={vaultPinned}
           tagSuggestions={tagSuggestions}
           canEditTags={canDelete}
