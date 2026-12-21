@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   buildServiceWorkerSource,
   collectPrecacheUrls,
+  collectServiceWorkerHashInputs,
   PLUGIN_SANDBOX_URL,
   SHELL_CACHE_PREFIX,
   STATIC_SHELL_URLS,
@@ -255,6 +256,17 @@ describe("collectPrecacheUrls", () => {
     const withoutSandboxRuntime = { ...bundle };
     delete withoutSandboxRuntime["assets/plugin-sandbox-a1b2c3d4.js"];
     expect(() => collectPrecacheUrls(withoutSandboxRuntime)).toThrow(/plugin-sandbox|sandbox/i);
+  });
+
+  it("includes the generated service worker template and precache list in cache-version hash inputs (#183)", () => {
+    const urls = collectPrecacheUrls(bundle);
+    const a = collectServiceWorkerHashInputs(bundle, urls);
+    const b = collectServiceWorkerHashInputs(
+      bundle,
+      urls.filter((url) => url !== "/manifest.webmanifest"),
+    );
+    expect(a).not.toEqual(b);
+    expect(a.at(-1)).toBe(buildServiceWorkerSource("", urls));
   });
 });
 
