@@ -116,6 +116,29 @@ export const s3Env = (
     ...overrides,
   });
 
+/** The access code behind `TEST_ACCESS_CODE_HASH`. */
+export const TEST_ACCESS_CODE = "correct horse battery";
+/**
+ * PBKDF2-SHA-256 of `TEST_ACCESS_CODE`, salt bytes 0..15, 1000 iterations (kept low for test speed),
+ * computed independently with Node `crypto.pbkdf2Sync`.
+ */
+export const TEST_ACCESS_CODE_HASH =
+  "pbkdf2-sha256$1000$AAECAwQFBgcICQoLDA0ODw==$AhaeZ02AwPxykuhhDI8XvhQN8GKvmqM+qF6qvs/98I0=";
+
+/** Worker bindings for `VAULT_BACKEND=s3` with `AUTH_MODE=code` and no Google variables. */
+export const codeEnv = (
+  overrides: Readonly<Record<string, string | undefined>> = {},
+): Record<string, unknown> =>
+  s3Env({
+    AUTH_MODE: "code",
+    ACCESS_CODE_HASH: TEST_ACCESS_CODE_HASH,
+    OWNER_EMAIL: EMAIL,
+    GOOGLE_CLIENT_ID: undefined,
+    GOOGLE_CLIENT_SECRET: undefined,
+    ALLOWED_EMAILS: undefined,
+    ...overrides,
+  });
+
 // ---------------------------------------------------------------------------
 // Fake Google
 // ---------------------------------------------------------------------------

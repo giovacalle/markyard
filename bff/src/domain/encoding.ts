@@ -18,6 +18,15 @@ export const decodeBase64UrlNoPad = (text: string): Uint8Array | undefined => {
   return base64UrlNoPad(out) === text ? out : undefined;
 };
 
+/** Strict standard base64 with padding; only the canonical encoding of the bytes is accepted. */
+export const decodeBase64 = (text: string): Uint8Array | undefined => {
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 !== 0) return undefined;
+  const out = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  let binary = "";
+  for (const b of out) binary += String.fromCharCode(b);
+  return btoa(binary) === text ? out : undefined;
+};
+
 export const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 export const concatBytes = (parts: ReadonlyArray<Uint8Array>): Uint8Array => {

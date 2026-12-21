@@ -212,10 +212,15 @@ export const makeFetch = (deps: Deps) => {
   const prepare = (env: Env): Prepared => {
     const cached = cache.get(env);
     if (cached !== undefined) return cached;
-    const parsed = parseConfig((name) => {
-      const value = env[name];
-      return typeof value === "string" ? value : undefined;
-    }, google);
+    const stateStore = stateStoreFromEnv(env);
+    const parsed = parseConfig(
+      (name) => {
+        const value = env[name];
+        return typeof value === "string" ? value : undefined;
+      },
+      google,
+      { stateDbBound: stateStore.enabled },
+    );
     const prepared: Prepared = parsed.ok
       ? {
           ok: true,
@@ -224,7 +229,7 @@ export const makeFetch = (deps: Deps) => {
               ? parsed.config
               : { ...parsed.config, identity: deps.identity },
           sealer: importKeyring(parsed.config.keys).then(makeCookieSealer),
-          stateStore: stateStoreFromEnv(env),
+          stateStore,
         }
       : parsed;
     cache.set(env, prepared);

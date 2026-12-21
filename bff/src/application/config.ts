@@ -1,6 +1,8 @@
 // Worker bindings parsed into the BFF configuration (port of Rust `Config::from_bindings`).
 // Error messages name the binding and never echo its value.
 
+import { parseAccessCodeHash, type ParsedAccessCodeHash } from "../domain/access-code.ts";
+import { asciiLower } from "../domain/drive.ts";
 import { hasControlChar } from "../domain/vault-paths.ts";
 
 export interface GoogleUrls {
@@ -41,6 +43,18 @@ export const identityFor = (vaultBackend: VaultBackend): IdentityMode => {
   }
 };
 
+/** Sign-in mode selected by `AUTH_MODE` (only on `s3`; `drive` is always Google). */
+export type AuthMode = "google" | "code";
+
+/** The single-owner access code of `AUTH_MODE=code`. */
+export interface AccessCodeConfig {
+  readonly hash: ParsedAccessCodeHash;
+  /** `OWNER_EMAIL` trimmed, case kept. */
+  readonly ownerEmail: string;
+  /** `ownerEmail` ASCII-lowercased: the epoch and state key. */
+  readonly ownerKey: string;
+}
+
 /** S3-compatible object storage configuration, present when `vaultBackend === "s3"`. */
 export interface S3Config {
   readonly endpoint: string;
@@ -66,6 +80,9 @@ export interface Config {
   readonly google: GoogleUrls;
   readonly vaultBackend: VaultBackend;
   readonly identity: IdentityMode;
+  readonly authMode: AuthMode;
+  /** Present when `authMode === "code"`. */
+  readonly accessCode?: AccessCodeConfig;
   readonly s3?: S3Config;
 }
 
@@ -123,6 +140,63 @@ const parseVaultBackend = (raw: string | undefined): VaultBackend => {
   if (trimmed === undefined || trimmed === "" || trimmed === "drive") return "drive";
   if (trimmed === "s3") return "s3";
   throw new BindingError("invalid VAULT_BACKEND");
+};
+
+/** `AUTH_MODE`, read only on `s3`; `code` on `drive` is invalid, anything else there is ignored. */
+const parseAuthMode = (raw: string | undefined, vaultBackend: VaultBackend): AuthMode => {
+  const trimmed = raw?.trim();
+  if (vaultBackend === "drive") {
+    if (trimmed === "code") throw new BindingError("invalid AUTH_MODE");
+    return "google";
+  }
+  if (trimmed === undefined || trimmed === "" || trimmed === "google") return "google";
+  if (trimmed === "code") return "code";
+  throw new BindingError("invalid AUTH_MODE");
+};
+
+const parseAccessCodeConfig = (get: (name: string) => string | undefined): AccessCodeConfig => {
+  const hash = parseAccessCodeHash(requireNonEmpty(get, "ACCESS_CODE_HASH"));
+  if (hash === undefined) throw new BindingError("invalid ACCESS_CODE_HASH");
+  const ownerEmail = requireNonEmpty(get, "OWNER_EMAIL");
+  const at = ownerEmail.indexOf("@");
+  if (
+    /\s/.test(ownerEmail) ||
+    hasControlChar(ownerEmail) ||
+    at <= 0 ||
+    at === ownerEmail.length - 1 ||
+    ownerEmail.indexOf("@", at + 1) !== -1
+  ) {
+    throw new BindingError("invalid OWNER_EMAIL");
+  }
+  return { hash, ownerEmail, ownerKey: asciiLower(ownerEmail) };
+};
+
+interface GoogleIdentity {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly allowedEmails: ReadonlyArray<string>;
+  readonly allowAllEmails: boolean;
+}
+
+const parseGoogleIdentity = (get: (name: string) => string | undefined): GoogleIdentity => {
+  const entries = requireNonEmpty(get, "ALLOWED_EMAILS")
+    .split(",")
+    .map((e) => e.trim().replace(/[A-Z]/g, (c) => c.toLowerCase()))
+    .filter((e) => e !== "");
+  if (entries.length === 0) throw new BindingError("invalid ALLOWED_EMAILS");
+  const allowAllEmails = entries.includes("*");
+  const allowedEmails = entries.filter((e) => e !== "*");
+  const clientId = requireNonEmpty(get, "GOOGLE_CLIENT_ID");
+  const clientSecret = requireNonEmpty(get, "GOOGLE_CLIENT_SECRET");
+  return { clientId, clientSecret, allowedEmails, allowAllEmails };
+};
+
+/** `AUTH_MODE=code` configures no Google client and allows no Google account. */
+const NO_GOOGLE_IDENTITY: GoogleIdentity = {
+  clientId: "",
+  clientSecret: "",
+  allowedEmails: [],
+  allowAllEmails: false,
 };
 
 const parseS3Endpoint = (raw: string): string => {
@@ -189,36 +263,38 @@ const parseS3Config = (get: (name: string) => string | undefined): S3Config => {
   };
 };
 
+export interface ParseConfigOptions {
+  /** Whether a usable `STATE_DB` binding is present (required by `AUTH_MODE=code`). */
+  readonly stateDbBound?: boolean;
+}
+
 export const parseConfig = (
   get: (name: string) => string | undefined,
   google: GoogleUrls = productionGoogleUrls,
+  options: ParseConfigOptions = {},
 ): ConfigResult => {
   try {
     const publicOrigin = requireNonEmpty(get, "PUBLIC_ORIGIN");
-    const entries = requireNonEmpty(get, "ALLOWED_EMAILS")
-      .split(",")
-      .map((e) => e.trim().replace(/[A-Z]/g, (c) => c.toLowerCase()))
-      .filter((e) => e !== "");
-    if (entries.length === 0) throw new BindingError("invalid ALLOWED_EMAILS");
-    const allowAllEmails = entries.includes("*");
-    const allowedEmails = entries.filter((e) => e !== "*");
-    const clientId = requireNonEmpty(get, "GOOGLE_CLIENT_ID");
-    const clientSecret = requireNonEmpty(get, "GOOGLE_CLIENT_SECRET");
-    const keys = parseCookieKeys(requireNonEmpty(get, "COOKIE_KEYS"));
     const vaultBackend = parseVaultBackend(get("VAULT_BACKEND"));
+    const authMode = parseAuthMode(get("AUTH_MODE"), vaultBackend);
+    const accessCode = authMode === "code" ? parseAccessCodeConfig(get) : undefined;
+    const googleIdentity = authMode === "code" ? NO_GOOGLE_IDENTITY : parseGoogleIdentity(get);
+    const keys = parseCookieKeys(requireNonEmpty(get, "COOKIE_KEYS"));
     const s3 = vaultBackend === "s3" ? parseS3Config(get) : undefined;
+    if (authMode === "code" && options.stateDbBound !== true) {
+      throw new BindingError("missing STATE_DB");
+    }
     return {
       ok: true,
       config: {
         publicOrigin,
-        clientId,
-        clientSecret,
-        allowedEmails,
-        allowAllEmails,
+        ...googleIdentity,
         keys,
         google,
         vaultBackend,
         identity: identityFor(vaultBackend),
+        authMode,
+        ...(accessCode === undefined ? {} : { accessCode }),
         ...(s3 === undefined ? {} : { s3 }),
       },
     };
