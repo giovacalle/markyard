@@ -637,6 +637,13 @@ describe("local-first structural vault operations (App integration)", () => {
     const palette = await screen.findByRole("dialog", { name: "Command palette" });
     fireEvent.click(await within(palette).findByRole("option", { name: /Today's note/ }));
 
+    // Await the queued creates first, so the editor wait below covers only opening the note.
+    await vi.waitFor(async () => {
+      expect((await readAllPendingOps()).map((o) => o.kind)).toEqual([
+        "create_folder",
+        "create_file",
+      ]);
+    });
     const editor = await screen.findByRole("region", { name: "Editor" });
     expect(await within(editor).findByRole("heading", { level: 2 })).toHaveTextContent(
       expectedTodayName,
@@ -1212,6 +1219,8 @@ describe("local-first structural vault operations (App integration)", () => {
     registerS3Handlers();
     setOnline(true);
 
+    // Await each replay step in turn: the rename, then the pending edit's PUT to the new ID.
+    await vi.waitFor(() => expect(events.slice(0, 1)).toEqual(["PATCH doc-1->doc-2"]));
     await vi.waitFor(() => {
       expect(serverFiles.get("doc-2")?.text).toBe("# Edited offline");
     });
