@@ -67,6 +67,20 @@ function lastPerFile(changes: readonly DriveChange[]): DriveChange[] {
   return [...byId.values()];
 }
 
+/** `recent` with the entry for `oldId` pointing at `node`; the same array when none matches. */
+function renamedEntries(
+  recent: readonly RecentDriveChange[],
+  oldId: string,
+  node: { id: string; name: string },
+): readonly RecentDriveChange[] {
+  if (!recent.some((entry) => entry.id === oldId)) {
+    return recent;
+  }
+  return recent.map((entry) =>
+    entry.id === oldId ? { ...entry, id: node.id, name: node.name } : entry,
+  );
+}
+
 /**
  * Follows Drive's changes feed (`/api/changes`) for the signed-in account: refreshes only the
  * folder listings a change touches, keeps a short list of notes others updated, and reports when
@@ -166,6 +180,21 @@ export class DriveChanges {
       }
     })();
     return this.loading;
+  }
+
+  /**
+   * The user renamed or moved a note (on S3 both give it a new id): its entry follows it, in memory
+   * and in storage, so the list never opens a note that is gone.
+   */
+  async renameNote(oldId: string, node: { id: string; name: string }): Promise<void> {
+    const epoch = this.epoch;
+    await this.load();
+    const recent = renamedEntries(this.snapshot.recent, oldId, node);
+    if (epoch !== this.epoch || recent === this.snapshot.recent) {
+      return;
+    }
+    this.update({ recent });
+    await updateChangesState({ recent: [...recent] });
   }
 
   /** Loads the persisted recent list (for the empty workspace) without polling Drive. */

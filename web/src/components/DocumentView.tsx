@@ -614,6 +614,7 @@ function RenameableTitle({
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
   const syncQueue = useSyncQueue();
+  const driveChanges = useOptionalDriveChanges();
   const [editing, setEditing] = useState(false);
   const [rawName, setRawName] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -637,6 +638,7 @@ function RenameableTitle({
       return { node: res.node, revision: res.revision, previousName };
     },
     onSuccess: ({ node, revision, previousName }) => {
+      void driveChanges?.renameNote(fileId, node);
       onRenamed(node, revision || undefined, previousName);
       setEditing(false);
       setValidationError(null);

@@ -7,10 +7,12 @@ import { App } from "./App";
 import { preloadEditor, preloadPreview } from "./components/DocumentView";
 import {
   readCachedFile,
+  readChangesState,
   readPendingWrite,
   updateChangesState,
   writeCachedSession,
 } from "./localCache";
+import { getOpenFileId } from "./openDocument";
 import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
 
 const server = setupServer();
@@ -254,6 +256,175 @@ describe("live Drive sync", () => {
     const section = await screen.findByRole("region", { name: "Recently updated on Drive" });
     fireEvent.click(within(section).getByRole("button", { name: /Shared plan\.md/ }));
     expect(await screen.findByRole("region", { name: "Preview" })).toHaveTextContent("plan");
+  });
+
+  describe("keeps a recently updated note's entry pointing at it", () => {
+    const SHARED_TIME = "2026-11-20T12:30:00.000Z";
+
+    function s3Vault() {
+      const files = [
+        { id: "doc-1", name: "a.md", parentId: "root-id", modifiedTime: MODIFIED },
+        { id: "doc-2", name: "Shared plan.md", parentId: "root-id", modifiedTime: MODIFIED },
+      ];
+      server.use(
+        http.get("/api/session", () =>
+          HttpResponse.json({
+            email: "owner@example.com",
+            backend: "s3",
+            capabilities: {
+              revisions: false,
+              thumbnails: false,
+              fullTextSearch: false,
+              tags: false,
+              trash: false,
+              changes: "snapshot",
+            },
+          }),
+        ),
+        http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+        http.get("/api/folders/root-id/children", () =>
+          HttpResponse.json({
+            nodes: [
+              node("archive", "Archive", "folder"),
+              node("doc-1", "a.md", "markdown"),
+              node("doc-2", "Shared plan.md", "markdown"),
+            ],
+          }),
+        ),
+        http.get("/api/folders/archive/children", () => HttpResponse.json({ nodes: [] })),
+        http.get("/api/vault/index", () =>
+          HttpResponse.json({
+            rootId: "root-id",
+            folders: [
+              { id: "archive", name: "Archive", parentId: "root-id", modifiedTime: MODIFIED },
+            ],
+            files,
+            images: [],
+            truncated: false,
+          }),
+        ),
+        http.get("/api/files/:id/content", () => contentResponse("plan", '"r1"')),
+      );
+    }
+
+    async function seedRecent(): Promise<void> {
+      await writeCachedSession("owner@example.com");
+      await updateChangesState({
+        recent: [{ id: "doc-2", name: "Shared plan.md", parentId: "root-id", time: SHARED_TIME }],
+      });
+    }
+
+    function closeNote() {
+      act(() => {
+        history.pushState(null, "", "/");
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      });
+    }
+
+    async function recentButtons(): Promise<string[]> {
+      const section = await screen.findByRole("region", { name: /^Recently updated/ });
+      return within(section)
+        .getAllByRole("button")
+        .map((button) => button.querySelector("span")?.textContent ?? "");
+    }
+
+    it("follows an S3 rename, which gives the note a new id", async () => {
+      s3Vault();
+      await seedRecent();
+      server.use(
+        http.patch("/api/files/doc-2", async ({ request }) => {
+          const body = (await request.json()) as { name: string };
+          return HttpResponse.json(node("doc-2-renamed", body.name, "markdown"), {
+            headers: { ETag: '"r2"' },
+          });
+        }),
+      );
+      history.replaceState(null, "", "/?file=doc-2");
+
+      render(<App />);
+      await screen.findByRole("region", { name: "Preview" });
+      fireEvent.click(await screen.findByTitle("Click to rename"));
+      const renameInput = await screen.findByRole("textbox", { name: "File name" });
+      fireEvent.change(renameInput, { target: { value: "Renamed plan" } });
+      fireEvent.keyDown(renameInput, { key: "Enter" });
+      await vi.waitFor(() => expect(getOpenFileId()).toBe("doc-2-renamed"));
+
+      closeNote();
+      expect(await recentButtons()).toEqual(["Renamed plan.md"]);
+      const section = screen.getByRole("region", { name: /^Recently updated/ });
+      fireEvent.click(within(section).getByRole("button", { name: /Renamed plan\.md/ }));
+      await vi.waitFor(() => expect(getOpenFileId()).toBe("doc-2-renamed"));
+      await vi.waitFor(async () =>
+        expect((await readChangesState())?.recent).toEqual([
+          {
+            id: "doc-2-renamed",
+            name: "Renamed plan.md",
+            parentId: "root-id",
+            time: SHARED_TIME,
+          },
+        ]),
+      );
+    });
+
+    it("follows an S3 move, which gives the note a new id", async () => {
+      s3Vault();
+      await seedRecent();
+      server.use(
+        http.patch("/api/files/doc-2", () =>
+          HttpResponse.json(node("archive/doc-2", "Shared plan.md", "markdown"), {
+            headers: { ETag: '"r2"' },
+          }),
+        ),
+      );
+
+      render(<App />);
+      expect(await recentButtons()).toEqual(["Shared plan.md"]);
+      fireEvent.click(await screen.findByRole("button", { name: "Actions for Shared plan.md" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Move to…" });
+      fireEvent.click(await within(dialog).findByRole("option", { name: "Notes / Archive" }));
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+      await vi.waitFor(async () =>
+        expect((await readChangesState())?.recent).toEqual([
+          expect.objectContaining({
+            id: "archive/doc-2",
+            name: "Shared plan.md",
+            time: SHARED_TIME,
+          }),
+        ]),
+      );
+      const section = screen.getByRole("region", { name: /^Recently updated/ });
+      fireEvent.click(within(section).getByRole("button", { name: /Shared plan\.md/ }));
+      await vi.waitFor(() => expect(getOpenFileId()).toBe("archive/doc-2"));
+    });
+
+    it("follows a Drive rename, which keeps the id", async () => {
+      history.replaceState(null, "", "/?file=doc-2");
+      signedIn([node("doc-1", "a.md", "markdown"), node("doc-2", "Shared plan.md", "markdown")]);
+      await changesFeed();
+      await seedRecent();
+      server.use(
+        http.get("/api/files/doc-2/content", () => contentResponse("plan", '"r1"')),
+        http.patch("/api/files/doc-2", async ({ request }) => {
+          const body = (await request.json()) as { name: string };
+          return HttpResponse.json(node("doc-2", body.name, "markdown"), {
+            headers: { ETag: '"r2"' },
+          });
+        }),
+      );
+
+      render(<App />);
+      await screen.findByRole("region", { name: "Preview" });
+      fireEvent.click(await screen.findByTitle("Click to rename"));
+      const renameInput = await screen.findByRole("textbox", { name: "File name" });
+      fireEvent.change(renameInput, { target: { value: "Renamed plan" } });
+      fireEvent.keyDown(renameInput, { key: "Enter" });
+      await screen.findAllByText("Renamed plan.md");
+
+      closeNote();
+      await vi.waitFor(async () => expect(await recentButtons()).toEqual(["Renamed plan.md"]));
+    });
   });
 
   it("follows an S3 vault by snapshot polling without calling the changes feed", async () => {
