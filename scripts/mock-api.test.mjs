@@ -1051,3 +1051,89 @@ describe("default fixture, 501 routes, CLI, and package.json", () => {
     assert.match(pkg.scripts["test:scripts"], /(^| )scripts\/mock-api\.test\.mjs( |$)/);
   });
 });
+
+describe("access-code mode (--auth-mode code)", () => {
+  const { parent, dir: distDir } = makeTempDist();
+
+  after(() => {
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  const postCode = (baseUrl, body) =>
+    fetch(`${baseUrl}/api/auth/code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("answers 401 with authMode code until the fixture code signs in", async () => {
+    const running = await startServer({ distDir, authMode: "code" });
+    try {
+      const before = await fetch(`${running.baseUrl}/api/session`);
+      assert.equal(before.status, 401);
+      assert.deepEqual(await before.json(), {
+        code: "unauthenticated",
+        message: "Not signed in",
+        authMode: "code",
+      });
+
+      const wrong = await postCode(running.baseUrl, { code: "not-the-code", remember: false });
+      assert.equal(wrong.status, 401);
+      assert.deepEqual(await wrong.json(), { code: "unauthenticated", message: "Wrong code" });
+      assert.equal((await fetch(`${running.baseUrl}/api/session`)).status, 401);
+
+      const right = await postCode(running.baseUrl, { code: "mock-access-code", remember: true });
+      assert.equal(right.status, 204);
+
+      const after = await fetch(`${running.baseUrl}/api/session`);
+      assert.equal(after.status, 200);
+      const session = await after.json();
+      assert.equal(session.email, "fixture@example.com");
+      assert.equal(session.authMode, "code");
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("rejects a body without a string code and a boolean remember", async () => {
+    const running = await startServer({ distDir, authMode: "code" });
+    try {
+      const res = await postCode(running.baseUrl, { code: "mock-access-code" });
+      assert.equal(res.status, 400);
+      assert.equal((await fetch(`${running.baseUrl}/api/session`)).status, 401);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("leaves the default mode unchanged: signed in, and /api/auth/code is not served", async () => {
+    const running = await startServer({ distDir });
+    try {
+      const session = await (await fetch(`${running.baseUrl}/api/session`)).json();
+      assert.equal(session.email, "fixture@example.com");
+      assert.equal("authMode" in session, false);
+      const res = await postCode(running.baseUrl, { code: "mock-access-code", remember: true });
+      assert.equal(res.status, 501);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("CLI --auth-mode code starts signed out in code mode", async () => {
+    const cli = await startCli(["--dist", distDir, "--port", "0", "--auth-mode", "code"]);
+    try {
+      const baseUrl = cli.firstLine.replace("mock-api listening on ", "");
+      const res = await fetch(`${baseUrl}/api/session`);
+      assert.equal(res.status, 401);
+      assert.equal((await res.json()).authMode, "code");
+    } finally {
+      await cli.stop();
+    }
+  });
+
+  it("CLI rejects an unknown --auth-mode value", async () => {
+    const result = await runCliToExit(["--dist", distDir, "--port", "0", "--auth-mode", "bogus"]);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /--auth-mode/);
+  });
+});

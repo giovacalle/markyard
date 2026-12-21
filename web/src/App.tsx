@@ -30,6 +30,7 @@ import {
   isUnauthenticated,
   signOut,
   signOutEverywhere,
+  type AuthMode,
   type DriveNode,
   type Session,
 } from "./api";
@@ -55,6 +56,7 @@ import {
   useUserPluginsSync,
 } from "./userPlugins";
 import { AccountPopover } from "./components/AccountPopover";
+import { CodeSignInForm } from "./components/CodeSignInForm";
 import { CommandPalette, type FolderTarget } from "./components/CommandPalette";
 import { DeleteFileDialog } from "./components/DeleteFileDialog";
 import { DocumentView, type DocumentHandle, preloadPreview } from "./components/DocumentView";
@@ -195,7 +197,7 @@ async function fetchAndCacheRoot(signal?: AbortSignal): Promise<DriveNode> {
   return root;
 }
 
-function SignIn({ ended }: { ended: boolean }) {
+function SignIn({ ended, authMode }: { ended: boolean; authMode: AuthMode | undefined }) {
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-neutral-50 p-6 dark:bg-neutral-950">
       <section
@@ -225,17 +227,23 @@ function SignIn({ ended }: { ended: boolean }) {
           </p>
         )}
 
-        <a
-          className="mt-6 flex w-full items-center justify-center gap-2.5 rounded-lg border border-neutral-300 bg-white px-4 py-2.5 text-sm font-medium text-neutral-800 shadow-xs transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
-          href="/api/auth/login"
-        >
-          <GoogleLogo />
-          <span>Sign in with Google</span>
-        </a>
+        {authMode === "code" ? (
+          <CodeSignInForm className="mt-6" />
+        ) : (
+          <a
+            className="mt-6 flex w-full items-center justify-center gap-2.5 rounded-lg border border-neutral-300 bg-white px-4 py-2.5 text-sm font-medium text-neutral-800 shadow-xs transition-colors hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700"
+            href="/api/auth/login"
+          >
+            <GoogleLogo />
+            <span>Sign in with Google</span>
+          </a>
+        )}
       </section>
-      <p className="text-center text-xs text-neutral-400 dark:text-neutral-500">
-        Independent open-source project. Not affiliated with Google LLC.
-      </p>
+      {authMode !== "code" && (
+        <p className="text-center text-xs text-neutral-400 dark:text-neutral-500">
+          Independent open-source project. Not affiliated with Google LLC.
+        </p>
+      )}
     </main>
   );
 }
@@ -903,6 +911,14 @@ function SessionContent({
   });
 
   const sessionEndedWithUnsaved = isUnauthenticated(error) && hasUnsaved && session !== undefined;
+  // A 401 reports the sign-in method itself; otherwise the last session known says it.
+  const authMode = error instanceof ApiError ? error.authMode : session?.authMode;
+  const [bannerSignInOpen, setBannerSignInOpen] = useState(false);
+  useEffect(() => {
+    if (!sessionEndedWithUnsaved) {
+      setBannerSignInOpen(false);
+    }
+  }, [sessionEndedWithUnsaved]);
   const isSignedOut = isUnauthenticated(error) && hydrateState.ready && !sessionEndedWithUnsaved;
 
   useCloudStateSync({
@@ -1028,6 +1044,7 @@ function SessionContent({
     return (
       <SignIn
         ended={isSessionEnded(error) || data !== undefined || hydrateState.cachedSession !== null}
+        authMode={authMode}
       />
     );
   }
@@ -1588,12 +1605,24 @@ function SessionContent({
                       role="alert"
                     >
                       <p>Your session has ended. Copy your unsaved changes, then sign in again.</p>
-                      <a
-                        className="font-medium text-red-800 underline dark:text-red-200"
-                        href="/api/auth/login"
-                      >
-                        Sign in again
-                      </a>
+                      {authMode !== "code" ? (
+                        <a
+                          className="font-medium text-red-800 underline dark:text-red-200"
+                          href="/api/auth/login"
+                        >
+                          Sign in again
+                        </a>
+                      ) : bannerSignInOpen ? (
+                        <CodeSignInForm className="pt-1" />
+                      ) : (
+                        <button
+                          type="button"
+                          className="font-medium text-red-800 underline dark:text-red-200"
+                          onClick={() => setBannerSignInOpen(true)}
+                        >
+                          Sign in again
+                        </button>
+                      )}
                     </div>
                   )}
 

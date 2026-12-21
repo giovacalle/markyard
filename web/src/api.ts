@@ -27,7 +27,12 @@ export interface Session {
   backend?: VaultBackend;
   /** Optional capabilities reported by the active storage backend. */
   capabilities?: VaultCapabilities;
+  /** `"code"` when the deployment signs in with an access code; absent means Google sign-in. */
+  authMode?: AuthMode;
 }
+
+/** How the deployment signs in: reported by `/api/session`, also on its 401 body. */
+export type AuthMode = "code";
 
 /** UI preferences synced across devices through `/api/state`. */
 export interface CloudUserState {
@@ -112,14 +117,24 @@ export class ApiError extends Error {
   readonly reason?: string;
   /** Seconds the BFF asks to wait before trying again, from `Retry-After`. */
   readonly retryAfter?: number;
+  /** The sign-in method, set on a `/api/session` 401 in access-code mode. */
+  readonly authMode?: AuthMode;
 
-  constructor(status: number, code: string, message: string, reason?: string, retryAfter?: number) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    reason?: string,
+    retryAfter?: number,
+    authMode?: AuthMode,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.reason = reason;
     this.retryAfter = retryAfter;
+    this.authMode = authMode;
   }
 }
 
@@ -127,6 +142,7 @@ interface ErrorBody {
   code?: string;
   message?: string;
   reason?: string;
+  authMode?: unknown;
 }
 
 async function request(path: string, init: RequestInit): Promise<Response> {
@@ -147,6 +163,7 @@ async function request(path: string, init: RequestInit): Promise<Response> {
     body.message ?? `Request failed: ${response.status}`,
     body.reason,
     retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter) : undefined,
+    body.authMode === "code" ? "code" : undefined,
   );
 }
 
@@ -774,6 +791,15 @@ export async function deleteFolder(id: string, options?: FolderBatchOptions): Pr
 
 export function isNameExists(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 409 || error.code === "name_exists");
+}
+
+/** Access-code sign-in: answers once the session cookie is set, throws `ApiError` on 401 or 429. */
+export async function signInWithCode(code: string, remember: boolean): Promise<void> {
+  await request("/api/auth/code", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, remember }),
+  });
 }
 
 export async function signOut(): Promise<void> {

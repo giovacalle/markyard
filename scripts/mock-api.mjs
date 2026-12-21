@@ -1,3 +1,9 @@
+// Fixture BFF for `pnpm preview:mock`: serves `web/dist` with the production CSP and a fake `/api`.
+//
+// `--auth-mode code` mimics an access-code deployment (`AUTH_MODE=code`): `GET /api/session`
+// answers 401 with `authMode: "code"` until `POST /api/auth/code` gets the fixture code
+// `mock-access-code` (any other code answers 401 "Wrong code"). Without the flag the session is
+// signed in from the start, as before.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
@@ -15,6 +21,8 @@ const DEFAULT_PORT = 4173;
 const DEFAULT_DIST_DIR = resolve(repoRoot, "web/dist");
 const DEFAULT_FIXTURE_FILE = resolve(scriptDir, "mock-api.fixture.json");
 const CSP_REPORT_PATH = "/__mock/csp-reports";
+const MOCK_ACCESS_CODE = "mock-access-code";
+const AUTH_MODES = new Set(["google", "code"]);
 
 function isRegularFile(filePath) {
   try {
@@ -349,11 +357,44 @@ function readRequestBody(req) {
   });
 }
 
-async function handleApi(req, res, pathname, searchParams, vault) {
+async function handleCodeSignIn(req, res, auth) {
+  let body;
+  try {
+    body = JSON.parse((await readRequestBody(req)).toString("utf8"));
+  } catch {
+    body = undefined;
+  }
+  if (!isPlainObject(body) || typeof body.code !== "string" || typeof body.remember !== "boolean") {
+    sendError(res, 400, "invalid_request", "Expected { code, remember }.");
+    return;
+  }
+  if (body.code !== MOCK_ACCESS_CODE) {
+    sendError(res, 401, "unauthenticated", "Wrong code");
+    return;
+  }
+  auth.signedIn = true;
+  res.writeHead(204);
+  res.end();
+}
+
+async function handleApi(req, res, pathname, searchParams, vault, auth) {
   const method = req.method ?? "GET";
 
+  if (auth.mode === "code") {
+    if (method === "POST" && pathname === "/api/auth/code") {
+      await handleCodeSignIn(req, res, auth);
+      return;
+    }
+    if (!auth.signedIn) {
+      // As in the BFF, only `/api/session` reports the auth mode on its 401.
+      const body = { code: "unauthenticated", message: "Not signed in" };
+      sendJson(res, 401, pathname === "/api/session" ? { ...body, authMode: "code" } : body);
+      return;
+    }
+  }
+
   if (method === "GET" && pathname === "/api/session") {
-    sendJson(res, 200, vault.session);
+    sendJson(res, 200, auth.mode === "code" ? { ...vault.session, authMode: "code" } : vault.session);
     return;
   }
 
@@ -550,8 +591,13 @@ async function handleCspReports(req, res, reports, log) {
 export function createMockServer({
   distDir = DEFAULT_DIST_DIR,
   fixture,
+  authMode = "google",
   log = () => {},
 } = {}) {
+  if (!AUTH_MODES.has(authMode)) {
+    throw new Error(`Invalid authMode "${authMode}" (expected google or code)`);
+  }
+  const auth = { mode: authMode, signedIn: authMode !== "code" };
   const staticHandler = createStaticHandler({ distDir });
   const vault = fixture ?? loadFixture({ files: {} });
   const cspReports = [];
@@ -575,7 +621,7 @@ export function createMockServer({
       const searchParams = new URLSearchParams(
         queryIndex === -1 ? "" : rawUrl.slice(queryIndex + 1),
       );
-      void handleApi(req, res, rawPathname, searchParams, vault).catch(() => {
+      void handleApi(req, res, rawPathname, searchParams, vault, auth).catch(() => {
         if (!res.headersSent) {
           sendError(res, 500, "internal_error", "Mock API handler error");
         }
@@ -593,6 +639,7 @@ function parseCliArgs(argv) {
   let port = DEFAULT_PORT;
   let distDir = DEFAULT_DIST_DIR;
   let fixtureFile = DEFAULT_FIXTURE_FILE;
+  let authMode = "google";
 
   const takeValue = (index, flag) => {
     const value = argv[index + 1];
@@ -621,12 +668,18 @@ function parseCliArgs(argv) {
     } else if (arg === "--fixture") {
       fixtureFile = resolve(takeValue(i, arg));
       i += 1;
+    } else if (arg === "--auth-mode") {
+      authMode = takeValue(i, arg);
+      i += 1;
+      if (!AUTH_MODES.has(authMode)) {
+        throw new Error(`Invalid --auth-mode value "${authMode}" (expected google or code)`);
+      }
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
 
-  return { port, distDir, fixtureFile };
+  return { port, distDir, fixtureFile, authMode };
 }
 
 function main() {
@@ -662,6 +715,7 @@ function main() {
     server = createMockServer({
       distDir: options.distDir,
       fixture,
+      authMode: options.authMode,
       log: (line) => process.stderr.write(`${line}\n`),
     });
   } catch (err) {
