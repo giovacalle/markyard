@@ -1,6 +1,6 @@
 import { QueryClientContext } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useState } from "react";
-import { freshNoteText, type VaultDocument } from "./vaultDocuments";
+import { freshNote, liveNote, type VaultDocument } from "./vaultDocuments";
 
 interface TextOverride {
   baseText: string;
@@ -21,8 +21,8 @@ export interface NoteRewrites {
   docs: VaultDocument[] | null;
   /**
    * Applies `change` to note `id`'s freshest text and shows the result at once. A null `change`
-   * refreshes the display from that fresh text instead. Returns the scanned note and its new text
-   * for the caller to save, or null when there is nothing to save.
+   * refreshes the display from that fresh text instead. Returns the note the change is based on and
+   * its new text for the caller to save, or null when there is nothing to save.
    */
   rewrite: (
     id: string,
@@ -56,7 +56,8 @@ export function useNoteRewrites(
 
   // Evict overrides once their source text moves on, so cycling back to an earlier note text
   // (e.g. a discarded check-off, or toggle off -> on from a sibling query block) cannot
-  // resurrect them.
+  // resurrect them. A rewrite discarded before any scan read it leaves the source text as it was,
+  // so an override that the in-memory note no longer holds goes too.
   useEffect(() => {
     if (docs === null) {
       return;
@@ -65,13 +66,18 @@ export function useNoteRewrites(
       const next = new Map(prev);
       for (const [id, override] of prev) {
         const doc = docsById.get(id);
-        if (doc === undefined || sourceText(doc, openId, openText) !== override.baseText) {
+        const live = id === openId ? undefined : liveNote(queryClient, id);
+        if (
+          doc === undefined ||
+          sourceText(doc, openId, openText) !== override.baseText ||
+          (live !== undefined && live.text !== override.text)
+        ) {
           next.delete(id);
         }
       }
       return next.size === prev.size ? prev : next;
     });
-  }, [docs, docsById, openId, openText]);
+  }, [docs, docsById, openId, openText, queryClient]);
 
   const rewrite: NoteRewrites["rewrite"] = (id, change) => {
     const doc = docsById.get(id);
@@ -79,11 +85,11 @@ export function useNoteRewrites(
       return null;
     }
     const live = id === openId ? (openNote?.getText?.() ?? openText) : undefined;
-    const fresh = live ?? freshNoteText(queryClient, doc);
-    const text = change(fresh);
+    const note = live === undefined ? freshNote(queryClient, doc) : { ...doc, text: live };
+    const text = change(note.text);
     const baseText = sourceText(doc, openId, openText);
-    setOverrides((prev) => new Map(prev).set(id, { baseText, text: text ?? fresh }));
-    return text === null ? null : { doc, text };
+    setOverrides((prev) => new Map(prev).set(id, { baseText, text: text ?? note.text }));
+    return text === null ? null : { doc: note, text };
   };
 
   return { docs: shownDocs, rewrite };

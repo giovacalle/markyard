@@ -136,6 +136,18 @@ describe("TasksPanel", () => {
     expect(screen.getByRole("checkbox", { name: "milk #shop" })).not.toBeChecked();
   });
 
+  it("shows a check-off as open again when it is discarded before the vault scan reads it", () => {
+    const { queryClient, rerenderDocs } = renderPanel();
+    fireEvent.click(screen.getByRole("checkbox", { name: "milk #shop" }));
+    expect(screen.queryByRole("checkbox", { name: "milk #shop" })).toBeNull();
+    queryClient.setQueryData(["files", "h", "content"], {
+      text: DOCS[1].text,
+      revision: DOCS[1].revision,
+    });
+    rerenderDocs([{ ...DOCS[1] }]);
+    expect(screen.getByRole("checkbox", { name: "milk #shop" })).not.toBeChecked();
+  });
+
   it("checks off on top of text the vault scan has not read yet", () => {
     const { onToggle, queryClient } = renderPanel();
     const setText = (text: string) =>
@@ -143,7 +155,10 @@ describe("TasksPanel", () => {
 
     setText("* [ ] milk #shop\nnew line\n");
     fireEvent.click(screen.getByRole("checkbox", { name: "milk #shop" }));
-    expect(onToggle).toHaveBeenLastCalledWith(DOCS[1], "* [x] milk #shop\nnew line\n");
+    expect(onToggle).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "h", revision: "rev-2" }),
+      "* [x] milk #shop\nnew line\n",
+    );
   });
 
   it("does not check off another task when the note changed under the click", () => {

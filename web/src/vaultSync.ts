@@ -22,6 +22,7 @@ import {
   writeVaultState,
 } from "./localCache";
 import { isLocalId } from "./localIds";
+import type { SyncQueue } from "./syncQueue";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 
 export const VAULT_PIN_STORAGE_KEY = "markyard:vault-pinned";
@@ -121,11 +122,12 @@ export function listingsFromIndex(index: VaultIndex): Map<string, DriveNode[]> {
   return out;
 }
 
-/** Optional hooks supplied by `OpsQueue` so vault sync never clobbers pending structural ops. */
+/** Optional hooks into the queues, so vault sync never clobbers local changes. */
 export interface VaultSyncOpsHooks {
   overlayListing?: (folderId: string, nodes: DriveNode[]) => DriveNode[];
   overlayVaultIndex?: (index: VaultIndex) => VaultIndex;
   isPendingDeleted?: (id: string) => boolean;
+  syncQueue?: Pick<SyncQueue, "writeGeneration" | "observeRemoteRevision">;
 }
 
 /**
@@ -310,6 +312,9 @@ export class VaultSync {
             await sleep(wait, signal);
             continue;
           }
+          const syncQueue = this.opsHooks?.syncQueue;
+          const generation = syncQueue?.writeGeneration(file.id);
+          const editedMeanwhile = () => syncQueue?.writeGeneration(file.id) !== generation;
           try {
             const fresh = await fetchContent(file.id, signal);
             if (signal.aborted) {
@@ -318,8 +323,21 @@ export class VaultSync {
             if (this.opsHooks?.isPendingDeleted?.(file.id) === true) {
               break;
             }
-            await writeCachedRemoteFile(file.id, fresh.text, fresh.revision);
             cached += 1;
+            if (editedMeanwhile()) {
+              break;
+            }
+            const pending = await writeCachedRemoteFile(file.id, fresh.text, fresh.revision);
+            if (pending === undefined && !editedMeanwhile()) {
+              // Views prefer the in-memory copy and the next save uses the queue's revision: left
+              // as they were, they would hide this text and end in a conflict with it.
+              this.queryClient.setQueryData<{ text: string; revision: string }>(
+                ["files", file.id, "content"],
+                (prev) =>
+                  prev === undefined ? prev : { text: fresh.text, revision: fresh.revision },
+              );
+              syncQueue?.observeRemoteRevision(file.id, fresh.revision, fresh.text);
+            }
           } catch (error) {
             if (error instanceof AbortedError || signal.aborted) {
               throw new AbortedError();

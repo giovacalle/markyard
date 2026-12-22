@@ -76,12 +76,23 @@ interface ContentData {
   revision: string;
 }
 
-/**
- * Freshest local text of `doc`: the in-memory query cache entry (updated synchronously by
- * `SyncQueue.enqueueSave`), falling back to `doc.text` when no cache entry is present.
- */
-export function freshNoteText(queryClient: QueryClient | undefined, doc: VaultDocument): string {
-  return queryClient?.getQueryData<ContentData>(["files", doc.id, "content"])?.text ?? doc.text;
+/** Note text held in memory, updated synchronously by `SyncQueue.enqueueSave`. */
+export function liveNote(
+  queryClient: QueryClient | undefined,
+  id: string,
+): ContentData | undefined {
+  return queryClient?.getQueryData<ContentData>(["files", id, "content"]);
+}
+
+/** `doc` with the in-memory text and the revision that text is based on, when there is one. */
+export function freshNote(queryClient: QueryClient | undefined, doc: VaultDocument): VaultDocument {
+  const live = liveNote(queryClient, doc.id);
+  if (live === undefined) {
+    return doc;
+  }
+  return live.revision === doc.revision
+    ? { ...doc, text: live.text }
+    : { ...doc, text: live.text, revision: live.revision, baseText: undefined };
 }
 
 /**
@@ -94,7 +105,7 @@ export async function readVaultDocuments(queryClient: QueryClient): Promise<Vaul
   const pendingById = new Map(pending.map((write) => [write.fileId, write]));
   const out: VaultDocument[] = [];
   for (const note of vaultNotes(queryClient)) {
-    const live = queryClient.getQueryData<ContentData>(["files", note.id, "content"]);
+    const live = liveNote(queryClient, note.id);
     const write = pendingById.get(note.id);
     const cached = cachedById.get(note.id);
     const text = live?.text ?? write?.text ?? cached?.text;
@@ -104,7 +115,10 @@ export async function readVaultDocuments(queryClient: QueryClient): Promise<Vaul
     if (write !== undefined) {
       out.push({ ...note, text, revision: write.baseRevision, baseText: write.baseText });
     } else if (live !== undefined) {
-      out.push({ ...note, text, revision: live.revision, baseText: cached?.text });
+      // A stored copy of another version is not what this text is based on: naming it as the base
+      // would let a save overwrite that version without a conflict.
+      const baseText = cached?.revision === live.revision ? cached.text : undefined;
+      out.push({ ...note, text, revision: live.revision, baseText });
     } else if (cached !== undefined) {
       out.push({ ...note, text, revision: cached.revision, baseText: cached.text });
     }

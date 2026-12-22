@@ -2063,6 +2063,7 @@ export function App() {
       overlayListing: opsQueue.overlayListing,
       overlayVaultIndex: opsQueue.overlayVaultIndex,
       isPendingDeleted: opsQueue.isPendingDeleted,
+      syncQueue,
     });
     return () => {
       syncQueue.setOnLocalFileFlush(undefined);
