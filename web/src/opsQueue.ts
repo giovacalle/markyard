@@ -1632,7 +1632,10 @@ export class OpsQueue {
       ...descendants.folderIds,
       ...descendants.fileIds,
     ];
-    if (this.shouldQueueImmediately(blockingIds)) {
+    // The tree no longer shows where a queued move came from, so any queued move sends the delete
+    // through the queue, which holds it back only for moves out of this folder.
+    const hasQueuedMove = this.ops.some((o) => o.kind === "move_file" || o.kind === "move_folder");
+    if (hasQueuedMove || this.shouldQueueImmediately(blockingIds)) {
       return queueLocally();
     }
 
@@ -1786,6 +1789,9 @@ export class OpsQueue {
       }
       this.syncOpsFromDb(ops);
 
+      const queuedOpIds = new Set(ops.map((o) => o.opId));
+      // Rebuilt on every step: the moves a folder delete waits for can land later in this pass.
+      const heldIds = new Set<string>();
       let nextOp: PendingOp | undefined;
       for (const op of ops) {
         if (this.activeOnlineOpIds.has(op.opId) || attemptedInPass.has(op.opId)) {
@@ -1801,6 +1807,15 @@ export class OpsQueue {
         const st = this.states.get(op.opId);
         if (!force && st?.status === "error" && isPermanentOpError(st.error)) {
           blockedIds.add(op.targetId);
+          continue;
+        }
+        const isHeld =
+          heldIds.has(op.targetId) ||
+          ("parentId" in op && heldIds.has(op.parentId)) ||
+          (op.kind === "delete_folder" &&
+            op.waitsForOpIds?.some((id) => queuedOpIds.has(id)) === true);
+        if (isHeld) {
+          heldIds.add(op.targetId);
           continue;
         }
         nextOp = op;
@@ -2683,15 +2698,48 @@ export class OpsQueue {
   }
 
   /**
+   * Queued folder deletes, latest first, that wait for a move which discarding `opId` cancels:
+   * that op itself, or a move into the folder it creates.
+   */
+  private deletesWaitingForDiscarded(opId: string): PendingOp[] {
+    const cancelled = new Set([opId]);
+    const removedFolders = new Set<string>();
+    for (const op of this.ops) {
+      const insideRemoved = "parentId" in op && removedFolders.has(op.parentId);
+      if (insideRemoved) {
+        cancelled.add(op.opId);
+      }
+      if (
+        (op.kind === "create_folder" && (insideRemoved || op.opId === opId)) ||
+        (op.kind === "move_folder" && insideRemoved)
+      ) {
+        removedFolders.add(op.targetId);
+      }
+    }
+    return this.ops
+      .filter(
+        (op) =>
+          op.kind === "delete_folder" &&
+          op.opId !== opId &&
+          op.waitsForOpIds?.some((id) => cancelled.has(id)) === true,
+      )
+      .toReversed();
+  }
+
+  /**
    * Discards a queued structural op and cleanly rolls back its optimistic local changes in
    * Dexie and React Query (removing unsynced local creates, reverting renames/moves, or restoring
-   * locally deleted files/subtrees).
+   * locally deleted files/subtrees). Discarding a move also discards the folder deletes waiting
+   * for it, which would otherwise trash the item it puts back.
    */
   async discardOp(opId: string, reason?: "folder_not_empty"): Promise<void> {
     const epoch = this.globalEpoch;
     this.discardedOpIds.add(opId);
     this.cancelRetry(opId);
     this.retryAttempts.delete(opId);
+    for (const waiting of this.deletesWaitingForDiscarded(opId)) {
+      await this.discardOp(waiting.opId);
+    }
 
     const outcome = await this.runSerialized(async () => {
       const res = await discardPendingOpInDb(opId);

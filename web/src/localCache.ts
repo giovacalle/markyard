@@ -237,6 +237,11 @@ export type PendingOp =
       previousSubtree?: DeletedSubtreeSnapshot;
       /** Trash only when Drive lists nothing in the folder at replay time. */
       onlyIfEmpty?: boolean;
+      /**
+       * Queued moves whose item is still inside this folder on the backend. The delete is held
+       * back while any of them is queued: it would trash the item with the folder.
+       */
+      waitsForOpIds?: string[];
       /** S3 batched continuation cursor when the operation already started on the server. */
       cursor?: string;
       /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
@@ -1227,6 +1232,60 @@ function opHasParentId(
   );
 }
 
+/**
+ * Op ids of the queued moves whose item still sits under `folderId` on the backend, where a move
+ * or a delete has no effect until its op is sent. `localParents` holds the parents known locally.
+ */
+function queuedMovesOutOf(
+  folderId: string,
+  ops: readonly PendingOp[],
+  localParents: ReadonlyMap<string, string>,
+): string[] {
+  const moves = ops.filter(
+    (o): o is Extract<PendingOp, { kind: "move_file" | "move_folder" }> =>
+      o.kind === "move_file" || o.kind === "move_folder",
+  );
+  if (moves.length === 0) {
+    return [];
+  }
+  const backendParents = new Map(localParents);
+  for (const o of ops) {
+    if (o.kind !== "delete_folder") {
+      continue;
+    }
+    if (o.previousParentId !== undefined) {
+      backendParents.set(o.targetId, o.previousParentId);
+    }
+    for (const folder of o.previousSubtree?.folders ?? []) {
+      for (const child of folder.nodes) {
+        backendParents.set(child.id, folder.folderId);
+      }
+    }
+  }
+  // Latest first, so the earliest move of an item sets the parent it still has on the backend.
+  for (const move of moves.toReversed()) {
+    if (move.previousParentId !== undefined) {
+      backendParents.set(move.targetId, move.previousParentId);
+    }
+  }
+  const isUnderFolder = (start: string): boolean => {
+    const seen = new Set<string>();
+    let cur: string | undefined = start;
+    while (cur !== undefined && !seen.has(cur)) {
+      if (cur === folderId) {
+        return true;
+      }
+      seen.add(cur);
+      cur = backendParents.get(cur);
+    }
+    return false;
+  };
+  // A move with no recorded source could come from anywhere, so it counts too.
+  return moves
+    .filter((o) => o.previousParentId === undefined || isUnderFolder(o.previousParentId))
+    .map((o) => o.opId);
+}
+
 function parentCreatedAfter(all: readonly PendingOp[], parentId: string, seq: number): boolean {
   return all.some(
     (o) => o.kind === "create_folder" && o.targetId === parentId && (o.seq ?? 0) > seq,
@@ -1942,21 +2001,38 @@ export function enqueueOrCoalesceOp(
           }
           await removeIdsFromDbFolders(db, new Set([rootFolderId]), now);
 
+          const remainingOps = await db.ops.orderBy("seq").toArray();
+          const localParents = new Map(cachedParentById);
+          for (const fid of options?.knownDescendantFolderIds ?? []) {
+            if (fid !== rootFolderId && !localParents.has(fid)) {
+              localParents.set(fid, rootFolderId);
+            }
+          }
+          const withWaits = (op: PendingOp): PendingOp => {
+            if (op.kind !== "delete_folder") {
+              return op;
+            }
+            const waitsForOpIds = queuedMovesOutOf(op.targetId, remainingOps, localParents);
+            return waitsForOpIds.length === 0 ? op : { ...op, waitsForOpIds };
+          };
+
           // Insert emitted delete ops for real items moved into the deleted subtree.
           const addedEmitted: PendingOp[] = [];
           for (const emitted of emittedDeleteOps) {
-            addedEmitted.push(await addOp(emitted));
+            addedEmitted.push(await addOp(withWaits(emitted)));
           }
           emittedDeleteOps.length = 0;
           emittedDeleteOps.push(...addedEmitted);
 
           if (!isUnflushedLocalRoot && !alreadyHasRootDelete) {
-            activeOp = await addOp({
-              ...incoming,
-              previousParentId: rootPreviousParentId,
-              previousNode: rootPreviousNode,
-              previousSubtree: subtreeSnapshot,
-            });
+            activeOp = await addOp(
+              withWaits({
+                ...incoming,
+                previousParentId: rootPreviousParentId,
+                previousNode: rootPreviousNode,
+                previousSubtree: subtreeSnapshot,
+              }),
+            );
           }
         }
 
