@@ -549,4 +549,29 @@ describe("editor image previews", () => {
     );
     expect(broken).toEqual(["Image not found: missing.png", "Image not found: shared.png"]);
   });
+
+  it("keeps image URLs folded at the cursor in read-only and toggles immediately on readOnly prop change", () => {
+    const text = "Intro\n![Beach](/api/files/img-1/blob)\nAfter";
+    const onChange = vi.fn();
+    const result = render(<Editor initialText={text} onChange={onChange} readOnly={false} />);
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    act(() => view.dispatch({ selection: EditorSelection.cursor(text.indexOf("Beach")) }));
+    expect(root.querySelectorAll(".cm-line")[1].textContent).toBe(
+      "![Beach](/api/files/img-1/blob)",
+    );
+
+    // Locking via prop (Compartment reconfigure) folds the URL immediately without moving selection.
+    result.rerender(<Editor initialText={text} onChange={onChange} readOnly={true} />);
+    expect(root.querySelectorAll(".cm-line")[1].textContent).toBe("![Beach]");
+    expect(root.querySelectorAll(".cm-line")[1].querySelector(".cm-image-link")).not.toBeNull();
+
+    // Unlocking unfolds the URL immediately without moving selection.
+    result.rerender(<Editor initialText={text} onChange={onChange} readOnly={false} />);
+    expect(root.querySelectorAll(".cm-line")[1].textContent).toBe(
+      "![Beach](/api/files/img-1/blob)",
+    );
+  });
 });

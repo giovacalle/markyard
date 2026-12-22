@@ -524,7 +524,7 @@ const blockMathField = StateField.define<BlockMathState>({
     if (rendererChanged) {
       return { spans: value.spans, decorations: buildBlockDecorations(tr.state, value.spans) };
     }
-    if (tr.selection !== undefined) {
+    if (tr.selection !== undefined || tr.startState.readOnly !== tr.state.readOnly) {
       if (value.spans.length === 0) {
         return value;
       }
@@ -640,6 +640,7 @@ const inlineMathPlugin = ViewPlugin.fromClass(
         update.selectionSet ||
         update.viewportChanged ||
         rendererChanged ||
+        update.startState.readOnly !== update.state.readOnly ||
         syntaxTree(update.startState) !== syntaxTree(update.state)
       ) {
         const result = collectInlineMath(update.state, update.view.visibleRanges);

@@ -551,7 +551,7 @@ const tableField = StateField.define<TableFieldState>({
       const tables = collectTables(tr.state);
       return { tables, decorations: buildTableDecorations(tr.state, tables) };
     }
-    if (tr.selection !== undefined) {
+    if (tr.selection !== undefined || tr.startState.readOnly !== tr.state.readOnly) {
       if (value.tables.length === 0) {
         return value;
       }

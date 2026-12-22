@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { ensureSyntaxTree, forceParsing } from "@codemirror/language";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, within } from "@testing-library/react";
@@ -338,6 +338,49 @@ describe("editorTables", () => {
       expect(view.state.doc.toString()).toBe(doc);
     } finally {
       destroy();
+    }
+  });
+
+  it("keeps a table folded at the cursor in read-only and toggles immediately via Compartment", () => {
+    const readOnlyCompartment = new Compartment();
+    const doc = ["Before", "| A | B |", "| --- | --- |", "| 1 | 2 |", "After"].join("\n");
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.indexOf("| 1 |")),
+        extensions: [
+          yamlFrontmatter({
+            content: markdown({ base: markdownLanguage, codeLanguages: matchCodeLanguage }),
+          }),
+          editorTables(),
+          readOnlyCompartment.of(EditorState.readOnly.of(false)),
+        ],
+      }),
+    });
+    try {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      view.dispatch({});
+
+      // Editable with cursor inside the table: raw table source is revealed.
+      expect(view.contentDOM.querySelector("table.cm-md-table")).toBeNull();
+
+      // Locking via Compartment folds the table immediately with no selection or doc change.
+      view.dispatch({
+        effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+      });
+      expect(view.contentDOM.querySelector("table.cm-md-table")).not.toBeNull();
+
+      // Unlocking via Compartment reveals raw source immediately with no selection or doc change.
+      view.dispatch({
+        effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(false)),
+      });
+      expect(view.contentDOM.querySelector("table.cm-md-table")).toBeNull();
+    } finally {
+      view.destroy();
+      parent.remove();
     }
   });
 });

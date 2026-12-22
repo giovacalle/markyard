@@ -689,6 +689,7 @@ const footnotePlugin = ViewPlugin.fromClass(
         update.docChanged ||
         update.selectionSet ||
         update.viewportChanged ||
+        update.startState.readOnly !== update.state.readOnly ||
         syntaxTree(update.startState) !== syntaxTree(update.state)
       ) {
         this.decorations = footnoteDecorations(update.state, update.view.visibleRanges);

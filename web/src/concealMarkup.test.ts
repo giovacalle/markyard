@@ -2,7 +2,7 @@ import { defaultKeymap, history, undo, undoDepth } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -405,5 +405,88 @@ describe("concealMarkup", () => {
     // Returning false from the Link rule kept the inner `**inner**` untouched instead of colliding.
     expect(lines[2].textContent).toBe("[skip **inner**](https://example.com)");
     expect(view.contentDOM.querySelector(".cm-custom-link")).not.toBeNull();
+  });
+
+  it("conceals markup even at the cursor or inside a selection while read-only and preserves source on copy", () => {
+    const doc = "# Title\n**bold** and *italic*\n> Quote\n\n---\n\nBody";
+    const readOnlyCompartment = new Compartment();
+    const view = mountView(doc, 0, [readOnlyCompartment.of(EditorState.readOnly.of(true))]);
+
+    expect(lineTexts(view)[0]).toBe("Title");
+    expect(selectionTouches(view.state, 0, 7)).toBe(false);
+    expect(linesTouched(view.state, 0, 7)).toBe(false);
+
+    // Selecting across heading, emphasis, blockquote, and HR keeps everything concealed while read-only.
+    view.dispatch({ selection: EditorSelection.single(0, doc.indexOf("\nBody")) });
+    expect(lineTexts(view)[0]).toBe("Title");
+    expect(lineTexts(view)[1]).toBe("bold and italic");
+    expect(lineTexts(view)[2]).toBe("Quote");
+    expect(view.contentDOM.querySelector("hr.cm-md-hr")).not.toBeNull();
+    expect(view.state.doc.toString()).toBe(doc);
+
+    // Copying a selection in read-only still copies the Markdown source.
+    view.focus();
+    const setData = vi.fn();
+    const clearData = vi.fn();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { clearData, setData } });
+    view.contentDOM.dispatchEvent(event);
+    expect(setData).toHaveBeenCalledWith("text/plain", doc.slice(0, doc.indexOf("\nBody")));
+
+    // Unlocking via Compartment reveals the selection immediately with no selection or doc change.
+    view.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(false)) });
+    expect(lineTexts(view)[0]).toBe("# Title");
+    expect(lineTexts(view)[1]).toBe("**bold** and *italic*");
+    expect(lineTexts(view)[2]).toBe("> Quote");
+    expect(view.contentDOM.querySelector("hr.cm-md-hr")).toBeNull();
+
+    // Locking again conceals immediately with no selection or doc change.
+    view.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)) });
+    expect(lineTexts(view)[0]).toBe("Title");
+    expect(lineTexts(view)[1]).toBe("bold and italic");
+    expect(lineTexts(view)[2]).toBe("Quote");
+    expect(view.contentDOM.querySelector("hr.cm-md-hr")).not.toBeNull();
+  });
+
+  it("renders bullet list markers as a bullet widget off-cursor and keeps ordered lists and code fences raw", () => {
+    const doc = [
+      "- dash item",
+      "* star item",
+      "+ plus item",
+      "  - nested item",
+      "> - quoted item",
+      "1. ordered one",
+      "2) ordered two",
+      "```md",
+      "- inside code",
+      "```",
+      "Tail",
+    ].join("\n");
+    const view = mountView(doc, doc.indexOf("Tail"));
+
+    expect(lineTexts(view)).toEqual([
+      "• dash item",
+      "• star item",
+      "• plus item",
+      "  • nested item",
+      "• quoted item",
+      "1. ordered one",
+      "2) ordered two",
+      "```md",
+      "- inside code",
+      "```",
+      "Tail",
+    ]);
+    expect(view.contentDOM.querySelectorAll(".cm-md-bullet")).toHaveLength(5);
+    expect(view.state.doc.toString()).toBe(doc);
+
+    // Touching a bullet marker reveals its raw character while other markers stay bullets.
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(lineTexts(view)[0]).toBe("- dash item");
+    expect(lineTexts(view)[1]).toBe("• star item");
+
+    // Cursor on item text (not touching the marker) keeps the bullet widget.
+    view.dispatch({ selection: EditorSelection.cursor(doc.indexOf("dash")) });
+    expect(lineTexts(view)[0]).toBe("• dash item");
   });
 });

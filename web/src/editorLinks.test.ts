@@ -2,7 +2,7 @@ import { defaultKeymap, history } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { defaultHighlightStyle, ensureSyntaxTree, syntaxHighlighting } from "@codemirror/language";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { concealMarkup } from "./concealMarkup";
@@ -225,17 +225,27 @@ describe("editorLinks", () => {
     expect(pkm.createNote).toHaveBeenCalledWith("Missing Note");
   });
 
-  it("still opens links on Cmd/Ctrl+click when EditorState.readOnly is true", () => {
+  it("keeps links concealed at the cursor and still opens un-concealed links on Cmd/Ctrl+click when EditorState.readOnly is true", () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     const pkm = makePkm();
-    const doc = "See [Example](https://example.com) and [[Guide]]";
+    const doc = "See [Example](https://example.com) and [Multi\nline](https://example.com/multi)";
     const view = mountView(doc, doc.indexOf("Example"), {
       pkm,
       extra: [EditorState.readOnly.of(true)],
     });
 
-    mouseDownOnText(view, "Example", { metaKey: true });
-    expect(openSpy).toHaveBeenCalledWith("https://example.com", "_blank", "noopener,noreferrer");
+    // Single-line link at the cursor stays concealed as a clickable anchor in read-only.
+    const anchor = view.contentDOM.querySelector<HTMLAnchorElement>("a.cm-md-link");
+    expect(anchor?.getAttribute("href")).toBe("https://example.com");
+    expect(anchor?.textContent).toBe("Example");
+
+    // A multi-line link stays raw source and still opens on Cmd/Ctrl+click in read-only.
+    mouseDownOnText(view, "Multi", { metaKey: true });
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://example.com/multi",
+      "_blank",
+      "noopener,noreferrer",
+    );
   });
 
   it("mounts a block bookmark slot for a bare external URL alone on a paragraph line and reveals it on cursor", () => {
@@ -294,5 +304,53 @@ describe("editorLinks", () => {
     expect(registry.getSnapshot()).toEqual([]);
 
     unsubscribe();
+  });
+
+  it("keeps links, wikilinks, and bare-URL bookmarks concealed at the cursor in read-only and toggles immediately via Compartment", () => {
+    const readOnlyCompartment = new Compartment();
+    const doc = "See [Example](https://example.com) and [[Guide]]\n\nhttps://example.com/solo";
+    const registry = new WidgetSlotRegistry<EditorLinkSlot>();
+    const view = mountView(doc, doc.indexOf("https://example.com/solo"), {
+      registry,
+      extra: [readOnlyCompartment.of(EditorState.readOnly.of(false))],
+    });
+
+    // Cursor on the only bare URL means bookmarkField starts with size 0.
+    expect(registry.getSnapshot().some((slot) => slot.data.kind === "bookmark")).toBe(false);
+
+    // Locking via Compartment conceals the bare-URL bookmark even from bookmarkField size 0.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(registry.getSnapshot().some((slot) => slot.data.kind === "bookmark")).toBe(true);
+
+    // Moving selection across link and wikilink in read-only keeps both concealed.
+    view.dispatch({
+      selection: EditorSelection.range(doc.indexOf("Example"), doc.indexOf("Guide") + 3),
+    });
+    expect(
+      registry
+        .getSnapshot()
+        .map((slot) => slot.data.kind)
+        .sort(),
+    ).toEqual(["bookmark", "link", "wikilink"]);
+
+    // Unlocking via Compartment reveals link and wikilink immediately with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(false)),
+    });
+    expect(registry.getSnapshot().map((slot) => slot.data.kind)).toEqual(["bookmark"]);
+    expect(lineTexts(view)[0]).toBe("See [Example](https://example.com) and [[Guide]]");
+
+    // Locking again re-conceals link and wikilink immediately with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(
+      registry
+        .getSnapshot()
+        .map((slot) => slot.data.kind)
+        .sort(),
+    ).toEqual(["bookmark", "link", "wikilink"]);
   });
 });

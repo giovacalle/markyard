@@ -2,7 +2,7 @@ import { defaultKeymap, history, undoDepth } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -358,5 +358,39 @@ describe("editorFootnotes", () => {
     expect(defLine?.querySelector("a.cm-md-link")?.getAttribute("href")).toBe(
       "https://example.com/ref",
     );
+  });
+
+  it("keeps footnote refs and definition labels concealed at the cursor in read-only and toggles immediately via Compartment", () => {
+    const readOnlyCompartment = new Compartment();
+    const doc = "Note[^1].\n\n[^1]: Definition text.";
+    const view = mountView(doc, doc.indexOf("[^1]"), [
+      readOnlyCompartment.of(EditorState.readOnly.of(false)),
+    ]);
+
+    // Editable with cursor on the reference: raw `[^1]` is revealed.
+    expect(refMarkers(view)).toHaveLength(0);
+    expect(lineTexts(view)[0]).toBe("Note[^1].");
+
+    // Locking via Compartment conceals the reference immediately with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(refMarkers(view).map((el) => el.textContent)).toEqual(["1"]);
+
+    // Moving cursor onto the definition line while read-only keeps its label concealed.
+    view.dispatch({ selection: EditorSelection.cursor(doc.indexOf("Definition")) });
+    expect(view.contentDOM.querySelector(".cm-md-footnote-def-label")?.textContent).toBe("1.");
+
+    // Unlocking reveals raw `[^1]:` immediately with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(false)),
+    });
+    expect(view.contentDOM.querySelector(".cm-md-footnote-def-label")?.textContent).toBe("[^1]:");
+
+    // Locking again conceals the label immediately with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(view.contentDOM.querySelector(".cm-md-footnote-def-label")?.textContent).toBe("1.");
   });
 });

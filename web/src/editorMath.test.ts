@@ -1,7 +1,7 @@
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -312,5 +312,42 @@ describe("editorMath", () => {
     const lateStart = doc.indexOf("Near end");
     const late = inlineMathDecorations(state, [{ from: lateStart, to: doc.length }]);
     expect(late.size).toBe(1);
+  });
+
+  it("keeps inline and block math concealed at the cursor in read-only and toggles immediately via Compartment", async () => {
+    const readOnlyCompartment = new Compartment();
+    const doc = "Inline $x^2$\n\n$$\ny^2\n$$\nTail";
+    const { view } = mountView(doc, doc.indexOf("x^2"), {
+      extraExtensions: [readOnlyCompartment.of(EditorState.readOnly.of(false))],
+    });
+
+    await waitFor(() => {
+      expect(view.contentDOM.querySelector(".cm-md-math-block .katex")).not.toBeNull();
+    });
+    // Editable with cursor inside `$x^2$`: inline source is revealed.
+    expect(view.contentDOM.querySelector(".cm-md-math-inline")).toBeNull();
+    expect(lineTexts(view)[0]).toBe("Inline $x^2$");
+
+    // Locking via Compartment with no selection or doc change conceals inline math at once.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(view.contentDOM.querySelector(".cm-md-math-inline .katex")).not.toBeNull();
+
+    // Moving cursor into block math while read-only keeps block math concealed.
+    view.dispatch({ selection: EditorSelection.cursor(doc.indexOf("y^2")) });
+    expect(view.contentDOM.querySelector(".cm-md-math-block .katex")).not.toBeNull();
+
+    // Unlocking via Compartment with cursor inside block math reveals block math at once.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(false)),
+    });
+    expect(view.contentDOM.querySelector(".cm-md-math-block")).toBeNull();
+
+    // Locking again conceals block math at once with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(view.contentDOM.querySelector(".cm-md-math-block .katex")).not.toBeNull();
   });
 });

@@ -231,4 +231,37 @@ describe("editorTasks", () => {
     });
     expect(checkboxes(view)[0].disabled).toBe(true);
   });
+
+  it("keeps task checkboxes concealed at the cursor in read-only and never renders a bullet on task items", () => {
+    const readOnlyCompartment = new Compartment();
+    const doc = "- bullet parent\n  - [ ] nested task\n- [x] root task";
+    const rootMarkerPos = doc.indexOf("- [x]");
+    const view = mountView(doc, rootMarkerPos, [
+      readOnlyCompartment.of(EditorState.readOnly.of(false)),
+    ]);
+
+    // Editable with cursor on `- [x]`: raw marker is revealed, no bullet on the task item,
+    // while the non-task bullet parent still renders a bullet widget.
+    expect(checkboxes(view)).toHaveLength(1);
+    expect(lineTexts(view)[0]).toBe("• bullet parent");
+    expect(lineTexts(view)[2]).toBe("- [x] root task");
+    expect(view.contentDOM.querySelectorAll(".cm-md-bullet")).toHaveLength(1);
+
+    // Locking via Compartment with cursor on `- [x]` conceals it to a disabled checkbox immediately.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(checkboxes(view)).toHaveLength(2);
+    expect(checkboxes(view)[1].disabled).toBe(true);
+    expect(lineTexts(view)[2]).toBe(" root task");
+    expect(view.contentDOM.querySelectorAll(".cm-md-bullet")).toHaveLength(1);
+
+    // Unlocking reveals `- [x]` immediately without moving the cursor.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(false)),
+    });
+    expect(checkboxes(view)).toHaveLength(1);
+    expect(lineTexts(view)[2]).toBe("- [x] root task");
+    expect(view.contentDOM.querySelectorAll(".cm-md-bullet")).toHaveLength(1);
+  });
 });

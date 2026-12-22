@@ -68,8 +68,11 @@ export const concealRules = Facet.define<ConcealRule, ReadonlyMap<string, readon
   },
 });
 
-/** True when any selection range (including secondary multi-cursors) overlaps `[from, to]`. */
+/** True when any selection range (including secondary multi-cursors) overlaps `[from, to]`. Always false while read-only. */
 export function selectionTouches(state: EditorState, from: number, to: number): boolean {
+  if (state.readOnly) {
+    return false;
+  }
   return state.selection.ranges.some((range) => range.from <= to && range.to >= from);
 }
 
@@ -99,6 +102,25 @@ class HrWidget extends WidgetType {
 }
 
 const HR_WIDGET = new HrWidget();
+
+class BulletWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-md-bullet";
+    span.textContent = "•";
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+const BULLET_WIDGET = new BulletWidget();
 
 const ATX_HEADING_NODES = [
   "ATXHeading1",
@@ -248,6 +270,24 @@ const horizontalRuleRule: ConcealRule = {
   },
 };
 
+const bulletListMarkRule: ConcealRule = {
+  nodes: ["ListMark"],
+  decorate(node, ctx) {
+    const listItem = node.parent;
+    if (listItem?.name !== "ListItem" || listItem.parent?.name !== "BulletList") {
+      return;
+    }
+    // `editorTasks` owns the `- [ ]` / `- [x]` prefix on task list items.
+    if (listItem.getChild("Task") !== null) {
+      return;
+    }
+    if (ctx.touched(node.from, node.to)) {
+      return;
+    }
+    ctx.replace(node.from, node.to, BULLET_WIDGET);
+  },
+};
+
 const rawHtmlRule: ConcealRule = {
   nodes: ["HTMLTag", "HTMLBlock"],
   decorate(node, ctx) {
@@ -264,6 +304,7 @@ const BUILTIN_RULES: readonly ConcealRule[] = [
   blockquoteRule,
   quoteMarkRule,
   horizontalRuleRule,
+  bulletListMarkRule,
   rawHtmlRule,
 ];
 
@@ -428,6 +469,9 @@ const CONCEAL_THEME = EditorView.theme({
     verticalAlign: "middle",
     margin: "0.5em 0",
     cursor: "pointer",
+  },
+  ".cm-md-bullet": {
+    color: "var(--cm-quote, #525252)",
   },
   ".cm-md-html, :where(.cm-md-html) *": {
     color: "var(--cm-muted, #737373)",

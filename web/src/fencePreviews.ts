@@ -24,6 +24,7 @@ import {
   keymap,
   WidgetType,
 } from "@codemirror/view";
+import { selectionTouches } from "./concealMarkup";
 import { BUILT_IN_FENCE_META, type FencePluginMeta } from "./fencePluginMeta";
 import { fenceBodyRange } from "./fenceRewrite";
 
@@ -532,7 +533,6 @@ function buildDecorations(state: EditorState): DecorationSet {
   }
   const registry = state.facet(fenceWidgetRegistry);
   const ranges: Range<Decoration>[] = [];
-  const selection = state.selection.ranges;
   // Each plugin's fences are visited in document order, matching Preview's numbering.
   const ordinals = new Map<string, number>();
 
@@ -585,7 +585,7 @@ function buildDecorations(state: EditorState): DecorationSet {
       const replaceFrom = isTopLevel ? openLine.from : node.from;
       const replaceTo = isTopLevel ? closeLine.to : node.to;
 
-      const editing = selection.some((range) => range.from <= replaceTo && range.to >= replaceFrom);
+      const editing = selectionTouches(state, replaceFrom, replaceTo);
       if (editing || !isTopLevel) {
         ranges.push(
           Decoration.widget({
@@ -633,7 +633,8 @@ const fencePreviewField = StateField.define<DecorationSet>({
     const treeChanged = syntaxTree(tr.state) !== syntaxTree(tr.startState);
     const pluginsChanged =
       tr.state.facet(fencePreviewPlugins) !== tr.startState.facet(fencePreviewPlugins);
-    if (!tr.docChanged && !treeChanged && !pluginsChanged) {
+    const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly;
+    if (!tr.docChanged && !treeChanged && !pluginsChanged && !readOnlyChanged) {
       // O(1) fast path for cursor movement in notes with no live-preview fence blocks.
       if (value.size === 0 || tr.selection === undefined) {
         return value;

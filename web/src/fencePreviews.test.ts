@@ -455,4 +455,30 @@ describe("fencePreviews generic CodeMirror extension", () => {
     expect(css).toMatch(/\.cm-fence-widget-live\s*\{[^}]*padding-top:\s*0\.375rem;/);
     expect(view.dom.querySelector(".cm-fence-widget")).not.toBeNull();
   });
+
+  it("keeps a fence collapsed at the cursor in read-only and toggles immediately via Compartment", () => {
+    const readOnlyCompartment = new Compartment();
+    const doc = ["Intro", "", "```board", "- One", "```", "", "Outro"].join("\n");
+    const { view, registry } = mountView(
+      doc,
+      doc.indexOf("- One"),
+      [boardMeta],
+      [readOnlyCompartment.of(EditorState.readOnly.of(false))],
+    );
+
+    // Editable with cursor inside the fence: live mode with raw fence lines visible.
+    expect(registry.getSnapshot()[0]?.mode).toBe("live");
+
+    // Locking via Compartment collapses the fence immediately with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(true)),
+    });
+    expect(registry.getSnapshot()[0]?.mode).toBe("collapsed");
+
+    // Unlocking via Compartment returns to live mode immediately with no selection or doc change.
+    view.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(false)),
+    });
+    expect(registry.getSnapshot()[0]?.mode).toBe("live");
+  });
 });

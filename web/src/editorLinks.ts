@@ -586,6 +586,7 @@ const wikilinkPlugin = ViewPlugin.fromClass(
         update.docChanged ||
         update.selectionSet ||
         update.viewportChanged ||
+        update.startState.readOnly !== update.state.readOnly ||
         syntaxTree(update.startState) !== syntaxTree(update.state)
       ) {
         this.decorations = buildWikilinkDecorations(update.state, update.view.visibleRanges);
@@ -647,7 +648,8 @@ const bookmarkField = StateField.define<DecorationSet>({
   },
   update(value, tr) {
     const treeChanged = syntaxTree(tr.state) !== syntaxTree(tr.startState);
-    if (!tr.docChanged && !treeChanged) {
+    const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly;
+    if (!tr.docChanged && !treeChanged && !readOnlyChanged) {
       if (value.size === 0 || tr.selection === undefined) {
         return value;
       }

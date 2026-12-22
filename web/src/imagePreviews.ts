@@ -14,6 +14,7 @@ import {
   resolveAttachmentRef,
   unresolvedReasonLabel,
 } from "./attachmentResolver";
+import { selectionTouches } from "./concealMarkup";
 import { parseFrontmatter } from "./frontmatter";
 import { parseWikilinks } from "./wikilinks";
 
@@ -181,7 +182,6 @@ function previewDecorations(
   resolve: ImageResolver,
 ): DecorationSet {
   const ranges: Range<Decoration>[] = [];
-  const selection = state.selection.ranges;
   syntaxTree(state).iterate({
     enter(ref) {
       if (ref.name !== "Image") {
@@ -223,7 +223,7 @@ function previewDecorations(
       const open = marks.find(
         (mark) => mark.to <= url.from && state.sliceDoc(mark.from, mark.to) === "(",
       );
-      const editing = selection.some((range) => range.from <= node.to && range.to >= node.from);
+      const editing = selectionTouches(state, node.from, node.to);
       if (!editing) {
         ranges.push(CHIP.range(open?.from ?? url.from, node.to));
       }
@@ -336,6 +336,7 @@ export function imagePreviews({
     update(value, tr) {
       return tr.docChanged ||
         tr.selection !== undefined ||
+        tr.startState.readOnly !== tr.state.readOnly ||
         syntaxTree(tr.state) !== syntaxTree(tr.startState)
         ? previewDecorations(tr.state, thumbnails, resolve)
         : value;
