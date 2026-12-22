@@ -212,7 +212,8 @@ function useCardDrag(
         }
         card.style.setProperty(DRAG_X, `${dx}px`);
         card.style.setProperty(DRAG_Y, `${dy}px`);
-        const next = dropTargetAt(board as HTMLElement, cardId, move.target, reorder);
+        const pointerTarget = move.composedPath?.()[0] ?? move.target;
+        const next = dropTargetAt(board as HTMLElement, cardId, pointerTarget, reorder);
         // Most moves stay over the same target: no state update, no board re-render.
         if (next?.columnId !== shown?.columnId || next?.beforeCardId !== shown?.beforeCardId) {
           shown = next;
@@ -222,9 +223,10 @@ function useCardDrag(
       function onUp(up: PointerEvent) {
         if (up.pointerId !== pointerId) return;
         const dragged = phase !== "pending";
+        const pointerTarget = up.composedPath?.()[0] ?? up.target;
         const drop =
           phase === "dragging"
-            ? dropTargetAt(board as HTMLElement, cardId, up.target, reorder)
+            ? dropTargetAt(board as HTMLElement, cardId, pointerTarget, reorder)
             : null;
         end();
         if (dragged) swallowNextClick();

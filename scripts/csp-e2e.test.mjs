@@ -558,4 +558,121 @@ describe("CSP end-to-end check against the built app", () => {
       { extraFiles },
     );
   });
+
+  it("renders and interacts with Kanban boards inside the editor shadow root with zero CSP violations", async () => {
+    await withMockBrowser(async ({ server, page }) => {
+      await page.addInitScript(() => {
+        const violations = [];
+        window.__cspViolations = violations;
+        document.addEventListener("securitypolicyviolation", (event) => {
+          violations.push({
+            violatedDirective: event.violatedDirective,
+            effectiveDirective: event.effectiveDirective,
+            blockedURI: event.blockedURI,
+            sourceFile: event.sourceFile,
+            lineNumber: event.lineNumber,
+            disposition: event.disposition,
+          });
+        });
+      });
+
+      const consoleErrors = [];
+      const pageErrors = [];
+      page.on("console", (msg) => {
+        if (msg.type() === "error") {
+          consoleErrors.push({ text: msg.text(), url: msg.location()?.url ?? "" });
+        }
+      });
+      page.on("pageerror", (err) => {
+        pageErrors.push(err.message);
+      });
+
+      const kanbanFileId = resolveFixturePathId(server.fixture, "Kanban.md");
+      assert.ok(kanbanFileId, "Expected Kanban.md in mock fixture");
+
+      await page.goto(`${server.baseUrl}/?file=${kanbanFileId}`, {
+        waitUntil: "domcontentloaded",
+      });
+
+      const preview = page.getByRole("region", { name: "Preview" });
+      await preview.waitFor({ state: "visible" });
+      const heading = preview.getByRole("heading", { name: "Kanban", exact: true });
+      await heading.waitFor({ state: "visible" });
+
+      // Click the heading to enter the editor with cursor outside the kanban fences.
+      await heading.click();
+      const editor = page.getByRole("region", { name: "Editor" });
+      await editor.waitFor({ state: "visible" });
+
+      const board = editor.getByRole("region", { name: "Kanban board", exact: true });
+      await board.waitFor({ state: "visible" });
+      await editor.getByRole("region", { name: "Kanban board 2", exact: true }).waitFor({
+        state: "visible",
+      });
+      await editor.locator(".cm-kanban-widget .kanban-error").waitFor({ state: "visible" });
+
+      // Drag a card across columns inside the editor shadow root (exercises composedPath + CSSOM drag vars).
+      const card = board.locator("li.kanban-card", { hasText: "Draft the release notes" });
+      const doingColumn = board.locator('[data-kanban-column="1"]');
+      const cardBox = await card.boundingBox();
+      const colBox = await doingColumn.boundingBox();
+      assert.ok(cardBox && colBox, "Expected visible bounding boxes for card and column");
+
+      await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(colBox.x + colBox.width / 2, colBox.y + colBox.height - 12, {
+        steps: 6,
+      });
+      await page.mouse.up();
+
+      await doingColumn
+        .locator("li.kanban-card", { hasText: "Draft the release notes" })
+        .waitFor({ state: "visible" });
+      // Dragging must not unfold the collapsed board into live mode.
+      assert.equal(await editor.locator(".cm-kanban-widget-live").count(), 0);
+
+      // Move the card to Done via its actions menu inside the shadow root.
+      await doingColumn
+        .getByRole("button", { name: /Actions for Draft the release notes/ })
+        .click();
+      const doneItem = editor.getByRole("menuitem", { name: "Done", exact: true });
+      await doneItem.waitFor({ state: "visible" });
+      await doneItem.click();
+
+      const doneColumn = board.locator('[data-kanban-column="2"]');
+      await doneColumn
+        .locator("li.kanban-card", { hasText: "Draft the release notes" })
+        .waitFor({ state: "visible" });
+
+      await page.evaluate(
+        () =>
+          new Promise((done) => {
+            requestAnimationFrame(() => setTimeout(done, 300));
+          }),
+      );
+
+      const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
+      const reports = await fetchCspReports(server.baseUrl);
+      assert.deepEqual(
+        reports,
+        [],
+        `Expected zero CSP reports, got: ${JSON.stringify(reports)}`,
+      );
+      assert.deepEqual(
+        cspViolations,
+        [],
+        `Expected zero securitypolicyviolation events, got: ${JSON.stringify(cspViolations)}`,
+      );
+      assert.deepEqual(
+        pageErrors,
+        [],
+        `Expected zero uncaught page errors, got: ${JSON.stringify(pageErrors)}`,
+      );
+      assert.deepEqual(
+        consoleErrors,
+        [],
+        `Expected zero console errors, got: ${JSON.stringify(consoleErrors)}`,
+      );
+    });
+  });
 });

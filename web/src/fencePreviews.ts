@@ -5,6 +5,7 @@
 //   "Edit" button to unfold it, Obsidian Live Preview style).
 // - When the cursor is inside the fence (or for blockquoted / list-nested fences), the source
 //   stays editable and a live preview renders right underneath the closing fence.
+import { isolateHistory } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import {
   EditorSelection,
@@ -24,6 +25,9 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import { BUILT_IN_FENCE_META, type FencePluginMeta } from "./fencePluginMeta";
+import { fenceBodyRange } from "./fenceRewrite";
+
+type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
 
 export type FenceWidgetMode = "collapsed" | "live";
 
@@ -33,6 +37,11 @@ export interface FenceWidgetSlot {
   /** Primary plugin language, lower-cased (matches `FencePluginMeta.language`). */
   readonly language: string;
   readonly source: string;
+  /**
+   * Exact raw bytes between the opening and closing fence lines for a closed top-level unindented
+   * fence (matching `fenceBodyRange`), or `null` when the fence cannot be spliced byte-exactly.
+   */
+  readonly body: string | null;
   readonly mode: FenceWidgetMode;
   /** 1-based position among this plugin's fences, in document order (matches Preview). */
   readonly ordinal: number;
@@ -93,6 +102,7 @@ export class FenceWidgetRegistry {
     dom: HTMLElement,
     language: string,
     source: string,
+    body: string | null,
     mode: FenceWidgetMode,
     ordinal: number,
   ): void {
@@ -101,13 +111,14 @@ export class FenceWidgetRegistry {
       existing !== undefined &&
       existing.language === language &&
       existing.source === source &&
+      existing.body === body &&
       existing.mode === mode &&
       existing.ordinal === ordinal
     ) {
       return;
     }
     const key = existing?.key ?? this.nextKey++;
-    this.slots.set(dom, { key, dom, language, source, mode, ordinal });
+    this.slots.set(dom, { key, dom, language, source, body, mode, ordinal });
     this.emit();
   }
 
@@ -115,23 +126,25 @@ export class FenceWidgetRegistry {
     dom: HTMLElement,
     language: string,
     source: string,
+    body: string | null,
     mode: FenceWidgetMode,
     ordinal: number,
   ): void {
     const existing = this.slots.get(dom);
     if (existing === undefined) {
-      this.mount(dom, language, source, mode, ordinal);
+      this.mount(dom, language, source, body, mode, ordinal);
       return;
     }
     if (
       existing.language === language &&
       existing.source === source &&
+      existing.body === body &&
       existing.mode === mode &&
       existing.ordinal === ordinal
     ) {
       return;
     }
-    this.slots.set(dom, { key: existing.key, dom, language, source, mode, ordinal });
+    this.slots.set(dom, { key: existing.key, dom, language, source, body, mode, ordinal });
     this.emit();
   }
 
@@ -150,21 +163,31 @@ export class FenceWidgetRegistry {
   }
 }
 
-function buildLanguageMap(plugins: readonly FencePluginMeta[]): ReadonlyMap<string, string> {
-  const map = new Map<string, string>();
+interface ResolvedLivePlugin {
+  readonly language: string;
+  readonly rewritesOwnFence: boolean;
+}
+
+function buildPluginMap(
+  plugins: readonly FencePluginMeta[],
+): ReadonlyMap<string, ResolvedLivePlugin> {
+  const map = new Map<string, ResolvedLivePlugin>();
   for (const plugin of plugins) {
     if (!plugin.surfaces.includes("live-preview")) {
       continue;
     }
-    const primary = plugin.language.toLowerCase();
-    if (!map.has(primary)) {
-      map.set(primary, primary);
+    const entry: ResolvedLivePlugin = {
+      language: plugin.language.toLowerCase(),
+      rewritesOwnFence: plugin.capabilities.includes("rewrite-own-fence"),
+    };
+    if (!map.has(entry.language)) {
+      map.set(entry.language, entry);
     }
     if (plugin.aliases !== undefined) {
       for (const alias of plugin.aliases) {
         const lower = alias.toLowerCase();
         if (!map.has(lower)) {
-          map.set(lower, primary);
+          map.set(lower, entry);
         }
       }
     }
@@ -176,8 +199,11 @@ const fenceWidgetRegistry = Facet.define<FenceWidgetRegistry, FenceWidgetRegistr
   combine: (values) => values.at(-1) ?? null,
 });
 
-const fencePreviewPlugins = Facet.define<readonly FencePluginMeta[], ReadonlyMap<string, string>>({
-  combine: (values) => buildLanguageMap(values.at(-1) ?? DEFAULT_LIVE_PLUGINS),
+const fencePreviewPlugins = Facet.define<
+  readonly FencePluginMeta[],
+  ReadonlyMap<string, ResolvedLivePlugin>
+>({
+  combine: (values) => buildPluginMap(values.at(-1) ?? DEFAULT_LIVE_PLUGINS),
 });
 
 interface WidgetMount {
@@ -185,8 +211,10 @@ interface WidgetMount {
   body: HTMLElement;
   language: string;
   source: string;
+  rawBody: string | null;
   mode: FenceWidgetMode;
   ordinal: number;
+  rewritesOwnFence: boolean;
   registry: FenceWidgetRegistry | null;
 }
 
@@ -246,8 +274,10 @@ class FencePreviewWidget extends WidgetType {
   constructor(
     readonly language: string,
     readonly source: string,
+    readonly body: string | null,
     readonly mode: FenceWidgetMode,
     readonly ordinal: number,
+    readonly rewritesOwnFence: boolean,
     private readonly registry: FenceWidgetRegistry | null,
   ) {
     super();
@@ -257,8 +287,10 @@ class FencePreviewWidget extends WidgetType {
     return (
       other.language === this.language &&
       other.source === this.source &&
+      other.body === this.body &&
       other.mode === this.mode &&
-      other.ordinal === this.ordinal
+      other.ordinal === this.ordinal &&
+      other.rewritesOwnFence === this.rewritesOwnFence
     );
   }
 
@@ -276,6 +308,21 @@ class FencePreviewWidget extends WidgetType {
 
     const body = document.createElement("div");
     body.className = "cm-fence-body";
+    body.addEventListener("mousedown", (event) => {
+      const mount = widgetMounts.get(container);
+      if (mount === undefined || !mount.rewritesOwnFence) {
+        return;
+      }
+      const target = event.target;
+      const el =
+        target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+      // Keep native focus/selection for form controls (e.g. Add card input) and links, while
+      // preventing contenteditable from moving the editor caret onto the fence on a card press.
+      if (el?.closest("input, textarea, select, a") !== null) {
+        return;
+      }
+      event.preventDefault();
+    });
 
     const registry = view.state.facet(fenceWidgetRegistry);
     const cachedHeight = registry?.heightFor(this.language, this.ordinal);
@@ -290,11 +337,13 @@ class FencePreviewWidget extends WidgetType {
       body,
       language: this.language,
       source: this.source,
+      rawBody: this.body,
       mode: this.mode,
       ordinal: this.ordinal,
+      rewritesOwnFence: this.rewritesOwnFence,
       registry,
     });
-    registry?.mount(body, this.language, this.source, this.mode, this.ordinal);
+    registry?.mount(body, this.language, this.source, this.body, this.mode, this.ordinal);
     return container;
   }
 
@@ -317,8 +366,17 @@ class FencePreviewWidget extends WidgetType {
       }
       mount.source = this.source;
     }
+    mount.rawBody = this.body;
     mount.ordinal = this.ordinal;
-    mount.registry?.update(mount.body, this.language, this.source, this.mode, this.ordinal);
+    mount.rewritesOwnFence = this.rewritesOwnFence;
+    mount.registry?.update(
+      mount.body,
+      this.language,
+      this.source,
+      this.body,
+      this.mode,
+      this.ordinal,
+    );
     view.requestMeasure();
     return true;
   }
@@ -347,8 +405,113 @@ class FencePreviewWidget extends WidgetType {
     if (el.closest("a, input, button, label") !== null) {
       return true;
     }
+    // Interactive `rewrite-own-fence` plugins handle their own pointer/click events inside the body
+    // without CodeMirror unfolding the collapsed widget on a card press.
+    if (this.rewritesOwnFence && el.closest(".cm-fence-body") !== null) {
+      return true;
+    }
     return this.mode === "live";
   }
+}
+
+function spliceableFenceBodyRange(
+  state: EditorState,
+  node: SyntaxNode,
+): { from: number; to: number } | null {
+  if (node.parent?.name !== "Document") {
+    return null;
+  }
+  const marks = node.getChildren("CodeMark");
+  if (marks.length < 2) {
+    return null;
+  }
+  const openLine = state.doc.lineAt(node.from);
+  const hasLeadingBom = openLine.from === 0 && state.sliceDoc(0, 1) === "\uFEFF";
+  const fenceStart = openLine.from + (hasLeadingBom ? 1 : 0);
+  if (node.from !== fenceStart && !(hasLeadingBom && node.from === 0)) {
+    return null;
+  }
+  const closeLine = state.doc.lineAt(marks[marks.length - 1].from);
+  const fenceText = state.sliceDoc(fenceStart, closeLine.to);
+  const body = fenceBodyRange(fenceText, 0, fenceText.length);
+  if (body === null) {
+    return null;
+  }
+  return { from: fenceStart + body.start, to: fenceStart + body.end };
+}
+
+function enclosingFencedCode(node: SyntaxNode | null): SyntaxNode | null {
+  let current = node;
+  while (current !== null) {
+    if (current.name === "FencedCode") {
+      return current;
+    }
+    current = current.parent;
+  }
+  return null;
+}
+
+/**
+ * Replaces the raw body of the fence hosted at `dom` in one isolated undoable CodeMirror
+ * transaction. Returns `false` if the editor is read-only, the widget is unmounted, the fence is
+ * not spliceable byte-exactly, or the current body no longer equals `expectedBody` (stale).
+ */
+export function rewriteFenceBody(
+  view: EditorView,
+  dom: HTMLElement,
+  expectedBody: string,
+  nextBody: string,
+): boolean {
+  if (view.state.readOnly) {
+    return false;
+  }
+  const container = dom.closest<HTMLElement>(".cm-fence-widget") ?? dom;
+  const mount = widgetMounts.get(container);
+  if (mount === undefined) {
+    return false;
+  }
+  let pos: number;
+  try {
+    pos = view.posAtDOM(container);
+  } catch {
+    return false;
+  }
+  const tree = syntaxTree(view.state);
+  let node: SyntaxNode | null = null;
+  if (mount.mode === "collapsed") {
+    const openLine = view.state.doc.lineAt(pos);
+    const searchPos =
+      openLine.from === 0 && view.state.sliceDoc(0, 1) === "\uFEFF" ? 1 : openLine.from;
+    const candidate = enclosingFencedCode(tree.resolveInner(searchPos, 1));
+    if (candidate !== null && view.state.doc.lineAt(candidate.from).from === pos) {
+      node = candidate;
+    }
+  } else {
+    const closeLine = view.state.doc.lineAt(pos);
+    const candidate = enclosingFencedCode(tree.resolveInner(closeLine.from, 1));
+    if (candidate !== null) {
+      const marks = candidate.getChildren("CodeMark");
+      if (marks.length >= 2 && view.state.doc.lineAt(marks[marks.length - 1].from).to === pos) {
+        node = candidate;
+      }
+    }
+  }
+  if (node === null) {
+    return false;
+  }
+  const bodyRange = spliceableFenceBodyRange(view.state, node);
+  if (bodyRange === null) {
+    return false;
+  }
+  if (view.state.sliceDoc(bodyRange.from, bodyRange.to) !== expectedBody) {
+    return false;
+  }
+  const insert = nextBody === "" || nextBody.endsWith("\n") ? nextBody : `${nextBody}\n`;
+  view.dispatch({
+    changes: { from: bodyRange.from, to: bodyRange.to, insert },
+    annotations: isolateHistory.of("full"),
+  });
+  return true;
 }
 
 const SKIP_NODES = new Set([
@@ -368,8 +531,8 @@ const SKIP_NODES = new Set([
 ]);
 
 function buildDecorations(state: EditorState): DecorationSet {
-  const languageMap = state.facet(fencePreviewPlugins);
-  if (languageMap.size === 0) {
+  const pluginMap = state.facet(fencePreviewPlugins);
+  if (pluginMap.size === 0) {
     return Decoration.none;
   }
   const registry = state.facet(fenceWidgetRegistry);
@@ -395,10 +558,11 @@ function buildDecorations(state: EditorState): DecorationSet {
       if (token === undefined) {
         return false;
       }
-      const language = languageMap.get(token);
-      if (language === undefined) {
+      const resolved = pluginMap.get(token);
+      if (resolved === undefined) {
         return false;
       }
+      const { language, rewritesOwnFence } = resolved;
       // Preview also numbers a fence that its blockquote or list closes, so count before skipping.
       const ordinal = (ordinals.get(language) ?? 0) + 1;
       ordinals.set(language, ordinal);
@@ -415,6 +579,9 @@ function buildDecorations(state: EditorState): DecorationSet {
         .join("")
         .replace(/\r?\n$/, "");
 
+      const bodyRange = spliceableFenceBodyRange(state, node);
+      const body = bodyRange === null ? null : state.sliceDoc(bodyRange.from, bodyRange.to);
+
       const openLine = state.doc.lineAt(node.from);
       const closeLine = state.doc.lineAt(marks[marks.length - 1].from);
       const isTopLevel =
@@ -427,7 +594,15 @@ function buildDecorations(state: EditorState): DecorationSet {
       if (editing || !isTopLevel) {
         ranges.push(
           Decoration.widget({
-            widget: new FencePreviewWidget(language, source, "live", ordinal, registry),
+            widget: new FencePreviewWidget(
+              language,
+              source,
+              body,
+              "live",
+              ordinal,
+              rewritesOwnFence,
+              registry,
+            ),
             block: true,
             side: 1,
           }).range(closeLine.to),
@@ -435,7 +610,15 @@ function buildDecorations(state: EditorState): DecorationSet {
       } else {
         ranges.push(
           Decoration.replace({
-            widget: new FencePreviewWidget(language, source, "collapsed", ordinal, registry),
+            widget: new FencePreviewWidget(
+              language,
+              source,
+              body,
+              "collapsed",
+              ordinal,
+              rewritesOwnFence,
+              registry,
+            ),
             block: true,
           }).range(replaceFrom, replaceTo),
         );

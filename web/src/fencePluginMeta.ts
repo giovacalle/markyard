@@ -32,7 +32,7 @@ export const BUILT_IN_FENCE_META = {
   },
   kanban: {
     language: "kanban",
-    surfaces: ["preview"],
+    surfaces: ["preview", "live-preview"],
     capabilities: ["source", "rewrite-own-fence"],
   },
 } as const satisfies Record<string, FencePluginMeta>;

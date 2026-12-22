@@ -64,7 +64,7 @@ describe("resolveFencePlugin", () => {
       "source",
       "rewrite-own-fence",
     ]);
-    expect(resolveFencePlugin("kanban", "live-preview")).toBeUndefined();
+    expect(resolveFencePlugin("kanban", "live-preview")?.language).toBe("kanban");
     expect(FENCE_PLUGINS.map((plugin) => plugin.language)).toEqual(["mermaid", "query", "kanban"]);
   });
 });

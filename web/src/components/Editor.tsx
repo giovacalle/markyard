@@ -1208,6 +1208,7 @@ export function Editor({
             key={plugin.key ?? plugin.language}
             slot={slot}
             plugin={plugin}
+            view={viewRef.current}
             onContentChange={onSlotContentChange(slot.dom)}
           />,
           slot.dom,

@@ -1,4 +1,4 @@
-import { defaultKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, undo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { ensureSyntaxTree } from "@codemirror/language";
@@ -7,13 +7,13 @@ import { EditorView, keymap } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { matchCodeLanguage } from "./editorCodeLanguages";
 import type { FencePluginMeta } from "./fencePluginMeta";
-import { fencePreviews, FenceWidgetRegistry } from "./fencePreviews";
+import { fencePreviews, FenceWidgetRegistry, rewriteFenceBody } from "./fencePreviews";
 
 const boardMeta: FencePluginMeta = {
   language: "board",
   aliases: ["Kanbn"],
   surfaces: ["live-preview"],
-  capabilities: ["source"],
+  capabilities: ["source", "rewrite-own-fence"],
 };
 
 const diagramMeta: FencePluginMeta = {
@@ -41,6 +41,7 @@ function mountView(
   doc: string,
   cursor: number,
   plugins: readonly FencePluginMeta[] = [boardMeta, chartMeta],
+  extraExtensions: readonly import("@codemirror/state").Extension[] = [],
 ): {
   view: EditorView;
   registry: FenceWidgetRegistry;
@@ -52,11 +53,13 @@ function mountView(
     doc,
     selection: EditorSelection.cursor(cursor),
     extensions: [
+      history(),
       yamlFrontmatter({
         content: markdown({ base: markdownLanguage, codeLanguages: matchCodeLanguage }),
       }),
       fencePreviews(registry, plugins),
       keymap.of(defaultKeymap),
+      ...extraExtensions,
     ],
   });
   const view = new EditorView({ state, parent });
@@ -248,5 +251,111 @@ describe("fencePreviews generic CodeMirror extension", () => {
     expect(liveContainer?.classList.contains("cm-board-widget-live")).toBe(true);
     expect(liveContainer?.querySelector(".cm-fence-badge")?.textContent).toBe("Live preview");
     expect(liveContainer?.querySelector('button[aria-label="Edit board"]')).toBeNull();
+  });
+
+  it("exposes raw body on spliceable fences, rewrites in both collapsed and live modes in one undoable step, and rejects read-only, stale, or nested fences", () => {
+    const doc = ["Intro", "", "```board", "## Todo", "- One", "```", "", "Outro"].join("\n");
+    const { view, registry } = mountView(doc, 0, [boardMeta]);
+
+    const slot = registry.getSnapshot()[0];
+    expect(slot?.mode).toBe("collapsed");
+    expect(slot?.body).toBe("## Todo\n- One\n");
+
+    // Stale expectedBody is rejected without touching the doc.
+    expect(rewriteFenceBody(view, slot!.dom, "## Todo\n- Stale\n", "## Todo\n- Two\n")).toBe(false);
+    expect(view.state.doc.toString()).toBe(doc);
+
+    // Collapsed rewrite replaces only the body, normalizes missing trailing newline, and isolates history.
+    view.dispatch({ changes: { from: 0, to: 0, insert: "A " } });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    const beforeRewrite = view.state.doc.toString();
+    expect(rewriteFenceBody(view, slot!.dom, "## Todo\n- One\n", "## Todo\n- Two")).toBe(true);
+    expect(view.state.doc.toString()).toBe(
+      ["A Intro", "", "```board", "## Todo", "- Two", "```", "", "Outro"].join("\n"),
+    );
+    // One undo reverts only the rewrite, keeping the earlier unrelated edit intact.
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(beforeRewrite);
+
+    // Live mode rewrite (cursor inside the fence).
+    ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    view.dispatch({
+      selection: EditorSelection.cursor(view.state.doc.toString().indexOf("- One")),
+    });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    const liveSlot = registry.getSnapshot()[0];
+    expect(liveSlot?.mode).toBe("live");
+    expect(liveSlot?.body).toBe("## Todo\n- One\n");
+    expect(rewriteFenceBody(view, liveSlot!.dom, "## Todo\n- One\n", "## Todo\n- Three\n")).toBe(
+      true,
+    );
+    expect(view.state.doc.toString()).toBe(
+      ["A Intro", "", "```board", "## Todo", "- Three", "```", "", "Outro"].join("\n"),
+    );
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(beforeRewrite);
+  });
+
+  it("rejects rewrites when EditorState.readOnly is true and omits body for blockquoted or indented fences", () => {
+    const doc = [
+      "Intro",
+      "",
+      "```board",
+      "- One",
+      "```",
+      "",
+      "> ```board",
+      "> - Quoted",
+      "> ```",
+      "",
+      "  ```board",
+      "  - Indented",
+      "  ```",
+    ].join("\n");
+    const { view, registry } = mountView(doc, 0, [boardMeta], [EditorState.readOnly.of(true)]);
+
+    const slots = registry.getSnapshot();
+    expect(slots).toHaveLength(3);
+    expect(slots[0]?.body).toBe("- One\n");
+    expect(slots[1]?.body).toBeNull();
+    expect(slots[2]?.body).toBeNull();
+
+    expect(rewriteFenceBody(view, slots[0]!.dom, "- One\n", "- Two\n")).toBe(false);
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
+  it("prevents default mousedown on interactive fence body controls without blocking inputs or read-only plugins", () => {
+    const doc = ["Intro", "", "```board", "- One", "```", "", "```diagram", "A-->B", "```"].join(
+      "\n",
+    );
+    const { registry } = mountView(doc, 0, [boardMeta, diagramMeta]);
+    const [boardSlot, diagramSlot] = registry.getSnapshot();
+    expect(boardSlot?.language).toBe("board");
+    expect(diagramSlot?.language).toBe("diagram");
+
+    const card = document.createElement("div");
+    const input = document.createElement("input");
+    boardSlot!.dom.append(card, input);
+
+    const cardDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    card.dispatchEvent(cardDown);
+    expect(cardDown.defaultPrevented).toBe(true);
+    expect(registry.getSnapshot()[0]?.mode).toBe("collapsed");
+
+    const inputDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    input.dispatchEvent(inputDown);
+    expect(inputDown.defaultPrevented).toBe(false);
+    expect(registry.getSnapshot()[0]?.mode).toBe("collapsed");
+
+    // Stop propagation after the widget body listener so CodeMirror's own mousedown handler doesn't run:
+    // a non-rewrite plugin's body listener must not prevent default.
+    const diagramChild = document.createElement("div");
+    diagramSlot!.dom.append(diagramChild);
+    diagramSlot!.dom.addEventListener("mousedown", (event) => event.stopPropagation(), {
+      once: true,
+    });
+    const diagramDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    diagramChild.dispatchEvent(diagramDown);
+    expect(diagramDown.defaultPrevented).toBe(false);
   });
 });

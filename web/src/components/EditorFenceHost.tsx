@@ -1,5 +1,6 @@
-import { type ReactNode, useLayoutEffect } from "react";
-import type { FenceWidgetSlot } from "../fencePreviews";
+import type { EditorView } from "@codemirror/view";
+import { type ReactNode, useLayoutEffect, useMemo } from "react";
+import { type FenceWidgetSlot, rewriteFenceBody } from "../fencePreviews";
 import { type FencePlugin, FencePluginError, useFenceRenderer } from "./fencePlugins";
 
 /**
@@ -10,11 +11,13 @@ import { type FencePlugin, FencePluginError, useFenceRenderer } from "./fencePlu
 export function EditorFenceHost({
   slot,
   plugin,
+  view,
   fallback,
   onContentChange,
 }: {
   slot: FenceWidgetSlot;
   plugin: FencePlugin;
+  view?: EditorView | null;
   fallback?: ReactNode;
   onContentChange?: () => void;
 }) {
@@ -25,6 +28,21 @@ export function EditorFenceHost({
       onContentChange?.();
     }
   }, [Renderer, failed, slot.source, onContentChange]);
+
+  const body = slot.body;
+  const canRewrite =
+    plugin.capabilities.includes("rewrite-own-fence") &&
+    body !== null &&
+    view != null &&
+    !view.state.readOnly;
+
+  const rewrite = useMemo(
+    () =>
+      canRewrite && view != null && body !== null
+        ? (nextSource: string) => rewriteFenceBody(view, slot.dom, body, nextSource)
+        : undefined,
+    [canRewrite, view, slot.dom, body],
+  );
 
   const fallbackNode = fallback ?? (
     <pre className="cm-fence-fallback">
@@ -43,9 +61,10 @@ export function EditorFenceHost({
 
   return (
     <Renderer
-      source={slot.source}
+      source={canRewrite && body !== null ? body : slot.source}
       ordinal={slot.ordinal}
       fallback={fallbackNode}
+      rewrite={rewrite}
       onContentChange={onContentChange}
     />
   );
