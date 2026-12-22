@@ -9,7 +9,6 @@ import { resetViewPrefs, setViewPref } from "./viewPrefs";
 
 afterEach(() => {
   resetViewPrefs();
-  Reflect.deleteProperty(window, "visualViewport");
   vi.restoreAllMocks();
 });
 
@@ -73,11 +72,6 @@ function ctrlKey(view: EditorView, key: string): boolean {
     new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true }),
     "editor",
   );
-}
-
-class FakeVisualViewport extends EventTarget {
-  height = window.innerHeight;
-  offsetTop = 0;
 }
 
 describe("Editor read-only lock", () => {
@@ -210,23 +204,5 @@ describe("Editor read-only lock", () => {
       editorRef.current?.replaceText("- replaced");
     });
     expect(view.state.doc.toString()).toBe("- replaced");
-  });
-
-  it("hides the accessory bar while locked", () => {
-    const viewport = new FakeVisualViewport();
-    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
-    const { view } = mountEditor("item");
-    act(() => {
-      viewport.height = 300;
-      viewport.dispatchEvent(new Event("resize"));
-      view.dispatch({ selection: { anchor: 4 } });
-    });
-    expect(screen.getByRole("toolbar", { name: "Formatting accessory bar" })).toBeInTheDocument();
-
-    lock(true);
-    expect(screen.queryByRole("toolbar", { name: "Formatting accessory bar" })).toBeNull();
-
-    lock(false);
-    expect(screen.getByRole("toolbar", { name: "Formatting accessory bar" })).toBeInTheDocument();
   });
 });

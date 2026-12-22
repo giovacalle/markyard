@@ -84,7 +84,9 @@ describe("editor-only note view", () => {
       return found;
     });
     expect(within(editor).getByRole("button", { name: "Edit raw YAML" })).toBeInTheDocument();
-    expect(within(editor).getByRole("button", { name: "Show formatting toolbar" })).toBeVisible();
+    expect(
+      await within(editor).findByRole("toolbar", { name: "Markdown formatting" }),
+    ).toBeInTheDocument();
 
     const lockToggle = within(editor).getByRole("button", { name: "Read-only mode" });
     fireEvent.mouseDown(lockToggle);
@@ -95,7 +97,6 @@ describe("editor-only note view", () => {
     expect(findView(locked)).toBe(view);
     expect(view.state.readOnly).toBe(true);
     expect(within(locked).getByText("Read-only")).toBeInTheDocument();
-    expect(within(locked).queryByRole("button", { name: "Show formatting toolbar" })).toBeNull();
     expect(within(locked).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
     // Properties render read-only: no YAML toggle, no add or delete controls.
     const properties = within(locked).getByRole("group", { name: "Properties" });
