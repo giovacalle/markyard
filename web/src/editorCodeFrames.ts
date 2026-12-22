@@ -124,20 +124,20 @@ const codeFrameRule: ConcealRule = {
 };
 
 const EDITOR_CODE_FRAMES_THEME = EditorView.theme({
-  ".cm-line.cm-md-codeblock": {
+  ".cm-md-codeblock": {
     backgroundColor: "var(--cm-code-bg, #f5f5f5)",
     borderLeft: "1px solid var(--cm-widget-border, #d4d4d4)",
     borderRight: "1px solid var(--cm-widget-border, #d4d4d4)",
     paddingLeft: "0.75rem",
     paddingRight: "0.75rem",
   },
-  ".cm-line.cm-md-codeblock-begin": {
+  ".cm-md-codeblock-begin": {
     borderTop: "1px solid var(--cm-widget-border, #d4d4d4)",
     borderTopLeftRadius: "0.5rem",
     borderTopRightRadius: "0.5rem",
     paddingTop: "0.25rem",
   },
-  ".cm-line.cm-md-codeblock-end": {
+  ".cm-md-codeblock-end": {
     borderBottom: "1px solid var(--cm-widget-border, #d4d4d4)",
     borderBottomLeftRadius: "0.5rem",
     borderBottomRightRadius: "0.5rem",

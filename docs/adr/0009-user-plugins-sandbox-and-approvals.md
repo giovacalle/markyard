@@ -8,7 +8,7 @@ status: accepted
 
 ## Scope
 
-User plugins in v1 are **fence renderers** (`kind: fence`) rendered on the `preview` surface only, with two capabilities: `source` (read the fence body) and `rewrite-own-fence` (propose a replacement body for the plugin's own fence, validated and saved by the host per ADR 0006). `vault-read`, `live-preview`, palette commands, and lifecycle hooks are out of scope for this ADR. Amended December 2026 (#196): approved user plugins also render live inside the editor regardless of manifest `surfaces`; see [ADR 0010](0010-fence-plugins-render-live-in-the-editor.md).
+User plugins in v1 are **fence renderers** (`kind: fence`) rendered on the `preview` surface only, with two capabilities: `source` (read the fence body) and `rewrite-own-fence` (propose a replacement body for the plugin's own fence, validated and saved by the host per ADR 0006). `vault-read`, `live-preview`, palette commands, and lifecycle hooks are out of scope for this ADR. Amended December 2026 (#196): approved user plugins also render live inside the editor regardless of manifest `surfaces`; see [ADR 0010](0010-fence-plugins-render-live-in-the-editor.md). Amended December 2026 (#202): the separate Preview view has been removed, so approved user plugins render only in the editor while `surfaces: ["preview"]` remains accepted for compatibility; see [ADR 0011](0011-editor-is-the-only-note-view.md).
 
 ## Sandbox page and CSP
 

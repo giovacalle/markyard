@@ -215,11 +215,13 @@ describe("shared constructable sheet and shadow roots", () => {
 
   it("lets unlayered user rules beat layered app rules without !important", () => {
     const appSheet = new CSSStyleSheet();
-    appSheet.replaceSync("@layer components { .markdown-preview h1 { color: rgb(0, 0, 255); } }");
+    appSheet.replaceSync(
+      '@layer components { [data-region="editor"] h1 { color: rgb(0, 0, 255); } }',
+    );
     document.adoptedStyleSheets = [appSheet];
 
     const container = document.createElement("div");
-    container.className = "markdown-preview";
+    container.setAttribute("data-region", "editor");
     const heading = document.createElement("h1");
     heading.textContent = "Title";
     container.append(heading);
@@ -227,7 +229,7 @@ describe("shared constructable sheet and shadow roots", () => {
 
     try {
       expect(getComputedStyle(heading).color).toBe("rgb(0, 0, 255)");
-      setCustomCss(".markdown-preview h1 { color: rgb(255, 0, 0); }");
+      setCustomCss('[data-region="editor"] h1 { color: rgb(255, 0, 0); }');
       expect(getComputedStyle(heading).color).toBe("rgb(255, 0, 0)");
     } finally {
       container.remove();
@@ -420,7 +422,7 @@ describe("custom CSS cache generation fencing", () => {
 describe("custom CSS live loading, updates, offline safety and vault switches", () => {
   it("loads _styles/look.md, updates live after editing and saving, creates no style elements, and keeps the sheet across an unmount", async () => {
     const nonUiSdkStyleCountBefore = document.querySelectorAll('style:not([id^="ui-sdk-"])').length;
-    let savedText = "```css\n.markdown-preview h1 { color: rgb(255, 0, 0); }\n```";
+    let savedText = "```css\n.cm-editor .cm-md-h1 { color: rgb(255, 0, 0); }\n```";
 
     server.use(
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
@@ -450,7 +452,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     );
     expect(
       Array.from(document.querySelectorAll("style"), (el) => el.textContent ?? "").join("\n"),
-    ).not.toContain("markdown-preview");
+    ).not.toContain("cm-md-h1");
 
     // Open _styles/look.md, edit it, and save through Editor + SyncQueue.
     fireEvent.click(await screen.findByRole("treeitem", { name: /_styles/ }));
@@ -465,7 +467,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
         changes: {
           from: 0,
           to: view.state.doc.length,
-          insert: "```css\n.markdown-preview h1 { color: rgb(0, 128, 0); }\n```",
+          insert: "```css\n.cm-editor .cm-md-h1 { color: rgb(0, 128, 0); }\n```",
         },
       });
     });
@@ -480,7 +482,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     );
     expect(
       Array.from(document.querySelectorAll("style"), (el) => el.textContent ?? "").join("\n"),
-    ).not.toContain("markdown-preview");
+    ).not.toContain("cm-md-h1");
 
     // A StrictMode-style unmount must not wipe applied CSS; sign-out and account switch clear it.
     unmount();

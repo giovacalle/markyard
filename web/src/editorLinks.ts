@@ -809,7 +809,7 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     outline: "2px solid var(--markyard-accent, var(--cm-link, #2563eb))",
     outlineOffset: "2px",
   },
-  ".cm-md-wikilink, .cm-md-wikilink-slot .wikilink, .cm-md-link-slot .wikilink": {
+  ".cm-md-wikilink, :where(.cm-md-wikilink-slot, .cm-md-link-slot) .wikilink": {
     color: "var(--markyard-accent, var(--cm-link, #2563eb))",
     textDecoration: "underline",
     textUnderlineOffset: "2px",
@@ -818,12 +818,12 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     cursor: "pointer",
     borderRadius: "0.125rem",
   },
-  ".cm-md-wikilink:focus-visible, .cm-md-wikilink-slot .wikilink:focus-visible, .cm-md-link-slot .wikilink:focus-visible":
+  ".cm-md-wikilink:focus-visible, :where(.cm-md-wikilink-slot, .cm-md-link-slot) .wikilink:focus-visible":
     {
       outline: "2px solid var(--markyard-accent, var(--cm-link, #2563eb))",
       outlineOffset: "2px",
     },
-  ".cm-md-wikilink-unresolved, .cm-md-wikilink-slot .wikilink-unresolved, .cm-md-link-slot .wikilink-unresolved":
+  ".cm-md-wikilink-unresolved, :where(.cm-md-wikilink-slot, .cm-md-link-slot) .wikilink-unresolved":
     {
       appearance: "none",
       backgroundColor: "transparent",
@@ -837,10 +837,10 @@ const EDITOR_LINKS_THEME = EditorView.theme({
       color: "var(--cm-muted, #737373)",
       textDecoration: "none",
     },
-  ".cm-md-wikilink-slot button.wikilink-unresolved": {
+  ":where(.cm-md-wikilink-slot button).wikilink-unresolved": {
     cursor: "pointer",
   },
-  ".cm-md-wikilink-slot button.wikilink-unresolved:hover": {
+  ":where(.cm-md-wikilink-slot button).wikilink-unresolved:hover": {
     color: "var(--cm-fg, #171717)",
     borderBottomColor: "var(--cm-fg, #171717)",
   },
@@ -848,7 +848,7 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     margin: "0.25rem 0",
     whiteSpace: "normal",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark": {
     display: "flex",
     minHeight: "6rem",
     overflow: "hidden",
@@ -861,16 +861,16 @@ const EDITOR_LINKS_THEME = EditorView.theme({
       'var(--markyard-font-ui, var(--default-font-family, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif))',
     transition: "border-color 150ms ease, background-color 150ms ease",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark:hover": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark:hover": {
     borderColor: "var(--cm-widget-border, #d4d4d4)",
     backgroundColor:
       "color-mix(in srgb, var(--cm-code-bg, #f5f5f5) 55%, var(--cm-popup-bg, #ffffff))",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark:focus-visible": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark:focus-visible": {
     outline: "2px solid var(--markyard-accent, var(--cm-link, #2563eb))",
     outlineOffset: "2px",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark-body": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-body": {
     display: "flex",
     minWidth: "0",
     flex: "1 1 0%",
@@ -878,7 +878,7 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     gap: "0.25rem",
     padding: "0.75rem",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark-title": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-title": {
     display: "-webkit-box",
     WebkitLineClamp: "2",
     WebkitBoxOrient: "vertical",
@@ -888,7 +888,7 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     fontWeight: "600",
     color: "var(--cm-fg, #171717)",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark-desc": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-desc": {
     display: "-webkit-box",
     WebkitLineClamp: "2",
     WebkitBoxOrient: "vertical",
@@ -897,11 +897,11 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     lineHeight: "1.375",
     color: "var(--cm-quote, #525252)",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark-meta": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-meta": {
     marginTop: "auto",
     paddingTop: "0.25rem",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark-site": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-site": {
     display: "flex",
     minWidth: "0",
     alignItems: "center",
@@ -910,18 +910,19 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     lineHeight: "1rem",
     color: "var(--cm-muted, #737373)",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark-site svg, .cm-md-bookmark-slot .cm-md-bookmark-site img": {
-    width: "0.875rem",
-    height: "0.875rem",
-    flexShrink: "0",
-    borderRadius: "0.125rem",
-  },
-  ".cm-md-bookmark-slot .cm-md-bookmark-site-label": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-site svg, :where(.cm-md-bookmark-slot) .cm-md-bookmark-site img":
+    {
+      width: "0.875rem",
+      height: "0.875rem",
+      flexShrink: "0",
+      borderRadius: "0.125rem",
+    },
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-site-label": {
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
-  ".cm-md-bookmark-slot .cm-md-bookmark-image": {
+  ":where(.cm-md-bookmark-slot) .cm-md-bookmark-image": {
     width: "7rem",
     flexShrink: "0",
     borderLeft: "1px solid var(--cm-popup-border, #e5e5e5)",
@@ -929,7 +930,7 @@ const EDITOR_LINKS_THEME = EditorView.theme({
     objectFit: "cover",
   },
   "@media (min-width: 640px)": {
-    ".cm-md-bookmark-slot .cm-md-bookmark-image": {
+    ":where(.cm-md-bookmark-slot) .cm-md-bookmark-image": {
       width: "10rem",
     },
   },

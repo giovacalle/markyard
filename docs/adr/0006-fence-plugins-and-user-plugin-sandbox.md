@@ -8,7 +8,7 @@ Notes render two kinds of live fenced blocks, ` ```mermaid ` diagrams and ` ```q
 
 ## Decision
 
-- **Internal registry.** Preview dispatches every fenced code block through a typed registry (`web/src/components/fencePlugins.tsx`). An entry declares its language and optional aliases (matched case-insensitively), the surfaces it renders on (`preview`, `live-preview` for the Edit-mode live preview), its capabilities, and a lazy loader for its renderer. Unknown languages render as the plain code block. Amended December 2026 (#196): fence plugins also render live in the editor; see [ADR 0010](0010-fence-plugins-render-live-in-the-editor.md).
+- **Internal registry.** Preview dispatches every fenced code block through a typed registry (`web/src/components/fencePlugins.tsx`). An entry declares its language and optional aliases (matched case-insensitively), the surfaces it renders on (`preview`, `live-preview` for the Edit-mode live preview), its capabilities, and a lazy loader for its renderer. Unknown languages render as the plain code block. Amended December 2026 (#196): fence plugins also render live in the editor; see [ADR 0010](0010-fence-plugins-render-live-in-the-editor.md). Amended December 2026 (#202): the separate Preview renderer has been removed and the editor is the only note view; see [ADR 0011](0011-editor-is-the-only-note-view.md).
 - **Capabilities** are explicit and minimal:
   - `source`: the fence text. Every plugin has it.
   - `vault-read`: cached vault documents. The host mounts the vault-documents provider only when the note has a fence of such a plugin.

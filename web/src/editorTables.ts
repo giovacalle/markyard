@@ -717,13 +717,13 @@ const EDITOR_TABLES_THEME = EditorView.theme({
     borderRadius: "0.25rem",
     padding: "0.1em 0.3em",
   },
-  ".cm-md-table a, .cm-md-table .wikilink": {
+  ":where(.cm-md-table) a, :where(.cm-md-table) .wikilink": {
     color: "var(--markyard-accent, var(--cm-link, #2563eb))",
     textDecoration: "underline",
     textUnderlineOffset: "2px",
     cursor: "pointer",
   },
-  ".cm-md-table .wikilink-unresolved": {
+  ":where(.cm-md-table) .wikilink-unresolved": {
     appearance: "none",
     backgroundColor: "transparent",
     border: "none",

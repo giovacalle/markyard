@@ -138,6 +138,29 @@ const atxHeadingRule: ConcealRule = {
   },
 };
 
+const SETEXT_HEADING_NODES = ["SetextHeading1", "SetextHeading2"] as const;
+
+const setextHeadingRule: ConcealRule = {
+  nodes: SETEXT_HEADING_NODES,
+  decorate(node, ctx) {
+    const level = node.name.slice("SetextHeading".length);
+    const mark = node.getChild("HeaderMark");
+    const underlineLineFrom = mark !== null ? ctx.state.doc.lineAt(mark.from).from : node.to + 1;
+    const start = Math.max(node.from, ctx.visibleFrom);
+    const end = Math.min(node.to, ctx.visibleTo);
+    for (let pos = start; pos <= end;) {
+      const line = ctx.state.doc.lineAt(pos);
+      if (line.from < underlineLineFrom) {
+        ctx.line(line.from, { class: `cm-md-heading cm-md-h${level}` });
+      }
+      if (line.to >= end || line.to >= ctx.state.doc.length) {
+        break;
+      }
+      pos = line.to + 1;
+    }
+  },
+};
+
 const emphasisRule: ConcealRule = {
   nodes: ["Emphasis", "StrongEmphasis"],
   decorate(node, ctx) {
@@ -228,6 +251,7 @@ const rawHtmlRule: ConcealRule = {
 
 const BUILTIN_RULES: readonly ConcealRule[] = [
   atxHeadingRule,
+  setextHeadingRule,
   emphasisRule,
   strikethroughRule,
   inlineCodeRule,
@@ -365,10 +389,30 @@ const concealPlugin = ViewPlugin.fromClass(
 );
 
 const CONCEAL_THEME = EditorView.theme({
-  ".cm-line.cm-md-blockquote": {
+  ".cm-md-heading": {
+    fontWeight: "600",
+    color: "var(--cm-heading, #0a0a0a)",
+  },
+  ".cm-md-h1": {
+    fontSize: "1.6em",
+    fontWeight: "700",
+    lineHeight: "1.3",
+  },
+  ".cm-md-h2": {
+    fontSize: "1.35em",
+    fontWeight: "700",
+    lineHeight: "1.35",
+  },
+  ".cm-md-h3": {
+    fontSize: "1.15em",
+    fontWeight: "600",
+    lineHeight: "1.4",
+  },
+  ".cm-md-blockquote": {
     borderLeft: "2px solid var(--cm-widget-border, #d4d4d4)",
     paddingLeft: "0.75rem",
     color: "var(--cm-quote, #525252)",
+    fontStyle: "italic",
   },
   ".cm-md-hr": {
     display: "inline-block",
@@ -379,7 +423,7 @@ const CONCEAL_THEME = EditorView.theme({
     margin: "0.5em 0",
     cursor: "pointer",
   },
-  ".cm-md-html, .cm-md-html *": {
+  ".cm-md-html, :where(.cm-md-html) *": {
     color: "var(--cm-muted, #737373)",
   },
 });

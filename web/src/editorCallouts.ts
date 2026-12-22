@@ -183,47 +183,48 @@ const calloutRule: ConcealRule = {
 };
 
 const EDITOR_CALLOUTS_THEME = EditorView.theme({
-  ".cm-line.cm-md-callout": {
+  ".cm-md-callout": {
     borderLeft: "4px solid var(--cm-callout-border, #3b82f6)",
     backgroundColor: "var(--cm-callout-bg, #eff6ff)",
     paddingLeft: "1rem",
     paddingRight: "1rem",
     color: "var(--cm-fg, #171717)",
+    fontStyle: "normal",
   },
-  ".cm-line.cm-md-callout-first": {
+  ".cm-md-callout-first": {
     paddingTop: "0.75rem",
     borderTopLeftRadius: "0.5rem",
     borderTopRightRadius: "0.5rem",
   },
-  ".cm-line.cm-md-callout-first:not(.cm-md-callout-last)": {
+  ".cm-md-callout-first:where(:not(.cm-md-callout-last))": {
     paddingBottom: "0.25rem",
   },
-  ".cm-line.cm-md-callout-last": {
+  ".cm-md-callout-last": {
     paddingBottom: "0.75rem",
     borderBottomLeftRadius: "0.5rem",
     borderBottomRightRadius: "0.5rem",
   },
-  ".cm-line.cm-md-callout-note": {
+  ".cm-md-callout-note": {
     "--cm-callout-border": "var(--cm-callout-note-border, #3b82f6)",
     "--cm-callout-bg": "var(--cm-callout-note-bg, #eff6ff)",
     "--cm-callout-title": "var(--cm-callout-note-title, #1d4ed8)",
   },
-  ".cm-line.cm-md-callout-tip": {
+  ".cm-md-callout-tip": {
     "--cm-callout-border": "var(--cm-callout-tip-border, #10b981)",
     "--cm-callout-bg": "var(--cm-callout-tip-bg, #ecfdf5)",
     "--cm-callout-title": "var(--cm-callout-tip-title, #047857)",
   },
-  ".cm-line.cm-md-callout-important": {
+  ".cm-md-callout-important": {
     "--cm-callout-border": "var(--cm-callout-important-border, #8b5cf6)",
     "--cm-callout-bg": "var(--cm-callout-important-bg, #f5f3ff)",
     "--cm-callout-title": "var(--cm-callout-important-title, #6d28d9)",
   },
-  ".cm-line.cm-md-callout-warning": {
+  ".cm-md-callout-warning": {
     "--cm-callout-border": "var(--cm-callout-warning-border, #f59e0b)",
     "--cm-callout-bg": "var(--cm-callout-warning-bg, #fffbeb)",
     "--cm-callout-title": "var(--cm-callout-warning-title, #92400e)",
   },
-  ".cm-line.cm-md-callout-caution": {
+  ".cm-md-callout-caution": {
     "--cm-callout-border": "var(--cm-callout-caution-border, #ef4444)",
     "--cm-callout-bg": "var(--cm-callout-caution-bg, #fef2f2)",
     "--cm-callout-title": "var(--cm-callout-caution-title, #b91c1c)",

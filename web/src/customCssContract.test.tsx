@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { ensureSyntaxTree } from "@codemirror/language";
+import { EditorSelection } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -10,6 +13,8 @@ import { AttachmentsPanel } from "./components/AttachmentsView";
 import { Editor } from "./components/Editor";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { TasksPanel } from "./components/TasksView";
+import { setCustomCss } from "./customCss";
+import { PkmContext, type PkmApi } from "./pkm";
 import type { VaultDocument } from "./vaultDocuments";
 
 const DOCUMENTED_VARIABLES = [
@@ -27,13 +32,51 @@ const DOCUMENTED_VARIABLES = [
 const DOCUMENTED_REGIONS = [
   "sidebar",
   "note-header",
-  "preview",
   "editor",
   "info-drawer",
   "tasks",
   "attachments",
   "palette",
   "settings",
+] as const;
+
+const DOCUMENTED_EDITOR_CLASSES = [
+  ".cm-md-heading",
+  ".cm-md-h1",
+  ".cm-md-h2",
+  ".cm-md-h3",
+  ".cm-md-h4",
+  ".cm-md-h5",
+  ".cm-md-h6",
+  ".cm-md-blockquote",
+  ".cm-md-hr",
+  ".cm-md-link",
+  ".cm-md-wikilink",
+  ".cm-md-wikilink-unresolved",
+  ".cm-md-bookmark",
+  ".cm-md-task",
+  ".cm-md-math",
+  ".cm-md-math-inline",
+  ".cm-md-math-block",
+  ".cm-md-callout",
+  ".cm-md-callout-note",
+  ".cm-md-callout-tip",
+  ".cm-md-callout-important",
+  ".cm-md-callout-warning",
+  ".cm-md-callout-caution",
+  ".cm-md-callout-title",
+  ".cm-md-table-wrap",
+  ".cm-md-table",
+  ".cm-md-codeblock",
+  ".cm-md-codeblock-begin",
+  ".cm-md-codeblock-end",
+  ".cm-md-codeblock-header",
+  ".cm-md-codeblock-language",
+  ".cm-md-codeblock-copy",
+  ".cm-md-footnote-ref",
+  ".cm-md-footnote-def",
+  ".cm-md-footnote-backref",
+  ".cm-md-html",
 ] as const;
 
 const RAW_SOURCES = import.meta.glob<string>(
@@ -93,6 +136,65 @@ function shadowCssText(shadowRoot: ShadowRoot | null): string {
   return `${sheetText}\n${tagText}`;
 }
 
+async function mountEditorAndSettle(
+  initialText: string,
+  cursorNeedle: string,
+): Promise<{ shadow: ShadowRoot; view: EditorView }> {
+  const pkm: PkmApi = {
+    notes: [
+      { id: "doc-id", name: "Contract.md", folderId: "root-id", path: [], modifiedTime: MODIFIED },
+      { id: "other-id", name: "Other.md", folderId: "root-id", path: [], modifiedTime: MODIFIED },
+    ],
+    currentFileId: "doc-id",
+    vaultPinned: false,
+    openNote: vi.fn(),
+    createNote: vi.fn(),
+    loadTemplates: async () => [],
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <PkmContext.Provider value={pkm}>
+        <Editor initialText={initialText} onChange={vi.fn()} />
+      </PkmContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  const host = screen.getByTestId("editor-host");
+  const view = await waitFor(() => {
+    const textbox = host.shadowRoot?.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Note text"]',
+    );
+    const found = textbox ? EditorView.findFromDOM(textbox) : null;
+    if (found === null) {
+      throw new Error("EditorView not mounted");
+    }
+    return found;
+  });
+
+  act(() => {
+    ensureSyntaxTree(view.state, view.state.doc.length, 5000);
+    const pos = view.state.doc.toString().indexOf(cursorNeedle);
+    if (pos >= 0) {
+      view.dispatch({ selection: EditorSelection.cursor(pos) });
+    } else {
+      view.dispatch({});
+    }
+  });
+
+  return { shadow: host.shadowRoot!, view };
+}
+
+function findTextElement(container: Element, needle: string): HTMLElement {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node.textContent?.includes(needle) && node.parentElement !== null) {
+      return node.parentElement;
+    }
+  }
+  throw new Error(`Text "${needle}" not found inside ${container.className}`);
+}
+
 const server = setupServer();
 
 beforeAll(() => {
@@ -142,6 +244,227 @@ function openNote(
   return screen.findByRole("region", { name: "Editor" });
 }
 
+describe("Custom CSS contract — editor classes and specificity (#213)", () => {
+  it("user CSS on .cm-md-h1 beats the editor theme", async () => {
+    const { shadow } = await mountEditorAndSettle("# Heading 1\n\nBody line", "Body line");
+
+    const h1Line = shadow.querySelector<HTMLElement>(".cm-md-h1");
+    expect(h1Line).not.toBeNull();
+    expect(h1Line).toHaveClass("cm-md-heading");
+
+    setCustomCss(".cm-editor .cm-md-h1 { color: rgb(255, 0, 0); font-size: 32px; }");
+
+    const textEl = findTextElement(h1Line!, "Heading 1");
+    expect(getComputedStyle(h1Line!).color).toBe("rgb(255, 0, 0)");
+    expect(getComputedStyle(h1Line!).fontSize).toBe("32px");
+    expect(getComputedStyle(textEl).color).toBe("rgb(255, 0, 0)");
+    expect(getComputedStyle(textEl).fontSize).toBe("32px");
+  });
+
+  it("emits every documented .cm-md-* class and lets .cm-editor .cm-md-* user rules beat the editor theme", async () => {
+    const doc = [
+      "# H1",
+      "## H2",
+      "### H3",
+      "#### H4",
+      "##### H5",
+      "###### H6",
+      "> Plain quote",
+      "---",
+      "See [Ext](https://example.com) and [[Other]] and [[Missing]].",
+      "- [ ] Task item",
+      "Inline math $x^2$ and <span>raw</span>",
+      "$$",
+      "y = mx + b",
+      "$$",
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "```js",
+      "const n = 1;",
+      "```",
+      "Text with footnote[^fn].",
+      "[^fn]: Footnote body",
+      "Cursor anchor",
+    ].join("\n");
+
+    const { shadow } = await mountEditorAndSettle(doc, "Cursor anchor");
+
+    for (const selector of [
+      ".cm-md-heading",
+      ".cm-md-h1",
+      ".cm-md-h2",
+      ".cm-md-h3",
+      ".cm-md-h4",
+      ".cm-md-h5",
+      ".cm-md-h6",
+      ".cm-md-blockquote",
+      ".cm-md-hr",
+      ".cm-md-link",
+      ".cm-md-wikilink",
+      ".cm-md-wikilink-unresolved",
+      ".cm-md-task",
+      ".cm-md-math",
+      ".cm-md-math-inline",
+      ".cm-md-math-block",
+      ".cm-md-table-wrap",
+      ".cm-md-table",
+      ".cm-md-codeblock",
+      ".cm-md-codeblock-begin",
+      ".cm-md-codeblock-end",
+      ".cm-md-codeblock-header",
+      ".cm-md-codeblock-language",
+      ".cm-md-codeblock-copy",
+      ".cm-md-footnote-ref",
+      ".cm-md-footnote-def",
+      ".cm-md-footnote-backref",
+      ".cm-md-html",
+    ]) {
+      expect(shadow.querySelector(selector), `Editor must render ${selector}`).not.toBeNull();
+    }
+
+    setCustomCss(
+      [
+        ".cm-editor .cm-md-blockquote { border-left-color: rgb(11, 22, 33); color: rgb(12, 23, 34); }",
+        ".cm-editor .cm-md-hr { border-top-color: rgb(21, 32, 43); }",
+        ".cm-editor .cm-md-link { color: rgb(31, 42, 53); }",
+        ".cm-editor .cm-md-wikilink { color: rgb(41, 52, 63); }",
+        ".cm-editor .cm-md-wikilink-unresolved { color: rgb(51, 62, 73); }",
+        ".cm-editor .cm-md-task { accent-color: rgb(71, 82, 93); }",
+        ".cm-editor .cm-md-math { color: rgb(81, 92, 103); }",
+        ".cm-editor .cm-md-table { border-color: rgb(121, 132, 143); }",
+        ".cm-editor .cm-md-table th { background-color: rgb(131, 142, 153); }",
+        ".cm-editor .cm-md-codeblock { background-color: rgb(141, 152, 163); }",
+        ".cm-editor .cm-md-codeblock-header { color: rgb(151, 162, 173); }",
+        ".cm-editor .cm-md-footnote-ref { color: rgb(161, 172, 183); }",
+        ".cm-editor .cm-md-footnote-def { border-left-color: rgb(171, 182, 193); }",
+        ".cm-editor .cm-md-html { color: rgb(181, 192, 203); }",
+      ].join("\n"),
+    );
+
+    const quoteLine = shadow.querySelector<HTMLElement>(".cm-md-blockquote")!;
+    expect(getComputedStyle(quoteLine).borderLeftColor).toBe("rgb(11, 22, 33)");
+    expect(getComputedStyle(findTextElement(quoteLine, "Plain quote")).color).toBe(
+      "rgb(12, 23, 34)",
+    );
+    expect(getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-hr")!).borderTopColor).toBe(
+      "rgb(21, 32, 43)",
+    );
+    expect(getComputedStyle(shadow.querySelector<HTMLElement>("a.cm-md-link")!).color).toBe(
+      "rgb(31, 42, 53)",
+    );
+    expect(
+      getComputedStyle(
+        shadow.querySelector<HTMLElement>(".cm-md-wikilink:not(.cm-md-wikilink-unresolved)")!,
+      ).color,
+    ).toBe("rgb(41, 52, 63)");
+    expect(
+      getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-wikilink-unresolved")!).color,
+    ).toBe("rgb(51, 62, 73)");
+    expect(
+      getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-task")!).getPropertyValue(
+        "accent-color",
+      ),
+    ).toBe("rgb(71, 82, 93)");
+    expect(getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-math")!).color).toBe(
+      "rgb(81, 92, 103)",
+    );
+    expect(getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-table")!).borderColor).toBe(
+      "rgb(121, 132, 143)",
+    );
+    expect(
+      getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-table th")!).backgroundColor,
+    ).toBe("rgb(131, 142, 153)");
+    expect(
+      getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-codeblock")!).backgroundColor,
+    ).toBe("rgb(141, 152, 163)");
+    expect(
+      getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-codeblock-header")!).color,
+    ).toBe("rgb(151, 162, 173)");
+    expect(getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-footnote-ref")!).color).toBe(
+      "rgb(161, 172, 183)",
+    );
+    expect(
+      getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-footnote-def")!).borderLeftColor,
+    ).toBe("rgb(171, 182, 193)");
+    expect(getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-html")!).color).toBe(
+      "rgb(181, 192, 203)",
+    );
+  });
+
+  it("emits every callout and bookmark .cm-md-* class and lets .cm-editor .cm-md-* user rules win", async () => {
+    server.use(
+      http.get("/api/link-preview", () =>
+        HttpResponse.json({
+          url: "https://bookmark.example/article",
+          finalUrl: "https://bookmark.example/article",
+          hostname: "bookmark.example",
+          title: "Bookmark Article",
+          description: "Card summary",
+          siteName: "bookmark.example",
+        }),
+      ),
+    );
+
+    const doc = [
+      "Intro",
+      "",
+      "https://bookmark.example/article",
+      "",
+      "> [!note] Note title",
+      "> Body",
+      "",
+      "> [!tip] Tip",
+      "",
+      "> [!important] Important",
+      "",
+      "> [!warning] Warning",
+      "",
+      "> [!caution] Caution",
+      "",
+      "Cursor anchor",
+    ].join("\n");
+
+    const { shadow } = await mountEditorAndSettle(doc, "Cursor anchor");
+
+    await waitFor(() => {
+      expect(shadow.querySelector(".cm-md-bookmark")).not.toBeNull();
+    });
+
+    for (const selector of [
+      ".cm-md-bookmark",
+      ".cm-md-callout",
+      ".cm-md-callout-note",
+      ".cm-md-callout-tip",
+      ".cm-md-callout-important",
+      ".cm-md-callout-warning",
+      ".cm-md-callout-caution",
+      ".cm-md-callout-title",
+    ]) {
+      expect(shadow.querySelector(selector), `Editor must render ${selector}`).not.toBeNull();
+    }
+
+    setCustomCss(
+      [
+        ".cm-editor .cm-md-bookmark { background-color: rgb(61, 72, 83); }",
+        ".cm-editor .cm-md-callout { background-color: rgb(91, 102, 113); }",
+        ".cm-editor .cm-md-callout-note { border-left-color: rgb(101, 112, 123); }",
+        ".cm-editor .cm-md-callout-title { color: rgb(111, 122, 133); }",
+      ].join("\n"),
+    );
+
+    expect(
+      getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-bookmark")!).backgroundColor,
+    ).toBe("rgb(61, 72, 83)");
+    const noteCallout = shadow.querySelector<HTMLElement>(".cm-md-callout-note")!;
+    expect(getComputedStyle(noteCallout).backgroundColor).toBe("rgb(91, 102, 113)");
+    expect(getComputedStyle(noteCallout).borderLeftColor).toBe("rgb(101, 112, 123)");
+    expect(getComputedStyle(shadow.querySelector<HTMLElement>(".cm-md-callout-title")!).color).toBe(
+      "rgb(111, 122, 133)",
+    );
+  });
+});
+
 describe("Custom CSS contract — source surface (C1a, C6, C7, C10)", () => {
   it("reads every documented --markyard-* variable without defining any on :root or components", () => {
     const scannedEntries: [string, string][] = [
@@ -154,9 +477,9 @@ describe("Custom CSS contract — source surface (C1a, C6, C7, C10)", () => {
 
     const css = sourceOf("./index.css");
     expect(extractCssBlock(css, "html")).toContain("var(--markyard-font-ui");
-    expect(extractCssBlock(css, ".markdown-preview a")).toContain("var(--markyard-accent");
-    expect(extractCssBlock(css, ".markdown-preview code")).toContain("var(--markyard-font-mono");
-    expect(extractCssBlock(css, ".markdown-preview pre")).toContain("var(--markyard-font-mono");
+    expect(extractCssBlock(css, ".inline-markdown a")).toContain("var(--markyard-accent");
+    expect(extractCssBlock(css, ".inline-markdown code")).toContain("var(--markyard-font-mono");
+    expect(css).not.toContain(".markdown-preview");
 
     const editor = sourceOf("./components/Editor.tsx");
     for (const variable of [
@@ -197,19 +520,11 @@ describe("Custom CSS contract — source surface (C1a, C6, C7, C10)", () => {
     expect(documentView).not.toContain('"preview"');
   });
 
-  it("routes preview body, wikilinks and html UI font through the documented variables", () => {
+  it("routes html UI font and inline-markdown tokens through the documented variables", () => {
     const css = sourceOf("./index.css");
 
-    const previewBlock = extractCssBlock(css, ".markdown-preview");
-    expect(previewBlock).toContain("var(--markyard-text-size");
-    expect(previewBlock).toContain("var(--markyard-font-text");
-    expect(previewBlock).toContain("var(--markyard-line-height");
-
-    const wikilinkBlock = extractCssBlock(css, ".markdown-preview .wikilink");
-    expect(wikilinkBlock).toContain("var(--markyard-accent");
-    expect(wikilinkBlock).not.toContain("text-blue-700");
-    expect(wikilinkBlock).not.toContain("dark:text-blue-300");
-
+    expect(extractCssBlock(css, ".inline-markdown a")).toContain("var(--markyard-accent");
+    expect(extractCssBlock(css, ".inline-markdown code")).toContain("var(--markyard-font-mono");
     expect(css).toContain("var(--markyard-font-ui, var(--default-font-family, ui-sans-serif");
   });
 
@@ -367,24 +682,31 @@ describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", ()
   });
 });
 
-describe("Custom CSS contract — documentation (C3, C5, C8, C9)", () => {
-  it("documents every variable, region, .dark mode, synced settings, ?nocss=1 recovery and README link", () => {
+describe("Custom CSS contract — documentation and ADR 0011 (#213)", () => {
+  it("documents every variable, region, editor class, .dark mode, migration table, synced settings, ?nocss=1 and README link", () => {
     const doc = readRepoDoc("docs/custom-css.md");
     const readme = readRepoDoc("README.md");
 
     expect(readme).toContain("docs/custom-css.md");
+    expect(readme).toContain("docs/adr/0011-editor-is-the-only-note-view.md");
 
     for (const variable of DOCUMENTED_VARIABLES) {
       expect(doc).toContain(variable);
     }
     for (const region of DOCUMENTED_REGIONS) {
-      expect(doc).toContain(region);
+      expect(doc).toContain(`[data-region="${region}"]`);
     }
+    for (const cls of DOCUMENTED_EDITOR_CLASSES) {
+      expect(doc, `docs/custom-css.md must document ${cls}`).toContain(cls);
+    }
+    expect(doc).toContain(".cm-editor .cm-md-");
     expect(doc).toContain(".dark");
     expect(doc).toContain('data-layout="borderless"');
     expect(doc).toMatch(/Cloud State/);
     expect(doc).toMatch(/off on every device/);
     expect(doc).toContain("?nocss=1");
+    expect(doc).toMatch(/^## Migrating from /m);
+    expect(doc).toContain(".markdown-preview");
   });
 
   it("documents CodeMirror and KaTeX specificity limits without unqualified any-specificity claims", () => {
@@ -403,13 +725,13 @@ describe("Custom CSS contract — documentation (C3, C5, C8, C9)", () => {
     }
   });
 
-  it("documents exact preview/note-header and info-drawer nesting on dedicated lines", () => {
+  it("documents exact editor/note-header and info-drawer nesting on dedicated lines", () => {
     const lines = readRepoDoc("docs/custom-css.md").split(/\r?\n/);
 
     expect(
       lines.some(
         (line) =>
-          line.includes('data-region="preview"') &&
+          line.includes('data-region="editor"') &&
           line.includes("note-header") &&
           !line.includes("info-drawer") &&
           /(contain|inside)/i.test(line),
@@ -424,5 +746,17 @@ describe("Custom CSS contract — documentation (C3, C5, C8, C9)", () => {
       }
       expect(line).not.toMatch(/not nested/i);
     }
+  });
+
+  it("records ADR 0011 as accepted, amending ADRs 0006, 0008, 0009 and 0010, without legacy preview selectors", () => {
+    const adr11 = readRepoDoc("docs/adr/0011-editor-is-the-only-note-view.md");
+
+    expect(adr11).toMatch(/^---\r?\nstatus:\s*accepted\r?\n---/);
+    expect(adr11).toContain("0006-fence-plugins-and-user-plugin-sandbox.md");
+    expect(adr11).toContain("0008-attachment-references-are-relative-paths.md");
+    expect(adr11).toContain("0009-user-plugins-sandbox-and-approvals.md");
+    expect(adr11).toContain("0010-fence-plugins-render-live-in-the-editor.md");
+    expect(adr11).toContain("../custom-css.md");
+    expect(adr11).not.toContain("markdown-preview");
   });
 });

@@ -309,32 +309,6 @@ function insertLink(view: EditorView): boolean {
 }
 
 const MARKDOWN_HIGHLIGHT = HighlightStyle.define([
-  {
-    tag: t.heading1,
-    fontSize: "1.6em",
-    fontWeight: "700",
-    lineHeight: "1.3",
-    color: "var(--cm-heading, #0a0a0a)",
-  },
-  {
-    tag: t.heading2,
-    fontSize: "1.35em",
-    fontWeight: "700",
-    lineHeight: "1.35",
-    color: "var(--cm-heading, #0a0a0a)",
-  },
-  {
-    tag: t.heading3,
-    fontSize: "1.15em",
-    fontWeight: "600",
-    lineHeight: "1.4",
-    color: "var(--cm-heading, #0a0a0a)",
-  },
-  {
-    tag: [t.heading4, t.heading5, t.heading6],
-    fontWeight: "600",
-    color: "var(--cm-heading, #0a0a0a)",
-  },
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through", color: "var(--cm-muted, #737373)" },
@@ -353,7 +327,6 @@ const MARKDOWN_HIGHLIGHT = HighlightStyle.define([
     color: "var(--markyard-accent, var(--cm-link, #2563eb))",
     textDecoration: "underline",
   },
-  { tag: t.quote, color: "var(--cm-quote, #525252)", fontStyle: "italic" },
   { tag: t.processingInstruction, color: "var(--cm-muted, #737373)" },
   { tag: t.propertyName, color: "var(--cm-yaml-key, #0369a1)" },
   { tag: t.string, color: "var(--cm-yaml-string, #047857)" },

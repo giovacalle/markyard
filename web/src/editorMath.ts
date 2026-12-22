@@ -698,7 +698,7 @@ const EDITOR_MATH_THEME = EditorView.theme({
       "var(--markyard-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)",
     color: "var(--cm-muted, #737373)",
   },
-  ".cm-md-math-block.cm-md-math-loading": {
+  ":where(.cm-md-math-block).cm-md-math-loading": {
     whiteSpace: "pre-wrap",
   },
   ".cm-md-math-error": {
@@ -708,7 +708,7 @@ const EDITOR_MATH_THEME = EditorView.theme({
       "var(--markyard-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)",
     fontSize: "0.9em",
   },
-  ".cm-md-math-block.cm-md-math-error": {
+  ":where(.cm-md-math-block).cm-md-math-error": {
     whiteSpace: "pre-wrap",
     padding: "0.5rem 0.75rem",
     borderRadius: "0.375rem",

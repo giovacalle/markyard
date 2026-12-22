@@ -1,6 +1,6 @@
 # Templates & Declarative Query Blocks
 
-Markyard supports reusable Markdown templates with dynamic placeholders and live declarative ```` ```query ```` blocks that filter, sort, and summarize notes and tasks directly in Preview mode and inline inside Edit mode—all client-side, with zero custom scripting and full strict-CSP safety.
+Markyard supports reusable Markdown templates with dynamic placeholders and live declarative ```` ```query ```` blocks that filter, sort, and summarize notes and tasks directly inside the editor—all client-side, with zero custom scripting and full strict-CSP safety.
 
 ## Templates
 
@@ -72,9 +72,9 @@ tags: [daily]
 
 ## Declarative Query Blocks
 
-Add a fenced ```` ```query ```` code block to any Markdown note to render live lists, tables, boards, interactive task lists, or counts in Preview mode and inline inside Edit mode. Queries are purely declarative (no JavaScript evaluation) and run locally over your cached vault notes.
+Add a fenced ```` ```query ```` code block to any Markdown note to render live lists, tables, boards, interactive task lists, or counts directly inside the editor. Queries are purely declarative (no JavaScript evaluation) and run locally over your cached vault notes.
 
-### Edit mode (Live Preview)
+### Live Preview in the editor
 
 - **Cursor outside the block**: A closed top-level ```` ```query ```` block folds into its rendered result directly inside the editor, with an **Edit** button in the header to unfold it.
 - **Keyboard unfolding**: Moving across a folded block with `ArrowDown` / `ArrowUp` (or `Ctrl-n` / `Ctrl-p` on macOS) stops on its edge and unfolds it. Pressing `Backspace` at the start of the line after a folded block or `Delete` at the end of the line before it moves the cursor into the block instead of joining lines onto the fence.
@@ -133,7 +133,7 @@ Expressions support operator precedence **`OR` < `AND` < `NOT` < `(...)`** (keyw
 
 - **`list`**: Compact list of clickable note links with folder subtitles (or task items when `type: tasks`).
 - **`table(col1, col2, ...)`**: Responsive table with the requested columns. A `title` column renders as clickable note links, `tags` renders as pills, `modified` formats as `YYYY-MM-DD`, and missing values display as `—`. Any column can be given a custom display header with case-insensitive `as` using an unquoted word or a single/double-quoted label (commas, spaces, and parentheses are allowed inside quotes; quotes escape like `where` strings: `\"` or `''`, and a literal backslash is `\\`)—for example, `view: table(title as "Project", status as Status, modified as "Updated")`. Special cell formatting continues to follow the underlying field name.
-- **`tasks`** (requires `type: tasks`): Interactive checklist with optional `@YYYY-MM-DD` due badges and source note links. Checking or unchecking a task updates the view immediately and saves the change back to the source note through the sync queue (and records an undoable edit when toggling a task inside the active note in Edit mode). If the note changed since the results were drawn, the click writes nothing and the results refresh.
+- **`tasks`** (requires `type: tasks`): Interactive checklist with optional `@YYYY-MM-DD` due badges and source note links. Checking or unchecking a task updates the view immediately and saves the change back to the source note through the sync queue (and records an undoable edit when toggling a task inside the active note). If the note changed since the results were drawn, the click writes nothing and the results refresh.
 - **`board(field)`** or **`board(field: v1, v2, "v 3")`** (`type: notes` only): A board of the matching notes, one column per value of a frontmatter `field` (for example `status`). Each card shows the note title as a link that opens it, with its folder underneath. Columns:
   - Declared values come first, in the order given, and show even when no note has them. Values that notes have but the list does not declare follow them, sorted alphabetically. Without a declaration, the columns are the values present, sorted alphabetically.
   - Values group case-insensitively, like `where: field = value`. A column shows the declared spelling, otherwise the first spelling met in query order.
@@ -142,9 +142,9 @@ Expressions support operator precedence **`OR` < `AND` < `NOT` < `(...)`** (keyw
   - Quote a value that contains spaces, commas or semicolons, like `table(... as "...")` labels. The field must be a frontmatter property: `title`, `name`, `folder`, `path`, `modified` and `tags` are built-in fields and are rejected.
   - **Card fields**: after a `;`, list extra fields for each card to show under its title and folder, for example `board(status: todo, doing; priority, owner as Owner)` or `board(status; priority, tags)`. Each field follows the `table(...)` column rules: any built-in or frontmatter field, an optional `as` label (unquoted or quoted), `tags` as pills, `modified` as `YYYY-MM-DD`, lists joined with `, `. A card lists the fields in the order given, one per row with its label; a field that is missing, empty, `null` or `~` on that note (or a list of only those) is left out of its card rather than shown as `—`. `title` and the board's own field are rejected, since the card title and its column already show them. Only one `;` may appear outside quotes.
   - Assistive tech names the board "Query board", or "Query board N" when it is the Nth query block of the note, so several boards in one note stay distinct.
-  - Moving a card sets the note's *field* to the target column's value. Open a card's actions menu and pick a column, or (in Preview) drag the card onto a column; in Edit mode the menu is the only way, so dragging never fights the editor's own selection. Only the field's value is rewritten (a list such as `status: [todo]` stays a list), every other byte of the note is kept, and the board shows the move at once. A note without the field gets it added when its card leaves **No *field***.
+  - Moving a card sets the note's *field* to the target column's value. Open a card's actions menu and pick a column (moving uses the menu so dragging never fights the editor's own selection). Only the field's value is rewritten (a list such as `status: [todo]` stays a list), every other byte of the note is kept, and the board shows the move at once. A note without the field gets it added when its card leaves **No *field***.
   - **No *field*** is a source only: no card moves into it. **Multiple values** is neither source nor target. A card stays in place when its field is YAML the properties panel cannot edit either (block scalars, anchors, tags like `!!str`, nested values) or when two keys differ only by case. Cards keep the query `sort` order; there is no reordering inside a column. With the default `modified desc` sort, a moved card first shows in its new column at the place its old modified time gives it, then lands at the top once the board reloads the saved note with its new modified time.
-  - Moves save like task toggles: the open note as an undoable edit in Edit mode, other notes through the sync queue (also offline). If the note's field changed since the board was drawn, the move writes nothing, the board refreshes and says so.
+  - Moves save like task toggles: the open note as an undoable edit in the editor, other notes through the sync queue (also offline). If the note's field changed since the board was drawn, the move writes nothing, the board refreshes and says so.
 - **`count`**: Clean numeric summary card showing how many notes or tasks match the query.
 
 ### Examples
@@ -193,6 +193,6 @@ view: count
 
 ### Local cache & offline vault behavior
 
-Query blocks evaluate strictly against notes cached locally on your device (in memory, pending edits, or IndexedDB) so both Preview and Edit mode stay instant and never trigger background Google Drive downloads.
+Query blocks evaluate strictly against notes cached locally on your device (in memory, pending edits, or IndexedDB) so live preview stays instant and never triggers background Google Drive downloads.
 
 Each query block displays a compact footer showing both the number of results and how many vault notes are currently cached (for example, `3 results · 14 of 120 notes cached`). To include every note in your vault in query results—even notes you have not opened recently—enable **Offline vault** pinning in **Settings**.

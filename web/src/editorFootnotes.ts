@@ -725,7 +725,7 @@ const EDITOR_FOOTNOTES_THEME = EditorView.theme({
     outline: "2px solid var(--markyard-accent, var(--cm-link, #2563eb))",
     outlineOffset: "1px",
   },
-  ".cm-line.cm-md-footnote-def": {
+  ".cm-md-footnote-def": {
     fontSize: "0.875em",
     color: "var(--cm-quote, #525252)",
     paddingLeft: "0.75rem",
