@@ -155,6 +155,13 @@ export class DriveChanges {
     }
   }
 
+  /** Vault sync pulled newer text for a note: the feed's own check will find nothing new in it. */
+  reportPulled(fileId: string): void {
+    if (this.openFileId === fileId) {
+      this.update({ external: { fileId, at: Date.now() } });
+    }
+  }
+
   /** The open note's banner or toast was handled: forget the report. */
   dismissExternal(fileId: string): void {
     if (this.snapshot.external?.fileId === fileId) {

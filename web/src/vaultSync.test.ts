@@ -160,6 +160,17 @@ describe("VaultSync", () => {
     syncQueue.dispose();
   });
 
+  it("keeps a newer text read from Drive while an older copy was downloading", async () => {
+    const { answer, queryClient, syncQueue, vaultSync } = await editedNote();
+    answer.before = async () => {
+      queryClient.setQueryData(["files", "n", "content"], { text: "newest", revision: '"r3"' });
+    };
+    await vaultSync.run();
+
+    expect((await readVaultDocuments(queryClient))[0].text).toBe("newest");
+    syncQueue.dispose();
+  });
+
   it(`keeps at most ${VAULT_SYNC_CONCURRENCY} downloads in flight`, async () => {
     let inFlight = 0;
     let peak = 0;

@@ -92,7 +92,7 @@ export function freshNote(queryClient: QueryClient | undefined, doc: VaultDocume
   }
   return live.revision === doc.revision
     ? { ...doc, text: live.text }
-    : { ...doc, text: live.text, revision: live.revision, baseText: undefined };
+    : { ...doc, text: live.text, revision: live.revision, baseText: live.text };
 }
 
 /**

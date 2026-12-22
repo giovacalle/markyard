@@ -1008,6 +1008,7 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
       overlayListing: opsQueue.overlayListing,
       overlayVaultIndex: opsQueue.overlayVaultIndex,
       isPendingDeleted: opsQueue.isPendingDeleted,
+      syncQueue,
     });
     setOnline(true);
     await vaultSync.run();
