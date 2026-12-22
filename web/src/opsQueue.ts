@@ -243,6 +243,19 @@ function reusesDeletedName(
   return holdsFolderName(deleted, parentId, name);
 }
 
+/**
+ * Whether `op` leaves its item inside the folder that `deletion` trashes. A folder missing from the
+ * delete's snapshot may have been moved out, so it does not count as inside.
+ */
+function endsInDeletedFolder(op: PendingOp, deletion: PendingOp): boolean {
+  return (
+    deletion.kind === "delete_folder" &&
+    "parentId" in op &&
+    (op.parentId === deletion.targetId ||
+      deletion.previousSubtree?.folders.some((f) => f.folderId === op.parentId) === true)
+  );
+}
+
 export function isPermanentOpError(error: unknown): boolean {
   return !isTransientError(error) && !(error instanceof NotStoredError);
 }
@@ -1850,9 +1863,27 @@ export class OpsQueue {
 
       // Rebuilt on every step: the moves a folder delete waits for can land later in this pass.
       const heldIds = new Set<string>();
+      // Items whose op the backend refused, or that need such an item: only the user can go on.
+      const refusedIds = new Set<string>();
+      const refusedOpIds = new Set<string>();
       const skipped: PendingOp[] = [];
+      // A refused op that would only put its item in the deleted folder is not worth waiting for.
+      const waitsForOthers = (op: PendingOp) => {
+        const holding = new Set(opsHoldingBack(op, ops));
+        return ops.some(
+          (o) => holding.has(o.opId) && !(refusedOpIds.has(o.opId) && endsInDeletedFolder(o, op)),
+        );
+      };
       let nextOp: PendingOp | undefined;
       for (const op of ops) {
+        if (
+          this.hasPermanentError(op.opId) ||
+          refusedIds.has(op.targetId) ||
+          ("parentId" in op && refusedIds.has(op.parentId))
+        ) {
+          refusedIds.add(op.targetId);
+          refusedOpIds.add(op.opId);
+        }
         const isBlocked =
           this.activeOnlineOpIds.has(op.opId) ||
           attemptedInPass.has(op.opId) ||
@@ -1869,7 +1900,7 @@ export class OpsQueue {
         const isHeld =
           heldIds.has(op.targetId) ||
           ("parentId" in op && heldIds.has(op.parentId)) ||
-          opsHoldingBack(op, ops).length > 0 ||
+          waitsForOthers(op) ||
           reusesDeletedName(op, parentId, skipped);
         if (isHeld) {
           heldIds.add(op.targetId);

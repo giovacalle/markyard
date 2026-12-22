@@ -2933,7 +2933,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
                 o.seq !== undefined &&
                 o.seq > target.seq! &&
                 o.targetId === target.targetId &&
-                (o.kind === target.kind || o.kind === "delete_file"),
+                (o.kind === target.kind || o.kind.startsWith("delete_")),
             );
             if (laterMove !== undefined) {
               await db.ops.put({

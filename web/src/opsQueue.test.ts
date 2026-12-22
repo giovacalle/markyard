@@ -973,6 +973,77 @@ describe("folder deletes wait for moves out of the folder", () => {
     syncQueue.dispose();
   });
 
+  it("keeps a note moved out of a folder whose own move is discarded after its delete", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+    drive.failNext.add("f-1");
+
+    const moved = await opsQueue.moveFolder("dir-x", "dir-y", "dir-p");
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-y");
+    await opsQueue.discardOp(moved.opId!);
+    await opsQueue.deleteFolder("dir-p", "root");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(drive.paths()).toEqual(["/Kept", "/Parent", "/Parent/Doomed", "/Parent/Doomed/Keep.md"]);
+    await opsQueue.flushAll({ force: true });
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toEqual(["/Kept", "/Kept/Keep.md"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it.each([
+    ["a folder created in it", false],
+    ["a note moved into it", false],
+    ["a note moved into a folder created in it", false],
+    ["a note moved into a folder that then leaves it", true],
+  ])("when Drive refuses %s, the folder delete waits: %s", async (refused, waits) => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const other = makeNode("f-2", "Other.md", "markdown");
+    const sub = makeNode("dir-s", "Sub", "folder");
+    await writeCachedFolder("dir-y", [other]);
+    queryClient.setQueryData(childrenKey("dir-y"), [other]);
+    const drive = serveStatefulDrive();
+    drive.items.set("f-2", { name: "Other.md", parentId: "dir-y", kind: "markdown" });
+
+    if (refused === "a note moved into it") {
+      drive.items.set("f-3", { name: "Other.md", parentId: "dir-x", kind: "markdown" });
+      await opsQueue.moveFile("f-2", "dir-x", "dir-y");
+    } else if (refused === "a note moved into a folder that then leaves it") {
+      const inside = [makeNode("f-1", "Keep.md", "markdown"), sub];
+      await writeCachedFolder("dir-x", inside);
+      queryClient.setQueryData(childrenKey("dir-x"), inside);
+      await writeCachedFolder("dir-s", []);
+      drive.items.set("dir-s", { name: "Sub", parentId: "dir-x", kind: "folder" });
+      drive.items.set("f-3", { name: "Keep.md", parentId: "dir-s", kind: "markdown" });
+      await opsQueue.moveFile("f-1", "dir-s", "dir-x");
+      await opsQueue.moveFolder("dir-s", "dir-y", "dir-x");
+    } else {
+      drive.items.set("dir-s", { name: "Sub", parentId: "dir-x", kind: "folder" });
+      const created = await opsQueue.createFolder({ parentId: "dir-x", name: "Sub" });
+      if (refused === "a note moved into a folder created in it") {
+        await opsQueue.moveFile("f-2", created.node.id, "dir-y");
+      }
+    }
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(drive.items.has("dir-x")).toBe(waits);
+    expect(drive.items.has("f-1")).toBe(waits);
+    expect(drive.items.has("f-2")).toBe(true);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
   it("does not make a delete wait for a later move whose source is unknown", async () => {
     setOnline(false);
     const { queryClient, syncQueue, opsQueue } = makeHarness();
