@@ -26,17 +26,6 @@ function dimmedLines(view: EditorView): string[] {
   );
 }
 
-class FakeVisualViewport extends EventTarget {
-  height = window.innerHeight;
-  offsetTop = 0;
-}
-
-function installVisualViewport(): FakeVisualViewport {
-  const viewport = new FakeVisualViewport();
-  Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
-  return viewport;
-}
-
 /** Stands in for the note header row DocumentView supplies as `toolbarContainer`. */
 function headerRow(): HTMLDivElement {
   const row = document.createElement("div");
@@ -46,7 +35,6 @@ function headerRow(): HTMLDivElement {
 }
 
 afterEach(() => {
-  Reflect.deleteProperty(window, "visualViewport");
   for (const row of document.querySelectorAll('[data-testid="header-row"]')) {
     row.remove();
   }
@@ -212,93 +200,50 @@ describe("Editor focus and typewriter modes", () => {
   });
 });
 
-describe("mobile formatting accessory bar", () => {
-  it("stays hidden on desktop and anchors above the on-screen keyboard when it opens", () => {
-    const viewport = installVisualViewport();
-    mountEditor("");
-    expect(screen.queryByRole("toolbar", { name: "Formatting accessory bar" })).toBeNull();
-
-    act(() => {
-      viewport.height = window.innerHeight - 300;
-      viewport.offsetTop = 20;
-      viewport.dispatchEvent(new Event("resize"));
-    });
-    const bar = screen.getByRole("toolbar", { name: "Formatting accessory bar" });
-    expect(bar.style.bottom).toBe("280px");
-    expect(screen.getByTestId("accessory-bar-spacer").style.height).not.toBe("");
-
-    act(() => {
-      viewport.offsetTop = 0;
-      viewport.dispatchEvent(new Event("scroll"));
-    });
-    expect(bar.style.bottom).toBe("300px");
-  });
-
-  it("removes its visualViewport listeners on unmount", () => {
-    const viewport = installVisualViewport();
-    const remove = vi.spyOn(viewport, "removeEventListener");
-    const { unmount } = mountEditor("");
-    unmount();
-    expect(remove.mock.calls.map(([type]) => type).sort()).toEqual(["resize", "scroll"]);
-  });
-
-  it("runs one-tap formatting without taking focus from the editor", () => {
-    const viewport = installVisualViewport();
-    const { view, onChange } = mountEditor("item");
-    act(() => {
-      viewport.height = 300;
-      viewport.dispatchEvent(new Event("resize"));
-      view.dispatch({ selection: { anchor: 4 } });
-    });
-    const bar = screen.getByRole("toolbar", { name: "Formatting accessory bar" });
+describe("formatting toolbar actions from the former keyboard accessory bar", () => {
+  it("indents, links, undoes and redoes from the one toolbar without taking editor focus", () => {
+    const row = headerRow();
+    const { view, onChange } = mountEditor("item", { toolbarContainer: row });
+    act(() => view.dispatch({ selection: { anchor: 4 } }));
+    const toolbar = within(row).getByRole("toolbar", { name: "Markdown formatting" });
     const tap = (name: string) => {
-      const button = within(bar).getByRole("button", { name });
+      const button = within(toolbar).getByRole("button", { name });
       expect(fireEvent.pointerDown(button)).toBe(false);
       expect(fireEvent.mouseDown(button)).toBe(false);
       fireEvent.click(button);
     };
 
-    tap("Toggle task");
+    tap("Task list");
     expect(view.state.doc.toString()).toBe("- [ ] item");
+    tap("Task list");
+    expect(view.state.doc.toString()).toBe("- [x] item");
     tap("Indent");
-    expect(view.state.doc.toString()).toBe("  - [ ] item");
-    tap("Outdent");
-    expect(view.state.doc.toString()).toBe("- [ ] item");
-    tap("Heading");
-    expect(view.state.doc.toString()).toBe("# - [ ] item");
+    expect(view.state.doc.toString()).toBe("  - [x] item");
     tap("Undo");
-    expect(view.state.doc.toString()).toBe("- [ ] item");
+    expect(view.state.doc.toString()).not.toBe("  - [x] item");
     tap("Redo");
-    expect(view.state.doc.toString()).toBe("# - [ ] item");
-    tap("Undo");
+    expect(view.state.doc.toString()).toBe("  - [x] item");
+    tap("Outdent");
+    expect(view.state.doc.toString()).toBe("- [x] item");
     act(() => view.dispatch({ selection: { anchor: view.state.doc.length } }));
     tap("Wikilink");
-    expect(view.state.doc.toString()).toBe("- [ ] item[[]]");
-    tap("Bold");
-    expect(view.state.doc.toString()).toBe("- [ ] item[[**bold**]]");
-    tap("Link");
-    expect(view.state.doc.toString()).toContain("[bold](https://)");
+    expect(view.state.doc.toString()).toBe("- [x] item[[]]");
     expect(onChange).toHaveBeenCalled();
+  });
 
-    const blur = vi.spyOn(view.contentDOM, "blur");
-    tap("Dismiss keyboard");
-    expect(blur).toHaveBeenCalled();
+  it("is the only toolbar: no bottom accessory bar renders, even with the keyboard open", () => {
+    mountEditor("item", { toolbarContainer: headerRow() });
+    expect(screen.getAllByRole("toolbar")).toHaveLength(1);
+    expect(screen.queryByRole("toolbar", { name: "Formatting accessory bar" })).toBeNull();
   });
 
   it("is a ui-sdk Toolbar: one tab stop, and the arrow keys move between its buttons", () => {
-    const viewport = installVisualViewport();
-    mountEditor("item");
-    act(() => {
-      viewport.height = 300;
-      viewport.dispatchEvent(new Event("resize"));
-    });
-    const bar = screen.getByRole("toolbar", { name: "Formatting accessory bar" });
-    expect(bar).toHaveAttribute("data-slot", "toolbar");
-    const buttons = within(bar).getAllByRole("button");
-    for (const button of buttons) {
-      expect(button).toHaveAttribute("data-slot", "toolbar-button");
-    }
-    // Roving focus: only one button is in the tab order.
+    const row = headerRow();
+    mountEditor("item", { toolbarContainer: row });
+    const toolbar = within(row).getByRole("toolbar", { name: "Markdown formatting" });
+    expect(toolbar).toHaveAttribute("data-slot", "toolbar");
+    const buttons = within(toolbar).getAllByRole("button");
+    // Roving focus: only one control is in the tab order.
     expect(buttons.filter((button) => button.tabIndex === 0)).toHaveLength(1);
 
     act(() => buttons[0].focus());

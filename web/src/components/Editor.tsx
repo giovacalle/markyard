@@ -21,7 +21,7 @@ import {
 import { EditorView, keymap } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { Toggle } from "@ui-sdk/react/toggle";
-import { Toolbar, ToolbarButton, ToolbarSeparator } from "@ui-sdk/react/toolbar";
+import { ToolbarButton } from "@ui-sdk/react/toolbar";
 import {
   type ReactNode,
   type RefObject,
@@ -49,7 +49,6 @@ import { imagePreviews } from "../imagePreviews";
 import { dragHasFiles, imageFiles, imagePlaceholders, insertImages, stem } from "../imageUploads";
 import {
   continueListItem,
-  cycleHeading,
   indentListItem,
   insertWikilink,
   outdentListItem,
@@ -64,10 +63,10 @@ import type { TemplateNote } from "../templates";
 import type { AttachmentHelpers } from "../useAttachmentRefs";
 import { getViewPrefs, setViewPref, useViewPrefs } from "../viewPrefs";
 import { noteStem } from "../wikilinks";
-import { AccessoryBar, type AccessoryAction } from "./AccessoryBar";
 import { EditorFenceHost } from "./EditorFenceHost";
 import { resolveFencePlugin } from "./fencePlugins";
 import { IconTooltip } from "./IconTooltip";
+import { OverflowToolbar, type OverflowToolbarItem } from "./OverflowToolbar";
 import { QueryBlock, QueryVaultDocumentsProvider } from "./QueryBlock";
 import { UserPluginApprovalNotice, useUserFencePlugins } from "./UserPluginBlock";
 import {
@@ -76,11 +75,9 @@ import {
   CodeBlockIcon,
   CodeIcon,
   FocusIcon,
-  HashIcon,
   ImageIcon,
   IndentIcon,
   ItalicIcon,
-  KeyboardDismissIcon,
   LinkIcon,
   ListIcon,
   ListOrderedIcon,
@@ -940,248 +937,140 @@ export function Editor({
 
   const pickImage = () => fileInputRef.current?.click();
 
-  const accessoryActions: AccessoryAction[] = [
-    {
-      label: "Toggle task",
-      icon: <CheckSquareIcon className="size-4" />,
-      run: () => run(toggleTask),
-    },
-    { label: "Outdent", icon: <OutdentIcon className="size-4" />, run: () => run(outdent) },
-    { label: "Indent", icon: <IndentIcon className="size-4" />, run: () => run(indent) },
-    {
-      label: "Wikilink",
-      icon: <span className="font-mono">[[</span>,
-      run: () => run(insertWikilink),
-    },
-    { label: "Heading", icon: <HashIcon className="size-4" />, run: () => run(cycleHeading) },
-    {
-      label: "Bold",
-      icon: <BoldIcon className="size-4" />,
-      run: () => run((v) => wrapSelection(v, "**", "**", "bold")),
-    },
-    { label: "Link", icon: <LinkIcon className="size-4" />, run: () => run(insertLink) },
-    { label: "Insert image", icon: <ImageIcon className="size-4" />, run: pickImage },
-    { label: "Undo", icon: <UndoIcon className="size-4" />, run: () => run(undo) },
-    { label: "Redo", icon: <RedoIcon className="size-4" />, run: () => run(redo) },
-    {
-      label: "Dismiss keyboard",
-      icon: <KeyboardDismissIcon className="size-4" />,
-      run: () => viewRef.current?.contentDOM.blur(),
-    },
+  const action = (
+    key: string,
+    label: string,
+    icon: ReactNode,
+    onClick: () => void,
+    extra: { shortcut?: string; description?: string; separatorBefore?: boolean } = {},
+  ): OverflowToolbarItem => ({
+    key,
+    separatorBefore: extra.separatorBefore,
+    node: (
+      <IconTooltip
+        label={label}
+        shortcut={extra.shortcut}
+        description={extra.description}
+        render={<ToolbarButton type="button" onClick={onClick} className={TOOLBAR_BUTTON_CLASS} />}
+      >
+        {icon}
+      </IconTooltip>
+    ),
+  });
+
+  const modeToggle = (
+    key: "focusMode" | "typewriterMode",
+    label: string,
+    description: string,
+    icon: ReactNode,
+    separatorBefore = false,
+  ): OverflowToolbarItem => ({
+    key,
+    separatorBefore,
+    node: (
+      <IconTooltip
+        label={label}
+        description={description}
+        render={
+          <Toggle
+            pressed={prefs[key]}
+            onPressedChange={(pressed) => setViewPref(key, pressed)}
+            className={TOOLBAR_BUTTON_CLASS}
+          />
+        }
+      >
+        {icon}
+      </IconTooltip>
+    ),
+  });
+
+  // One row in this order; whatever does not fit moves, in order, to the overflow row.
+  const toolbarItems: OverflowToolbarItem[] = [
+    action("h1", "Heading 1", "H1", () => run((v) => toggleHeading(v, 1))),
+    action("h2", "Heading 2", "H2", () => run((v) => toggleHeading(v, 2))),
+    action("h3", "Heading 3", "H3", () => run((v) => toggleHeading(v, 3))),
+    action(
+      "bold",
+      "Bold",
+      <BoldIcon className="size-3.5" />,
+      () => run((v) => wrapSelection(v, "**", "**", "bold")),
+      { shortcut: "mod+b", separatorBefore: true },
+    ),
+    action(
+      "italic",
+      "Italic",
+      <ItalicIcon className="size-3.5" />,
+      () => run((v) => wrapSelection(v, "*", "*", "italic")),
+      { shortcut: "mod+i" },
+    ),
+    action("strike", "Strikethrough", <StrikethroughIcon className="size-3.5" />, () =>
+      run((v) => wrapSelection(v, "~~", "~~", "text")),
+    ),
+    action(
+      "code",
+      "Inline code",
+      <CodeIcon className="size-3.5" />,
+      () => run((v) => wrapSelection(v, "`", "`", "code")),
+      { shortcut: "mod+e" },
+    ),
+    action(
+      "bullet",
+      "Bullet list",
+      <ListIcon className="size-3.5" />,
+      () => run((v) => toggleLinePrefix(v, "- ")),
+      { separatorBefore: true },
+    ),
+    action("numbered", "Numbered list", <ListOrderedIcon className="size-3.5" />, () =>
+      run((v) => toggleLinePrefix(v, "1. ", true)),
+    ),
+    action("task", "Task list", <CheckSquareIcon className="size-3.5" />, () => run(toggleTask)),
+    action("outdent", "Outdent", <OutdentIcon className="size-3.5" />, () => run(outdent)),
+    action("indent", "Indent", <IndentIcon className="size-3.5" />, () => run(indent)),
+    action("quote", "Quote", <QuoteIcon className="size-3.5" />, () =>
+      run((v) => toggleLinePrefix(v, "> ")),
+    ),
+    action("codeblock", "Code block", <CodeBlockIcon className="size-3.5" />, () =>
+      run(insertCodeBlock),
+    ),
+    action("link", "Link", <LinkIcon className="size-3.5" />, () => run(insertLink), {
+      shortcut: "mod+shift+k",
+      separatorBefore: true,
+    }),
+    action("wikilink", "Wikilink", <span className="font-mono">[[</span>, () =>
+      run(insertWikilink),
+    ),
+    action("image", "Insert image", <ImageIcon className="size-3.5" />, pickImage, {
+      description: "Or paste or drop one into the note",
+    }),
+    action("undo", "Undo", <UndoIcon className="size-3.5" />, () => run(undo), {
+      shortcut: "mod+z",
+      separatorBefore: true,
+    }),
+    action("redo", "Redo", <RedoIcon className="size-3.5" />, () => run(redo), {
+      shortcut: "mod+shift+z",
+    }),
+    modeToggle(
+      "focusMode",
+      "Focus mode",
+      "Dims everything but the current paragraph",
+      <FocusIcon className="size-3.5" />,
+      true,
+    ),
+    modeToggle(
+      "typewriterMode",
+      "Typewriter mode",
+      "Keeps the current line centered",
+      <TypewriterIcon className="size-3.5" />,
+    ),
   ];
 
   const toolbar = (
-    <Toolbar
+    <OverflowToolbar
       aria-label="Markdown formatting"
+      items={toolbarItems}
       onPointerDown={keepFocus}
       onMouseDown={keepFocus}
-      className="flex items-center gap-0.5 overflow-x-auto"
-    >
-      <IconTooltip
-        label="Heading 1"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => toggleHeading(v, 1))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        H1
-      </IconTooltip>
-      <IconTooltip
-        label="Heading 2"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => toggleHeading(v, 2))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        H2
-      </IconTooltip>
-      <IconTooltip
-        label="Heading 3"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => toggleHeading(v, 3))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        H3
-      </IconTooltip>
-
-      <ToolbarSeparator className="mx-1 h-4 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" />
-
-      <IconTooltip
-        label="Bold"
-        shortcut="mod+b"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => wrapSelection(v, "**", "**", "bold"))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <BoldIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Italic"
-        shortcut="mod+i"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => wrapSelection(v, "*", "*", "italic"))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <ItalicIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Strikethrough"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => wrapSelection(v, "~~", "~~", "text"))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <StrikethroughIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Inline code"
-        shortcut="mod+e"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => wrapSelection(v, "`", "`", "code"))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <CodeIcon className="size-3.5" />
-      </IconTooltip>
-
-      <ToolbarSeparator className="mx-1 h-4 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" />
-
-      <IconTooltip
-        label="Bullet list"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => toggleLinePrefix(v, "- "))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <ListIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Numbered list"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => toggleLinePrefix(v, "1. ", true))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <ListOrderedIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Task list"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => toggleLinePrefix(v, "- [ ] "))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <CheckSquareIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Quote"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run((v) => toggleLinePrefix(v, "> "))}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <QuoteIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Code block"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run(insertCodeBlock)}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <CodeBlockIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Link"
-        shortcut="mod+shift+k"
-        render={
-          <ToolbarButton
-            type="button"
-            onClick={() => run(insertLink)}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <LinkIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Insert image"
-        description="Or paste or drop one into the note"
-        render={
-          <ToolbarButton type="button" onClick={pickImage} className={TOOLBAR_BUTTON_CLASS} />
-        }
-      >
-        <ImageIcon className="size-3.5" />
-      </IconTooltip>
-
-      <ToolbarSeparator className="mx-1 h-4 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" />
-
-      <IconTooltip
-        label="Focus mode"
-        description="Dims everything but the current paragraph"
-        render={
-          <Toggle
-            pressed={prefs.focusMode}
-            onPressedChange={(pressed) => setViewPref("focusMode", pressed)}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <FocusIcon className="size-3.5" />
-      </IconTooltip>
-      <IconTooltip
-        label="Typewriter mode"
-        description="Keeps the current line centered"
-        render={
-          <Toggle
-            pressed={prefs.typewriterMode}
-            onPressedChange={(pressed) => setViewPref("typewriterMode", pressed)}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        <TypewriterIcon className="size-3.5" />
-      </IconTooltip>
-    </Toolbar>
+    />
   );
 
   return (
@@ -1298,7 +1187,6 @@ export function Editor({
         }
         return null;
       })}
-      <AccessoryBar actions={accessoryActions} />
     </div>
   );
 }

@@ -448,15 +448,6 @@ export function RedoIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
-export function KeyboardDismissIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <Icon {...props}>
-      <rect width="20" height="12" x="2" y="3" rx="2" />
-      <path d="M6 7h.01M10 7h.01M14 7h.01M18 7h.01M7 11h10M9 18l3 3 3-3" />
-    </Icon>
-  );
-}
-
 export function CloseIcon(props: SVGProps<SVGSVGElement>) {
   return (
     <Icon {...props}>

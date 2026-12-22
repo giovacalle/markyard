@@ -76,25 +76,6 @@ export const toggleTask: StateCommand = ({ state, dispatch }) => {
   return true;
 };
 
-/** Cycles the current line through no heading, `#`, `##` and `###`. */
-export const cycleHeading: StateCommand = ({ state, dispatch }) => {
-  const line = state.doc.lineAt(state.selection.main.head);
-  const existing = /^(#{1,6})[ \t]+/.exec(line.text);
-  const level = existing?.[1].length ?? 0;
-  const next = level >= 3 ? 0 : level + 1;
-  dispatch(
-    state.update({
-      changes: {
-        from: line.from,
-        to: line.from + (existing?.[0].length ?? 0),
-        insert: next === 0 ? "" : `${"#".repeat(next)} `,
-      },
-      userEvent: "input",
-    }),
-  );
-  return true;
-};
-
 /** Inserts `[[]]` with the cursor inside, or wraps each selection as `[[selection]]`. */
 export const insertWikilink: StateCommand = ({ state, dispatch }) => {
   const spec = state.changeByRange((range) => {

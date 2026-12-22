@@ -73,7 +73,7 @@ import { remapRecentFile, type HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
 import { IconTooltip } from "./IconTooltip";
 import type { EditorHandle } from "./Editor";
-import { ChevronIcon, HistoryIcon, LockIcon, PanelRightIcon, UnlockIcon } from "./icons";
+import { HistoryIcon, LockIcon, PanelRightIcon, UnlockIcon } from "./icons";
 import { InfoDrawer } from "./InfoDrawer";
 import { PropertiesBar } from "./PropertiesBar";
 import { PropertiesEditor } from "./PropertiesEditor";
@@ -267,11 +267,6 @@ function renameErrorMessage(error: unknown, drive: boolean): string {
     return error.message;
   }
   return "Unable to rename the note. Try again.";
-}
-
-/** Cancels a press so it never moves focus out of the editor (or drops the iOS keyboard). */
-function keepEditorFocus(event: { preventDefault: () => void }): void {
-  event.preventDefault();
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
@@ -881,11 +876,10 @@ function DocumentSession({
   const editorHandleRef = useRef<EditorHandle | null>(null);
   const startRenameRef = useRef<(() => void) | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
-  // The header's formatting row and its chevron count as part of the canvas while editing.
+  // The header's formatting row counts as part of the canvas while editing.
   const [formattingRow, setFormattingRow] = useState<HTMLDivElement | null>(null);
   const formattingRowRef = useRef<HTMLDivElement | null>(null);
   formattingRowRef.current = formattingRow;
-  const chevronRef = useRef<HTMLButtonElement | null>(null);
   const drawerId = useId();
   const prefs = useViewPrefs();
   const readOnly = prefs.readOnly;
@@ -1501,16 +1495,11 @@ function DocumentSession({
     if (isPreview) {
       return;
     }
-    // The Info Drawer and the header's formatting row and chevron count as part of the canvas:
-    // using them never ends an editing session.
+    // The Info Drawer and the header's formatting row count as part of the canvas: using them
+    // never ends an editing session.
     const isInsideCanvas = (event: Event) => {
       const path = event.composedPath?.() ?? [];
-      return [
-        canvasRef.current,
-        drawerRef.current,
-        formattingRowRef.current,
-        chevronRef.current,
-      ].some(
+      return [canvasRef.current, drawerRef.current, formattingRowRef.current].some(
         (area) =>
           area !== null &&
           (path.includes(area) || (event.target instanceof Node && area.contains(event.target))),
@@ -1652,28 +1641,6 @@ function DocumentSession({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {showFormatting && (
-              <IconTooltip
-                label="Show formatting toolbar"
-                render={
-                  <button
-                    ref={chevronRef}
-                    type="button"
-                    aria-expanded={prefs.formattingToolbarOpen}
-                    onPointerDown={keepEditorFocus}
-                    onMouseDown={keepEditorFocus}
-                    onClick={() => toggleViewPref("formattingToolbarOpen")}
-                    className={HEADER_ICON_BUTTON_CLASS}
-                  />
-                }
-              >
-                <ChevronIcon
-                  className={`size-4 transition-transform ${
-                    prefs.formattingToolbarOpen ? "-rotate-90" : "rotate-90"
-                  }`}
-                />
-              </IconTooltip>
-            )}
             {capabilities.revisions && (
               <IconTooltip
                 label="Version history"
@@ -1730,7 +1697,7 @@ function DocumentSession({
             </IconTooltip>
             {trailingControl}
           </div>
-          {showFormatting && prefs.formattingToolbarOpen && (
+          {showFormatting && (
             <div
               ref={setFormattingRow}
               data-slot="formatting-row"

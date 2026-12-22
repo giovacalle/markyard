@@ -5,7 +5,6 @@ import { EditorSelection, EditorState, type Transaction } from "@codemirror/stat
 import { describe, expect, it } from "vite-plus/test";
 import {
   continueListItem,
-  cycleHeading,
   indentListItem,
   insertWikilink,
   outdentListItem,
@@ -117,7 +116,7 @@ describe("smart paste", () => {
   });
 });
 
-describe("accessory bar commands", () => {
+describe("toolbar commands", () => {
   it("toggles a task box, turning plain lines and bullets into tasks without touching other bytes", () => {
     expect(run(toggleTask, "- [ ] a^\nb").text).toBe("- [x] a\nb");
     expect(run(toggleTask, "  * [X] a^").text).toBe("  * [ ] a");
@@ -126,14 +125,6 @@ describe("accessory bar commands", () => {
     expect(run(toggleTask, "plain^").text).toBe("- [ ] plain");
     expect(run(toggleTask, "plain^").cursor).toBe("- [ ] plain".length);
     expect(run(toggleTask, "«a\nb»").text).toBe("- [ ] a\n- [ ] b");
-  });
-
-  it("cycles the heading level of the current line: none, #, ##, ###, none", () => {
-    expect(run(cycleHeading, "Title^").text).toBe("# Title");
-    expect(run(cycleHeading, "# Title^").text).toBe("## Title");
-    expect(run(cycleHeading, "## Title^").text).toBe("### Title");
-    expect(run(cycleHeading, "### Title^").text).toBe("Title");
-    expect(run(cycleHeading, "###### Deep^").text).toBe("Deep");
   });
 
   it("starts a wikilink at the cursor or wraps the selection", () => {

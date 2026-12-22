@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from "react";
 
-// Reading and editing modes shared by the document header, the formatting row and the command
-// palette, plus the file tree sort order. Read-only, focus and typewriter modes, the sort order and
-// the formatting row survive reloads; the Info Drawer does not, so a phone never reopens on an
-// overlay sheet. Until the formatting row is toggled, it follows the viewport (open at md and up),
-// so its key is only written once chosen.
+// Reading and editing modes shared by the document header, the formatting toolbar and the command
+// palette, plus the file tree sort order. Read-only, focus and typewriter modes and the sort order
+// survive reloads; the Info Drawer does not, so a phone never reopens on an overlay sheet. Keys
+// outside PERSISTED_KEYS (such as the retired `formattingToolbarOpen`) are ignored on load and
+// dropped on the next write.
 
 export const VIEW_PREFS_STORAGE_KEY = "markyard:view-prefs:v1";
 
@@ -15,8 +15,6 @@ export interface ViewPrefs {
   infoDrawerOpen: boolean;
   /** File tree lists names Z to A, folders and files together. */
   treeSortDesc: boolean;
-  /** The note header shows its second row, the Markdown formatting toolbar, while editing. */
-  formattingToolbarOpen: boolean;
 }
 
 export type ViewPrefKey = keyof ViewPrefs;
@@ -24,8 +22,6 @@ export type ViewPrefKey = keyof ViewPrefs;
 const PERSISTED_KEYS = ["readOnly", "focusMode", "typewriterMode", "treeSortDesc"] as const;
 
 let current: ViewPrefs | null = null;
-/** formattingToolbarOpen is stored, so it no longer follows the viewport. */
-let formattingToolbarChosen = false;
 const listeners = new Set<() => void>();
 
 function load(): ViewPrefs {
@@ -35,19 +31,12 @@ function load(): ViewPrefs {
     typewriterMode: false,
     infoDrawerOpen: false,
     treeSortDesc: false,
-    formattingToolbarOpen: !(window.matchMedia?.("(max-width: 47.99rem)").matches ?? false),
   };
-  formattingToolbarChosen = false;
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "{}");
     if (typeof parsed === "object" && parsed !== null) {
       for (const key of PERSISTED_KEYS) {
         prefs[key] = (parsed as Record<string, unknown>)[key] === true;
-      }
-      const stored = (parsed as Record<string, unknown>).formattingToolbarOpen;
-      if (typeof stored === "boolean") {
-        prefs.formattingToolbarOpen = stored;
-        formattingToolbarChosen = true;
       }
     }
   } catch {
@@ -67,16 +56,10 @@ export function setViewPref(key: ViewPrefKey, value: boolean): void {
     return;
   }
   current = { ...prev, [key]: value };
-  if (key === "formattingToolbarOpen") {
-    formattingToolbarChosen = true;
-  }
   if (key !== "infoDrawerOpen") {
     const persisted: Record<string, boolean> = Object.fromEntries(
       PERSISTED_KEYS.map((k) => [k, current?.[k] ?? false]),
     );
-    if (formattingToolbarChosen) {
-      persisted.formattingToolbarOpen = current.formattingToolbarOpen;
-    }
     try {
       window.localStorage.setItem(VIEW_PREFS_STORAGE_KEY, JSON.stringify(persisted));
     } catch {
