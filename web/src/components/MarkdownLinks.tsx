@@ -24,7 +24,7 @@ export function Wikilink({
   const pkm = usePkm();
   const sourceId = useContext(WikilinkSourceContext);
   if (pkm === null) {
-    return <span className="wikilink">{children}</span>;
+    return <span className="wikilink cm-md-wikilink">{children}</span>;
   }
   const linkHeading = heading || undefined;
   const fromId = sourceId ?? pkm.currentFileId;
@@ -35,7 +35,7 @@ export function Wikilink({
     return (
       <button
         type="button"
-        className="wikilink wikilink-unresolved"
+        className="wikilink wikilink-unresolved cm-md-wikilink cm-md-wikilink-unresolved"
         title={`Create note “${stem}”`}
         onClick={(event) => {
           event.stopPropagation();
@@ -51,7 +51,7 @@ export function Wikilink({
   return (
     <a
       href={`/?file=${encodeURIComponent(resolved.id)}`}
-      className="wikilink"
+      className="wikilink cm-md-wikilink"
       data-note-id={resolved.id}
       onClick={(event) => {
         event.stopPropagation();
@@ -131,7 +131,10 @@ export function MarkdownLink({
 
   if (resolved.status === "unresolved") {
     return (
-      <span className="wikilink wikilink-unresolved" title={`Note not found: ${href}`}>
+      <span
+        className="wikilink wikilink-unresolved cm-md-wikilink cm-md-wikilink-unresolved"
+        title={`Note not found: ${href}`}
+      >
         {children}
       </span>
     );

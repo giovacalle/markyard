@@ -98,7 +98,7 @@ function SiteRow({ preview, url }: { preview: LinkPreviewData | undefined; url: 
   const [failedFavicon, setFailedFavicon] = useState<string | null>(null);
   const label = preview?.siteName?.trim() || preview?.hostname || hostnameOf(url);
   return (
-    <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+    <span className="cm-md-bookmark-site flex min-w-0 items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
       {favicon !== null && failedFavicon !== favicon ? (
         <img
           src={favicon}
@@ -110,7 +110,7 @@ function SiteRow({ preview, url }: { preview: LinkPreviewData | undefined; url: 
       ) : (
         <GlobeIcon data-testid="link-globe" className="size-3.5 shrink-0" />
       )}
-      <span className="truncate">{label}</span>
+      <span className="cm-md-bookmark-site-label truncate">{label}</span>
     </span>
   );
 }
@@ -291,24 +291,26 @@ function Bookmark({ url, children }: { url: string; children: ReactNode }) {
       onClick={stopPropagation}
       aria-label={data.title?.trim() || data.hostname}
       data-testid="link-bookmark"
-      className="flex min-h-24 overflow-hidden rounded-xl border border-neutral-200 bg-white text-neutral-900 no-underline transition-colors hover:border-neutral-300 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:border-neutral-700 dark:hover:bg-neutral-800/70"
+      className="cm-md-bookmark flex min-h-24 overflow-hidden rounded-xl border border-neutral-200 bg-white text-neutral-900 no-underline transition-colors hover:border-neutral-300 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:border-neutral-700 dark:hover:bg-neutral-800/70"
     >
-      <span className="flex min-w-0 flex-1 flex-col gap-1 p-3">
+      <span className="cm-md-bookmark-body flex min-w-0 flex-1 flex-col gap-1 p-3">
         {data.title?.trim() && (
-          <span className="line-clamp-2 text-sm leading-snug font-semibold">{data.title}</span>
+          <span className="cm-md-bookmark-title line-clamp-2 text-sm leading-snug font-semibold">
+            {data.title}
+          </span>
         )}
         {data.description?.trim() && (
-          <span className="line-clamp-2 text-xs leading-snug text-neutral-600 dark:text-neutral-400">
+          <span className="cm-md-bookmark-desc line-clamp-2 text-xs leading-snug text-neutral-600 dark:text-neutral-400">
             {data.description}
           </span>
         )}
-        <span className="mt-auto pt-1">
+        <span className="cm-md-bookmark-meta mt-auto pt-1">
           <SiteRow preview={data} url={url} />
         </span>
       </span>
       <OptionalImage
         src={data.image}
-        className="w-28 shrink-0 border-l border-neutral-200 bg-neutral-100 object-cover sm:w-40 dark:border-neutral-800 dark:bg-neutral-800"
+        className="cm-md-bookmark-image w-28 shrink-0 border-l border-neutral-200 bg-neutral-100 object-cover sm:w-40 dark:border-neutral-800 dark:bg-neutral-800"
       />
     </a>
   );

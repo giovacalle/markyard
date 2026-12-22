@@ -2,7 +2,13 @@
 // Subsequent rendering slices add their extensions here.
 import type { Extension } from "@codemirror/state";
 import { concealMarkup } from "./concealMarkup";
+import { type EditorLinkSlot, editorLinks } from "./editorLinks";
+import type { WidgetSlotRegistry } from "./editorWidgetSlots";
 
-export function livePreview(): Extension {
-  return [concealMarkup];
+export interface LivePreviewOptions {
+  readonly linkSlots?: WidgetSlotRegistry<EditorLinkSlot> | null;
+}
+
+export function livePreview(options: LivePreviewOptions = {}): Extension {
+  return [concealMarkup, editorLinks({ registry: options.linkSlots })];
 }

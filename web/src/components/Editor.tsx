@@ -39,7 +39,9 @@ import { useCapabilities } from "../capabilities";
 import { adoptUserSheet } from "../customCss";
 import { matchCodeLanguage } from "../editorCodeLanguages";
 import { type CompletionSources, pkmCompletions } from "../editorCompletion";
+import { type EditorLinkSlot, editorPkm } from "../editorLinks";
 import { focusMode, typewriterMode } from "../editorModes";
+import { WidgetSlotRegistry } from "../editorWidgetSlots";
 import { BUILT_IN_FENCE_META, type FencePluginMeta } from "../fencePluginMeta";
 import { fencePreviewPlugins, fencePreviews, FenceWidgetRegistry } from "../fencePreviews";
 import { fenceWidgetTheme } from "../fenceWidgetThemes";
@@ -67,6 +69,8 @@ import { noteStem } from "../wikilinks";
 import { EditorFenceHost } from "./EditorFenceHost";
 import { resolveFencePlugin } from "./fencePlugins";
 import { IconTooltip } from "./IconTooltip";
+import { BareUrlBookmark } from "./LinkPreview";
+import { MarkdownLink, Wikilink } from "./MarkdownLinks";
 import { OverflowToolbar, type OverflowToolbarItem } from "./OverflowToolbar";
 import { QueryBlock, QueryVaultDocumentsProvider } from "./QueryBlock";
 import { UserPluginApprovalNotice, useUserFencePlugins } from "./UserPluginBlock";
@@ -533,12 +537,14 @@ export function Editor({
   attachmentsRef.current = attachments;
   const imagePreviewsRef = useRef(new Compartment());
   const fencePluginsRef = useRef(new Compartment());
+  const pkmCompartmentRef = useRef(new Compartment());
   const focusModeRef = useRef(new Compartment());
   const typewriterRef = useRef(new Compartment());
   const prefs = useViewPrefs();
   const pkm = usePkm();
   const pkmRef = useRef(pkm);
   pkmRef.current = pkm;
+  const appliedPkmRef = useRef<typeof pkm | undefined>(undefined);
   const { enabledPlugins, unapprovedByLanguage } = useUserFencePlugins();
   const fencePreviewMetas = useMemo(() => {
     const metas: FencePluginMeta[] = [
@@ -581,6 +587,8 @@ export function Editor({
   const appliedFenceMetasKeyRef = useRef<string | null>(null);
   const [fenceWidgets] = useState(() => new FenceWidgetRegistry());
   const slots = useSyncExternalStore(fenceWidgets.subscribe, fenceWidgets.getSnapshot);
+  const [linkWidgets] = useState(() => new WidgetSlotRegistry<EditorLinkSlot>());
+  const linkSlots = useSyncExternalStore(linkWidgets.subscribe, linkWidgets.getSnapshot);
   const [hasQueryBlocks, setHasQueryBlocks] = useState(() => hasQueryFence(text ?? initialText));
   const [liveDraft, setLiveDraft] = useState<string | undefined>(() => getFullText?.());
   const liveDraftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -750,6 +758,7 @@ export function Editor({
 
     const initialFenceMetas = fencePreviewMetasRef.current;
     appliedFenceMetasKeyRef.current = initialFenceMetas.key;
+    appliedPkmRef.current = pkmRef.current;
 
     const state = EditorState.create({
       doc: initialTextRef.current,
@@ -761,7 +770,8 @@ export function Editor({
         syntaxHighlighting(MARKDOWN_HIGHLIGHT),
         syntaxHighlighting(CODE_HIGHLIGHT),
         syntaxHighlighting(YAML_HIGHLIGHT),
-        livePreview(),
+        livePreview({ linkSlots: linkWidgets }),
+        pkmCompartmentRef.current.of(editorPkm.of(pkmRef.current)),
         history(),
         imagePlaceholders,
         imagePreviewsRef.current.of(
@@ -850,7 +860,7 @@ export function Editor({
       viewRef.current = null;
       view.destroy();
     };
-  }, [editorRef, fenceWidgets, scheduleLiveDraft]);
+  }, [editorRef, fenceWidgets, linkWidgets, scheduleLiveDraft]);
 
   useEffect(() => () => clearTimeout(liveDraftTimerRef.current), []);
 
@@ -864,10 +874,20 @@ export function Editor({
   }, [hasQueryBlocks, active, frontmatter, text, scheduleLiveDraft]);
 
   useEffect(() => {
-    if (slots.length > 0) {
+    if (slots.length > 0 || linkSlots.length > 0) {
       viewRef.current?.requestMeasure();
     }
-  }, [slots]);
+  }, [slots, linkSlots]);
+
+  useEffect(() => {
+    if (appliedPkmRef.current === pkm) {
+      return;
+    }
+    appliedPkmRef.current = pkm;
+    viewRef.current?.dispatch({
+      effects: pkmCompartmentRef.current.reconfigure(editorPkm.of(pkm)),
+    });
+  }, [pkm]);
 
   // Hidden → shown: catch up with text edited elsewhere, then focus where the cursor was left.
   useEffect(() => {
@@ -1188,6 +1208,36 @@ export function Editor({
           );
         }
         return null;
+      })}
+      {linkSlots.map((slot) => {
+        const data = slot.data;
+        if (data.kind === "link") {
+          return createPortal(
+            <MarkdownLink href={data.href} title={data.title} className="cm-md-link">
+              {data.label}
+            </MarkdownLink>,
+            slot.dom,
+            String(slot.key),
+          );
+        }
+        if (data.kind === "wikilink") {
+          return createPortal(
+            <Wikilink target={data.target} heading={data.heading}>
+              {data.label}
+            </Wikilink>,
+            slot.dom,
+            String(slot.key),
+          );
+        }
+        return createPortal(
+          <BareUrlBookmark url={data.url}>
+            <MarkdownLink href={data.url} className="cm-md-link">
+              {data.url}
+            </MarkdownLink>
+          </BareUrlBookmark>,
+          slot.dom,
+          String(slot.key),
+        );
       })}
     </div>
   );

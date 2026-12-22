@@ -1,7 +1,8 @@
 // Live image previews in the editor: a resolved vault image (relative path or legacy
 // `/api/files/<id>/blob`) shows its Drive thumbnail under its line, and its URL folds into a small
 // image chip until the cursor or selection touches the image. Unresolved refs stay unfolded with a
-// reason below their line; code blocks, pending refs, and external images are left alone.
+// reason below their line, and external images show a CSP-safe blocked fallback; code blocks and
+// pending refs are left alone.
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, type Range, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
@@ -145,6 +146,30 @@ class BrokenImagePreview extends WidgetType {
   }
 }
 
+class BlockedImagePreview extends WidgetType {
+  constructor(readonly alt: string) {
+    super();
+  }
+
+  eq(other: BlockedImagePreview): boolean {
+    return other.alt === this.alt;
+  }
+
+  toDOM(): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "cm-image-preview cm-image-preview-missing";
+    const text = `Image blocked: ${this.alt || "image"}`;
+    box.setAttribute("role", "img");
+    box.setAttribute("aria-label", text);
+    box.textContent = text;
+    return box;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 const CHIP = Decoration.replace({ widget: new LinkChip() });
 
 const DEFAULT_RESOLVER: ImageResolver = (ref) =>
@@ -168,13 +193,23 @@ function previewDecorations(
         return false;
       }
       const resolution = resolve(state.sliceDoc(url.from, url.to));
-      if (resolution.status === "pending" || resolution.status === "external") {
+      if (resolution.status === "pending") {
         return false;
       }
       const marks = node.getChildren("LinkMark");
       // Marks: `![`, `]`, `(`, …, `)`.
       const alt = marks.length >= 2 ? state.sliceDoc(marks[0].to, marks[1].from) : "";
       const line = state.doc.lineAt(node.to);
+      if (resolution.status === "external") {
+        ranges.push(
+          Decoration.widget({
+            widget: new BlockedImagePreview(alt),
+            block: true,
+            side: 1,
+          }).range(line.to),
+        );
+        return false;
+      }
       if (resolution.status === "unresolved") {
         ranges.push(
           Decoration.widget({
@@ -215,10 +250,20 @@ function previewDecorations(
         continue;
       }
       const resolution = resolve(embed.ref);
-      if (resolution.status === "pending" || resolution.status === "external") {
+      if (resolution.status === "pending") {
         continue;
       }
       const line = state.doc.lineAt(link.to);
+      if (resolution.status === "external") {
+        ranges.push(
+          Decoration.widget({
+            widget: new BlockedImagePreview(embed.alt),
+            block: true,
+            side: 1,
+          }).range(line.to),
+        );
+        continue;
+      }
       if (resolution.status === "unresolved") {
         ranges.push(
           Decoration.widget({
