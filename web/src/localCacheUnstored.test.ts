@@ -1,0 +1,257 @@
+import { QueryClient } from "@tanstack/react-query";
+import { HttpResponse, http } from "msw";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import type { DriveNode } from "./api";
+import {
+  clearLocalCache,
+  hasPersistedPendingWork,
+  readAllPendingOps,
+  readPendingWrite,
+  writeCachedFolder,
+  writeCachedSession,
+} from "./localCache";
+import { isLocalId } from "./localIds";
+import { OpsQueue } from "./opsQueue";
+import { SyncQueue } from "./syncQueue";
+import { childrenKey } from "./treeCache";
+
+const server = setupServer();
+
+beforeAll(() => {
+  server.listen({ onUnhandledFrame: "error" });
+});
+
+afterEach(() => {
+  server.resetHandlers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  setOnline(true);
+});
+
+afterAll(() => {
+  server.close();
+});
+
+function setOnline(online: boolean): void {
+  Object.defineProperty(navigator, "onLine", { configurable: true, value: online });
+}
+
+function makeNode(id: string, name: string, kind: DriveNode["kind"]): DriveNode {
+  return { id, name, kind, modifiedTime: "2026-11-23T10:00:00.000Z" };
+}
+
+/** Makes every write to the named stores fail as it does when the storage quota is used up. */
+function fillStorage(...stores: string[]) {
+  const spies = (["put", "add"] as const).map((method) => {
+    const original = IDBObjectStore.prototype[method];
+    return vi.spyOn(IDBObjectStore.prototype, method).mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (stores.includes(this.name)) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      return key === undefined ? original.call(this, value) : original.call(this, value, key);
+    });
+  });
+  return { free: () => spies.forEach((spy) => spy.mockRestore()) };
+}
+
+function makeHarness() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const syncQueue = new SyncQueue(queryClient);
+  const opsQueue = new OpsQueue(queryClient, syncQueue);
+  syncQueue.setOnLocalFileFlush(() => {
+    void opsQueue.flushAll();
+  });
+  return {
+    queryClient,
+    syncQueue,
+    opsQueue,
+    dispose: () => {
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  };
+}
+
+function recordPuts(fileId: string) {
+  const puts: { ifMatch: string | null; text: string }[] = [];
+  server.use(
+    http.put(`/api/files/${fileId}/content`, async ({ request }) => {
+      puts.push({ ifMatch: request.headers.get("If-Match"), text: await request.text() });
+      return new HttpResponse(null, { status: 204, headers: { ETag: `"etag-${puts.length}-up"` } });
+    }),
+  );
+  return puts;
+}
+
+const failures: [string, () => void][] = [
+  ["IndexedDB is missing", () => vi.stubGlobal("indexedDB", undefined)],
+  ["storage is full", () => void fillStorage("outbox", "ops")],
+];
+
+describe.each(failures)("when %s", (_name, breakStorage) => {
+  it("uploads an edit saved online", async () => {
+    breakStorage();
+    const puts = recordPuts("doc-1");
+    const { syncQueue, dispose } = makeHarness();
+
+    const state = await syncQueue.saveAndSettle("doc-1", "my edit", '"etag-1"', "old");
+
+    expect(state).toEqual({ status: "synced" });
+    expect(puts).toEqual([{ ifMatch: '"etag-1"', text: "my edit" }]);
+    expect(await hasPersistedPendingWork()).toBe(false);
+    dispose();
+  });
+
+  it("says an offline edit is not stored, then uploads the latest text once online", async () => {
+    breakStorage();
+    const puts = recordPuts("doc-1");
+    const { syncQueue, dispose } = makeHarness();
+    setOnline(false);
+
+    await syncQueue.saveAndSettle("doc-1", "first", '"etag-1"', "old");
+    const state = await syncQueue.saveAndSettle("doc-1", "second", '"etag-1"', "old");
+    expect(state).toMatchObject({ status: "error", notStored: true });
+    expect(syncQueue.getSnapshot().pendingCount).toBe(1);
+
+    setOnline(true);
+    await syncQueue.flushAll();
+    expect(puts).toEqual([{ ifMatch: '"etag-1"', text: "second" }]);
+    expect(syncQueue.getFileState("doc-1")).toEqual({ status: "synced" });
+    dispose();
+  });
+
+  it("keeps a queued operation and sends it, with the edits made to the new note", async () => {
+    breakStorage();
+    const { queryClient, syncQueue, opsQueue, dispose } = makeHarness();
+    queryClient.setQueryData(childrenKey("root"), []);
+    const created: { name: string; text: string }[] = [];
+    server.use(
+      http.post("/api/folders/root/files", async ({ request }) => {
+        const url = new URL(request.url);
+        created.push({ name: url.searchParams.get("name") ?? "", text: await request.text() });
+        return HttpResponse.json(makeNode("real-1", "Idea.md", "markdown"), {
+          status: 201,
+          headers: { ETag: '"etag-1"' },
+        });
+      }),
+    );
+    setOnline(false);
+
+    const res = await opsQueue.createFile({ parentId: "root", name: "Draft.md" });
+    expect(isLocalId(res.node.id)).toBe(true);
+    await opsQueue.renameFile(res.node.id, "Idea.md", "Draft.md");
+    await syncQueue.saveAndSettle(res.node.id, "typed offline", "", "");
+    expect(opsQueue.getSnapshot().ops).toMatchObject([
+      { op: { kind: "create_file", name: "Idea.md" }, state: { status: "error", notStored: true } },
+    ]);
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(created).toHaveLength(1);
+    expect(created[0]!.text).toContain("typed offline");
+    expect(opsQueue.getSnapshot().pendingCount).toBe(0);
+    expect(await hasPersistedPendingWork()).toBe(false);
+    dispose();
+  });
+});
+
+describe("when storage fills up part-way", () => {
+  it("uploads the newest text over the older one still stored, and drops the stored one", async () => {
+    const puts = recordPuts("doc-1");
+    const { syncQueue, dispose } = makeHarness();
+    setOnline(false);
+    await syncQueue.saveAndSettle("doc-1", "stored", '"etag-1"', "old");
+
+    const storage = fillStorage("outbox", "files");
+    await syncQueue.saveAndSettle("doc-1", "newest", '"etag-x"', "stored");
+    setOnline(true);
+    await syncQueue.flushAll();
+    expect(puts).toEqual([{ ifMatch: '"etag-1"', text: "newest" }]);
+
+    // After a reload, nothing is left that would upload the older text again.
+    storage.free();
+    await clearMemory();
+    expect(await readPendingWrite("doc-1")).toBeUndefined();
+    dispose();
+  });
+
+  it("stores the kept changes as soon as there is room again", async () => {
+    const { syncQueue, opsQueue, queryClient, dispose } = makeHarness();
+    queryClient.setQueryData(childrenKey("root"), []);
+    setOnline(false);
+    const storage = fillStorage("outbox", "ops");
+    await syncQueue.saveAndSettle("doc-1", "first", '"etag-1"', "old");
+    await opsQueue.createFolder({ parentId: "root", name: "New" });
+
+    storage.free();
+    const state = await syncQueue.saveAndSettle("doc-2", "second", '"etag-1"', "old");
+    expect(state).toEqual({ status: "pending" });
+
+    await clearMemory();
+    expect((await readPendingWrite("doc-1"))?.text).toBe("first");
+    expect((await readAllPendingOps()).map((op) => op.kind)).toEqual(["create_folder"]);
+    dispose();
+  });
+
+  it("forgets kept changes on sign-out and on an account change", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    const { syncQueue, dispose } = makeHarness();
+    setOnline(false);
+    await writeCachedSession("alice@example.com");
+    await syncQueue.saveAndSettle("doc-1", "alice's", '"etag-1"', "old");
+    await writeCachedSession("bob@example.com");
+    expect(await readPendingWrite("doc-1")).toBeUndefined();
+
+    await syncQueue.saveAndSettle("doc-1", "bob's", '"etag-1"', "old");
+    await clearLocalCache();
+    expect(await hasPersistedPendingWork()).toBe(false);
+    dispose();
+  });
+});
+
+it("keeps the other queued operations when an S3 cursor cannot be stored", async () => {
+  const { queryClient, opsQueue, dispose } = makeHarness();
+  const folders = [makeNode("s3:a", "A", "folder"), makeNode("s3:b", "B", "folder")];
+  queryClient.setQueryData(childrenKey("root"), folders);
+  await writeCachedFolder("root", folders);
+  setOnline(false);
+  await opsQueue.renameFolder("s3:a", "A2", "A");
+  const other = await opsQueue.createFolder({ parentId: "root", name: "Other" });
+  opsQueue.setBackend("s3");
+
+  const cursors: (string | null)[] = [];
+  let queuedDuringRename: string[] = [];
+  server.use(
+    http.patch("/api/folders/s3%3Aa", ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+      cursors.push(cursor);
+      if (cursor === null) {
+        fillStorage("ops");
+        return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
+      }
+      queuedDuringRename = opsQueue.getSnapshot().ops.map((item) => item.op.opId);
+      return HttpResponse.json(makeNode("s3:a", "A2", "folder"));
+    }),
+    http.post("/api/folders/root/folders", () =>
+      HttpResponse.json(makeNode("s3:other", "Other", "folder"), { status: 201 }),
+    ),
+  );
+  setOnline(true);
+  await opsQueue.flushAll();
+
+  expect(cursors).toEqual([null, "c0"]);
+  expect(queuedDuringRename).toContain(other.opId);
+  expect(queuedDuringRename).toHaveLength(2);
+  dispose();
+});
+
+/** Drops what is only in memory, as a page reload does. */
+async function clearMemory(): Promise<void> {
+  const { forgetUnstoredChanges } = await import("./localCache");
+  forgetUnstoredChanges();
+}

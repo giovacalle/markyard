@@ -117,6 +117,7 @@ import {
   clearLocalCache,
   clearVaultCache,
   hasPersistedPendingWork,
+  hasUnstoredPendingWork,
   hydrateQueryClient,
   requestPersistentStorage,
   writeCachedRoot,
@@ -502,6 +503,21 @@ function SessionContent({
   const pendingOpsCount = usePendingOpsCount();
   const pendingSyncCount = useTotalPendingSyncCount();
   const online = useOnlineStatus();
+
+  // Closing the page loses the changes that exist only in memory.
+  useEffect(() => {
+    if (pendingSyncCount === 0) {
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (hasUnstoredPendingWork()) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [pendingSyncCount]);
+
   const [dirty, setDirty] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1079,7 +1095,9 @@ function SessionContent({
           : "notes";
     const offlineMessage = isOffline
       ? pendingSyncCount > 0
-        ? `Offline — ${pendingSyncCount} ${offlineUnit} saved locally, will sync when online`
+        ? hasUnstoredPendingWork()
+          ? `Offline — ${pendingSyncCount} ${offlineUnit} not fully stored on this device, keep this page open`
+          : `Offline — ${pendingSyncCount} ${offlineUnit} saved locally, will sync when online`
         : "Offline — showing cached notes"
       : undefined;
 

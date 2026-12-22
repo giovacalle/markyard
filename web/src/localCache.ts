@@ -12,6 +12,7 @@ import { clearCachedImages } from "./imageCache";
 import { isLocalId, makeOpId } from "./localIds";
 import { resetSettings } from "./settings";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
+import { UnstoredRows, type Rows } from "./unstoredChanges";
 
 /**
  * Timestamp in the past used when seeding React Query from IndexedDB so cached data renders
@@ -248,6 +249,16 @@ export type PendingOp =
       idempotencyKey?: string;
     });
 
+/** What the functions below need from the database: Dexie, or the changes it refused. */
+interface CacheDb {
+  meta: Rows<MetaRow, string>;
+  folders: Rows<CachedFolder, string>;
+  files: Rows<CachedFile, string>;
+  outbox: Rows<PendingWrite, string>;
+  ops: Rows<PendingOp, number>;
+  transaction<T>(mode: "rw", tables: unknown, run: () => Promise<T>): PromiseLike<T>;
+}
+
 class MarkyardDB extends Dexie {
   meta!: Table<MetaRow, string>;
   folders!: EntityTable<CachedFolder, "folderId">;
@@ -279,6 +290,8 @@ class MarkyardDB extends Dexie {
 }
 
 let dbInstance: MarkyardDB | null = null;
+/** The last account signed in on this page: its changes kept in memory must not reach another. */
+let sessionEmail: string | undefined;
 
 function getDb(): MarkyardDB | null {
   if (typeof indexedDB === "undefined") {
@@ -292,18 +305,131 @@ function getDb(): MarkyardDB | null {
 
 /**
  * Swallows IndexedDB errors (for example private browsing quotas or blocked storage):
- * the local cache degrades gracefully without breaking online editing.
+ * the local cache degrades gracefully without breaking online editing. For cached copies and
+ * reads only: a lost pending edit or operation is lost user data, so those writes go through
+ * `keep`.
  */
-async function safe<T>(fn: (db: MarkyardDB) => Promise<T>, fallback: T): Promise<T> {
+async function safe<T>(fn: (db: CacheDb) => PromiseLike<T>, fallback: T): Promise<T> {
+  if (hasUnstoredChanges()) {
+    return runOnUnstored(fn);
+  }
   const db = getDb();
   if (db === null) {
     return fallback;
   }
   try {
-    return await fn(db);
+    return await fn(db as CacheDb);
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Runs a change to the pending edits or operations. When IndexedDB refuses it, the change is made
+ * in memory instead, and every function here sees it until it can be stored.
+ */
+async function keep<T>(fn: (db: CacheDb) => PromiseLike<T>): Promise<T> {
+  const db = getDb();
+  if (!hasUnstoredChanges() && db !== null) {
+    try {
+      return await fn(db as CacheDb);
+    } catch {
+      // Refused: redo it in memory.
+    }
+  }
+  return runOnUnstored(fn);
+}
+
+function storedRows<K extends "meta" | "folders" | "files" | "outbox" | "ops">(name: K) {
+  return () => (getDb() as CacheDb | null)?.[name];
+}
+
+const unstored = {
+  meta: new UnstoredRows<MetaRow, string>(storedRows("meta"), "key"),
+  folders: new UnstoredRows<CachedFolder, string>(storedRows("folders"), "folderId"),
+  files: new UnstoredRows<CachedFile, string>(storedRows("files"), "fileId"),
+  outbox: new UnstoredRows<PendingWrite, string>(storedRows("outbox"), "fileId"),
+  ops: new UnstoredRows<PendingOp, number>(storedRows("ops"), "seq"),
+};
+const unstoredTables = Object.values(unstored);
+const unstoredDb: CacheDb = { ...unstored, transaction: (_mode, _tables, run) => run() };
+/** Runs the functions on `unstoredDb` one at a time, as a transaction would. */
+let unstoredTurn: Promise<unknown> = Promise.resolve();
+
+function hasUnstoredChanges(): boolean {
+  return unstoredTables.some((table) => !table.isEmpty);
+}
+
+function runOnUnstored<T>(fn: (db: CacheDb) => PromiseLike<T>): Promise<T> {
+  const version = () => unstoredTables.reduce((sum, table) => sum + table.version, 0);
+  const run = unstoredTurn.then(async () => {
+    const before = version();
+    const result = await fn(unstoredDb);
+    if (version() !== before) {
+      await storeUnstoredChanges();
+    }
+    return result;
+  });
+  unstoredTurn = run.catch(() => undefined);
+  return run;
+}
+
+/** Tries to move the changes kept in memory to IndexedDB, or at least the deletions. */
+async function storeUnstoredChanges(): Promise<void> {
+  const db = getDb();
+  const store = async (write: (table: (typeof unstoredTables)[number]) => Promise<void>) => {
+    if (db === null) {
+      return false;
+    }
+    try {
+      await db.transaction("rw", [db.meta, db.folders, db.files, db.outbox, db.ops], async () => {
+        for (const table of unstoredTables) {
+          await write(table);
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await store((table) => table.store())) {
+    forgetUnstoredTables();
+    return;
+  }
+  // Full storage still accepts deletions. Without them, a reload would send work already done.
+  const deletionsStored = await store((table) => table.storeDeletions());
+  if (deletionsStored) {
+    unstoredTables.forEach((table) => table.forgetDeletions());
+  }
+  if (!hasUnstoredPendingWork() && (deletionsStored || db === null)) {
+    // Only cached copies are left, which can be read again.
+    forgetUnstoredTables();
+  }
+}
+
+function forgetUnstoredTables(): void {
+  unstoredTables.forEach((table) => table.forget());
+}
+
+/** Drops the edits and operations that exist only in memory. */
+export function forgetUnstoredChanges(): void {
+  forgetUnstoredTables();
+  unstoredTurn = unstoredTurn.then(forgetUnstoredTables);
+}
+
+/** Whether any pending edit or operation exists only in memory. */
+export function hasUnstoredPendingWork(): boolean {
+  return unstored.outbox.hasRows || unstored.ops.hasRows;
+}
+
+/** Whether the latest edit of `fileId` exists only in memory, so closing the page loses it. */
+export function isPendingWriteUnstored(fileId: string): boolean {
+  return unstored.outbox.hasUnstored(fileId);
+}
+
+/** Whether `op` exists only in memory, so closing the page loses it. */
+export function isPendingOpUnstored(op: PendingOp): boolean {
+  return op.seq !== undefined && unstored.ops.hasUnstored(op.seq);
 }
 
 export function readCachedAccount(): Promise<CachedAccount | undefined> {
@@ -496,6 +622,10 @@ export function writeCachedSession(
     ...(name !== undefined && name.trim().length > 0 ? { name } : {}),
     ...(cloudSync === true ? { cloudSync } : {}),
   };
+  if (sessionEmail !== undefined && sessionEmail !== email) {
+    forgetUnstoredChanges();
+  }
+  sessionEmail = email;
   return safe(async (db) => {
     return db.transaction("rw", [db.meta, db.folders, db.files, db.outbox, db.ops], async () => {
       const existing = (await db.meta.get("account")) as CachedAccount | undefined;
@@ -671,7 +801,7 @@ export function updateCachedFileRevision(fileId: string, revision: string): Prom
  * text still matches the queued edit's `baseText` (e.g. a metadata-only tag bump).
  */
 export function rebasePendingWrite(fileId: string, revision: string): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.files, db.outbox], async () => {
       const now = Date.now();
       const existingFile = await db.files.get(fileId);
@@ -683,7 +813,7 @@ export function rebasePendingWrite(fileId: string, revision: string): Promise<vo
         await db.outbox.put({ ...existingPending, baseRevision: revision, updatedAt: now });
       }
     });
-  }, undefined);
+  });
 }
 
 /**
@@ -724,7 +854,7 @@ export function writeCachedRemoteFile(
  * Returns the pending write if one prevented deletion.
  */
 export function deleteCachedRemoteFile(fileId: string): Promise<PendingWrite | undefined> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const pending = await db.outbox.get(fileId);
       if (pending !== undefined) {
@@ -733,20 +863,20 @@ export function deleteCachedRemoteFile(fileId: string): Promise<PendingWrite | u
       await db.files.delete(fileId);
       return undefined;
     });
-  }, undefined);
+  });
 }
 
 export function deleteCachedFile(fileId: string): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.files, db.outbox], async () => {
       await db.files.delete(fileId);
       await db.outbox.delete(fileId);
     });
-  }, undefined);
+  });
 }
 
 export function deleteCachedFolderTree(folderIds: string[], fileIds: string[]): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       if (folderIds.length > 0) {
         await db.folders.bulkDelete(folderIds);
@@ -756,7 +886,7 @@ export function deleteCachedFolderTree(folderIds: string[], fileIds: string[]): 
         await db.outbox.bulkDelete(fileIds);
       }
     });
-  }, undefined);
+  });
 }
 
 /**
@@ -769,11 +899,7 @@ export function deleteCachedSubtree(
   knownFolderIds: readonly string[] = [],
   knownFileIds: readonly string[] = [],
 ): Promise<{ folderIds: string[]; fileIds: string[] }> {
-  const fallback = {
-    folderIds: Array.from(new Set([rootFolderId, ...knownFolderIds])),
-    fileIds: Array.from(new Set(knownFileIds)),
-  };
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       const cachedFolders = await db.folders.toArray();
       const byFolder = new Map<string, DriveNode[]>();
@@ -818,7 +944,7 @@ export function deleteCachedSubtree(
       }
       return { folderIds, fileIds };
     });
-  }, fallback);
+  });
 }
 
 export function readPendingWrite(fileId: string): Promise<PendingWrite | undefined> {
@@ -852,15 +978,7 @@ export function upsertPendingWrite(
   baseRevision: string,
   baseText?: string,
 ): Promise<PendingWrite> {
-  const fallback: PendingWrite = {
-    fileId,
-    text,
-    baseRevision,
-    baseText,
-    seq: Date.now(),
-    updatedAt: Date.now(),
-  };
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const existing = await db.outbox.get(fileId);
       const entry: PendingWrite = {
@@ -880,7 +998,7 @@ export function upsertPendingWrite(
       });
       return entry;
     });
-  }, fallback);
+  });
 }
 
 /**
@@ -893,7 +1011,7 @@ export function completePendingWrite(
   syncedText: string,
   newRevision: string,
 ): Promise<PendingWrite | null> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const current = await db.outbox.get(fileId);
       const now = Date.now();
@@ -907,13 +1025,13 @@ export function completePendingWrite(
       await db.files.put({ fileId, text: current.text, revision: newRevision, updatedAt: now });
       return next;
     });
-  }, null);
+  });
 }
 
 export function deletePendingWrite(fileId: string): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.outbox.delete(fileId);
-  }, undefined);
+  });
 }
 
 /**
@@ -923,32 +1041,29 @@ export function deletePendingWrite(fileId: string): Promise<void> {
 export function discardPendingWrite(
   fileId: string,
 ): Promise<{ reverted: { text: string; revision: string } | null; hadPending: boolean }> {
-  return safe(
-    async (db) => {
-      return await db.transaction("rw", [db.files, db.outbox], async () => {
-        const pending = await db.outbox.get(fileId);
-        if (pending === undefined) {
-          return { reverted: null, hadPending: false };
-        }
-        await db.outbox.delete(fileId);
-        if (pending.baseText !== undefined) {
-          await db.files.put({
-            fileId,
-            text: pending.baseText,
-            revision: pending.baseRevision,
-            updatedAt: Date.now(),
-          });
-          return {
-            reverted: { text: pending.baseText, revision: pending.baseRevision },
-            hadPending: true,
-          };
-        }
-        await db.files.delete(fileId);
-        return { reverted: null, hadPending: true };
-      });
-    },
-    { reverted: null, hadPending: false },
-  );
+  return keep(async (db) => {
+    return await db.transaction("rw", [db.files, db.outbox], async () => {
+      const pending = await db.outbox.get(fileId);
+      if (pending === undefined) {
+        return { reverted: null, hadPending: false };
+      }
+      await db.outbox.delete(fileId);
+      if (pending.baseText !== undefined) {
+        await db.files.put({
+          fileId,
+          text: pending.baseText,
+          revision: pending.baseRevision,
+          updatedAt: Date.now(),
+        });
+        return {
+          reverted: { text: pending.baseText, revision: pending.baseRevision },
+          hadPending: true,
+        };
+      }
+      await db.files.delete(fileId);
+      return { reverted: null, hadPending: true };
+    });
+  });
 }
 
 /**
@@ -958,6 +1073,7 @@ export function discardPendingWrite(
  */
 export function clearVaultCache(): Promise<void> {
   localCacheGeneration += 1;
+  forgetUnstoredChanges();
   setCustomCssMarker(false);
   clearCloudStateStamp();
   return safe(async (db) => {
@@ -978,6 +1094,7 @@ export function clearVaultCache(): Promise<void> {
 /** Empties the local note cache, and deletes the attachment images cached on this device. */
 export function clearLocalCache(): Promise<void> {
   localCacheGeneration += 1;
+  forgetUnstoredChanges();
   setCustomCssMarker(false);
   clearCloudStateStamp();
   void clearCachedImages();
@@ -1012,17 +1129,17 @@ export function readPendingOp(opId: string): Promise<PendingOp | undefined> {
 
 /** Persists an in-flight folder op checkpoint so a reload mid-operation resumes from its cursor. */
 export function putPendingOp(op: PendingOp): Promise<PendingOp[]> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       await db.ops.add(op);
       return await db.ops.orderBy("seq").toArray();
     });
-  }, []);
+  });
 }
 
 /** Deletes a single persisted structural operation by its stable `opId`. */
 export function deletePendingOp(opId: string): Promise<PendingOp | undefined> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       const all = await db.ops.orderBy("seq").toArray();
       const target = all.find((op) => op.opId === opId);
@@ -1031,12 +1148,12 @@ export function deletePendingOp(opId: string): Promise<PendingOp | undefined> {
       }
       return target;
     });
-  }, undefined);
+  });
 }
 
 /** Saves the latest S3 continuation cursor onto a queued folder op so replay resumes safely. */
 export function updatePendingOpCursor(opId: string, cursor: string): Promise<PendingOp[]> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       const all = await db.ops.orderBy("seq").toArray();
       const target = all.find((op) => op.opId === opId);
@@ -1051,7 +1168,7 @@ export function updatePendingOpCursor(opId: string, cursor: string): Promise<Pen
       }
       return await db.ops.orderBy("seq").toArray();
     });
-  }, []);
+  });
 }
 
 /** Whether `op` still heads for the destination `plan` names (same target, same body). */
@@ -1085,7 +1202,7 @@ function sameRelease(a: ReleaseIdentity, b: ReleaseIdentity): boolean {
  * that includes `db.ops` and `db.meta`.
  */
 async function recordClaimReleasesInTx(
-  db: MarkyardDB,
+  db: CacheDb,
   before: readonly PendingOp[],
   now: number,
 ): Promise<ClaimRelease[]> {
@@ -1135,7 +1252,7 @@ async function recordClaimReleasesInTx(
 
 /** Records the S3 plan a cursorless folder op is about to send, so dropping it releases the claim. */
 export function markPendingOpPlanSent(opId: string, sentPlan: SentPlan): Promise<PendingOp[]> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       const all = await db.ops.orderBy("seq").toArray();
       const target = all.find((op) => op.opId === opId);
@@ -1148,7 +1265,7 @@ export function markPendingOpPlanSent(opId: string, sentPlan: SentPlan): Promise
       }
       return await db.ops.orderBy("seq").toArray();
     });
-  }, []);
+  });
 }
 
 /** Reads the persisted claim releases still waiting to be sent. */
@@ -1344,7 +1461,7 @@ function hasInterveningNameClash(
 }
 
 async function removeIdsFromDbFolders(
-  db: MarkyardDB,
+  db: CacheDb,
   removeIds: ReadonlySet<string>,
   now: number,
 ): Promise<void> {
@@ -1361,7 +1478,7 @@ async function removeIdsFromDbFolders(
 }
 
 async function readFileSnapshotInTx(
-  db: MarkyardDB,
+  db: CacheDb,
   fileId: string,
 ): Promise<{ text: string; revision: string } | undefined> {
   const outbox = await db.outbox.get(fileId);
@@ -1373,7 +1490,7 @@ async function readFileSnapshotInTx(
 }
 
 async function readSubtreeSnapshotInTx(
-  db: MarkyardDB,
+  db: CacheDb,
   folderIds: readonly string[],
   fileIds: readonly string[],
 ): Promise<DeletedSubtreeSnapshot> {
@@ -1402,19 +1519,7 @@ export function enqueueOrCoalesceOp(
   incoming: PendingOp,
   options?: EnqueueOrCoalesceOptions,
 ): Promise<EnqueueOrCoalesceResult> {
-  const fallback: EnqueueOrCoalesceResult = {
-    ops: [incoming],
-    activeOp: incoming,
-    cancelledOpIds: [],
-    cancelledLocalFileIds: [],
-    cancelledLocalFolderIds: [],
-    deletedFileIds: [],
-    deletedFolderIds: [],
-    emittedDeleteOps: [],
-    claimReleases: [],
-  };
-
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction(
       "rw",
       [db.meta, db.folders, db.files, db.outbox, db.ops],
@@ -2053,7 +2158,7 @@ export function enqueueOrCoalesceOp(
         };
       },
     );
-  }, fallback);
+  });
 }
 
 export interface RemapLocalIdOptions {
@@ -2127,14 +2232,7 @@ function rewriteOpIdReferences(op: PendingOp, localId: string, realId: string): 
  * `outbox`, and `ops` inside a single Dexie `rw` transaction.
  */
 export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLocalIdResult> {
-  const fallback: RemapLocalIdResult = {
-    hasChainedOutbox: false,
-    hasFollowUpRename: false,
-    displayNode: options.realNode,
-    rewrittenOps: [],
-  };
-
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
       const {
         completedOpId,
@@ -2279,7 +2377,7 @@ export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLoc
         rewrittenOps,
       };
     });
-  }, fallback);
+  });
 }
 
 export interface RemapItemIdResult {
@@ -2299,14 +2397,7 @@ export function remapItemIdInDb(
   node: DriveNode,
   options?: { completedOpId?: string; revision?: string },
 ): Promise<RemapItemIdResult> {
-  const fallback: RemapItemIdResult = {
-    hasOutbox: false,
-    hasFollowUpRename: false,
-    displayNode: node,
-    rewrittenOps: [],
-  };
-
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
       const now = Date.now();
       const completedOpId = options?.completedOpId;
@@ -2418,7 +2509,7 @@ export function remapItemIdInDb(
         rewrittenOps,
       };
     });
-  }, fallback);
+  });
 }
 
 /** Restores a locally deleted file back into IndexedDB (`folders` and `files`) on Discard. */
@@ -2501,7 +2592,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
   remainingOps: PendingOp[];
   claimReleases: ClaimRelease[];
 }> {
-  const fallback = {
+  const nothingDiscarded = {
     discarded: null,
     cancelledOpIds: [],
     removedLocalFileIds: [],
@@ -2511,7 +2602,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
     claimReleases: [],
   };
 
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction(
       "rw",
       [db.meta, db.folders, db.files, db.outbox, db.ops],
@@ -2519,7 +2610,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
         const all = await db.ops.orderBy("seq").toArray();
         const target = all.find((o) => o.opId === opId);
         if (target === undefined || target.seq === undefined) {
-          return { ...fallback, remainingOps: all };
+          return { ...nothingDiscarded, remainingOps: all };
         }
 
         const now = Date.now();
@@ -2678,7 +2769,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
         };
       },
     );
-  }, fallback);
+  });
 }
 
 /**

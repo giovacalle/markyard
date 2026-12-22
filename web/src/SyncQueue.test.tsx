@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
@@ -25,9 +26,11 @@ beforeAll(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   server.resetHandlers();
   history.replaceState(null, "", "/");
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+  onlineManager.setOnline(true);
 });
 
 afterAll(() => {
@@ -164,6 +167,47 @@ describe("local-first writes and background sync queue", () => {
         revision: OFFLINE_EDIT_PENDING.baseRevision,
       });
     });
+  });
+
+  it("asks to keep the page open when the device cannot store an offline edit", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    history.replaceState(null, "", "/?file=doc-1");
+    const puts: string[] = [];
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [OFFLINE_EDIT_DOC] }),
+      ),
+      http.get("/api/files/doc-1/content", () => contentResponse("# Initial", '"etag-1"')),
+      http.put("/api/files/doc-1/content", async ({ request }) => {
+        puts.push(await request.text());
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
+    const isCloseBlocked = () =>
+      !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+    render(<App />);
+    const view = await getEditorView(await enterEditor());
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("# Initial"));
+    setOnline(false);
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: "# Initial".length, insert: "# Offline edit" } });
+    });
+    pressSave();
+
+    expect(
+      await screen.findByText(/this device could not store them. Keep this page open/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Offline — 1 note not fully stored on this device, keep this page open"),
+    ).toBeInTheDocument();
+    expect(isCloseBlocked()).toBe(true);
+
+    setOnline(true);
+    await vi.waitFor(() => expect(puts).toEqual(["# Offline edit"]));
+    await vi.waitFor(() => expect(isCloseBlocked()).toBe(false));
   });
 
   it("reopens an offline edit after reload and syncs to Drive automatically on reconnect", async () => {

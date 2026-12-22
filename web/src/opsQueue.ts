@@ -30,6 +30,7 @@ import {
   discardPendingOpInDb,
   enqueueOrCoalesceOp,
   hasClaimRelease,
+  isPendingOpUnstored,
   markPendingOpPlanSent,
   moveCachedChild,
   opHeadsFor,
@@ -59,6 +60,7 @@ import { remapOpenFileId } from "./openDocument";
 import { withOpLock } from "./opLock";
 import {
   MAX_AUTO_RETRIES,
+  NotStoredError,
   retryDelayMs,
   useSyncStates,
   type FileSyncState,
@@ -103,6 +105,8 @@ export type OpRuntimeStatus =
       error: unknown;
       /** Set while an automatic retry is scheduled: which attempt comes next, and when. */
       retry?: { attempt: number; maxAttempts: number; at: number };
+      /** Set when the change is only in memory: closing the page before it is sent loses it. */
+      notStored?: true;
     };
 
 export interface PendingOpView {
@@ -234,7 +238,7 @@ function waitsForAny(op: PendingOp, opIds: ReadonlySet<string>): boolean {
 }
 
 export function isPermanentOpError(error: unknown): boolean {
-  return !isTransientError(error);
+  return !isTransientError(error) && !(error instanceof NotStoredError);
 }
 
 /** Human-readable label for a queued structural op (used in SyncInspector). */
@@ -442,6 +446,18 @@ export class OpsQueue {
     this.emit();
   }
 
+  private isNotStored(opId: string): boolean {
+    const op = this.ops.find((o) => o.opId === opId);
+    return op !== undefined && isPendingOpUnstored(op);
+  }
+
+  /** Waiting for a connection, with a warning when the operation is only in memory. */
+  private waitingStatus(opId: string): OpRuntimeStatus {
+    return !isOnline() && this.isNotStored(opId)
+      ? { status: "error", error: new NotStoredError(), notStored: true }
+      : PENDING_STATUS;
+  }
+
   private recordFailure(opId: string, error: unknown): void {
     this.cancelRetry(opId);
     if (isUnauthenticated(error)) {
@@ -452,13 +468,14 @@ export class OpsQueue {
     }
     if (!isOnline() && error instanceof TypeError) {
       this.retryAttempts.delete(opId);
-      this.setOpState(opId, PENDING_STATUS);
+      this.setOpState(opId, this.waitingStatus(opId));
       return;
     }
+    const notStored = this.isNotStored(opId) ? { notStored: true as const } : {};
     const attempt = (this.retryAttempts.get(opId) ?? 0) + 1;
     if (!isTransientError(error) || attempt > MAX_AUTO_RETRIES) {
       this.retryAttempts.delete(opId);
-      this.setOpState(opId, { status: "error", error });
+      this.setOpState(opId, { status: "error", error, ...notStored });
       return;
     }
     this.retryAttempts.set(opId, attempt);
@@ -468,6 +485,7 @@ export class OpsQueue {
       status: "error",
       error,
       retry: { attempt, maxAttempts: MAX_AUTO_RETRIES, at: Date.now() + delay },
+      ...notStored,
     });
     this.retryTimers.set(
       opId,
@@ -491,8 +509,13 @@ export class OpsQueue {
       }
     }
     for (const op of ops) {
-      if (!this.states.has(op.opId)) {
-        this.states.set(op.opId, PENDING_STATUS);
+      const state = this.states.get(op.opId);
+      const isWaiting =
+        state === undefined ||
+        state.status === "pending" ||
+        (state.status === "error" && state.error instanceof NotStoredError);
+      if (isWaiting) {
+        this.states.set(op.opId, this.waitingStatus(op.opId));
       }
     }
   }
@@ -993,7 +1016,7 @@ export class OpsQueue {
           // Clear any prior error (e.g. 409 on create_file resolved by renaming) and retry online.
           this.cancelRetry(result.activeOp.opId);
           this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, PENDING_STATUS);
+          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
           this.emit();
           if (isOnline()) {
             void this.flushAll();
@@ -1103,7 +1126,7 @@ export class OpsQueue {
         } else {
           this.cancelRetry(result.activeOp.opId);
           this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, PENDING_STATUS);
+          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
           this.emit();
           if (isOnline()) {
             void this.flushAll();
@@ -1297,7 +1320,7 @@ export class OpsQueue {
         } else {
           this.cancelRetry(result.activeOp.opId);
           this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, PENDING_STATUS);
+          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
           this.emit();
           if (isOnline()) {
             void this.flushAll();
@@ -2703,7 +2726,7 @@ export class OpsQueue {
     this.cancelRetry(opId);
     this.retryAttempts.delete(opId);
     if (this.ops.some((o) => o.opId === opId)) {
-      this.setOpState(opId, PENDING_STATUS);
+      this.setOpState(opId, this.waitingStatus(opId));
     }
     return this.flushAll();
   }

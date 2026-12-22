@@ -55,6 +55,7 @@ import { registerOpenDocument, remapOpenFileId } from "../openDocument";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
 import {
+  NotStoredError,
   isPermanentSyncError,
   useFileDiscardVersion,
   useFileSyncState,
@@ -824,6 +825,7 @@ function DocumentSession({
   const isSynced = syncState.status === "synced";
   const dirty = hasUnflushedDraft || (saveError !== null && draft !== base.text);
   const sessionLostWithUnsaved = isUnauthenticated(saveError) && draft !== base.text;
+  const notStored = syncState.status === "error" && syncState.notStored === true;
 
   const prevRemoteRef = useRef(remote);
   // Apply background Drive updates seamlessly when clean; never clobber unsaved edits or local saves.
@@ -1538,6 +1540,7 @@ function DocumentSession({
             {saveError !== null && (
               <SaveError
                 error={saveError}
+                notStored={notStored}
                 retry={syncState.status === "error" ? syncState.retry : undefined}
                 isReloading={reloadMutation.isPending}
                 reloadFailed={reloadMutation.isError}
@@ -1676,6 +1679,7 @@ const CONFLICT_BUTTON_CLASS =
 
 function SaveError({
   error,
+  notStored,
   retry,
   isReloading,
   reloadFailed,
@@ -1686,6 +1690,7 @@ function SaveError({
   onCompare,
 }: {
   error: unknown;
+  notStored: boolean;
   retry?: { attempt: number; maxAttempts: number; at: number };
   isReloading: boolean;
   reloadFailed: boolean;
@@ -1768,18 +1773,24 @@ function SaveError({
       </p>
     );
   }
-  const message = isRateLimited(error)
-    ? `${drive ? "Google Drive" : "Storage"} is busy. Your changes are saved locally and will sync when retried.`
-    : error instanceof TypeError
-      ? "Unable to reach the server. Your changes are saved locally and will sync when online."
-      : `Unable to sync to ${drive ? "Drive" : "storage"}. Your changes are saved locally.`;
+  const message = notStored
+    ? "Your changes are not synced, and this device could not store them. Keep this page open until they sync."
+    : isRateLimited(error)
+      ? `${drive ? "Google Drive" : "Storage"} is busy. Your changes are saved locally and will sync when retried.`
+      : error instanceof TypeError
+        ? "Unable to reach the server. Your changes are saved locally and will sync when online."
+        : `Unable to sync to ${drive ? "Drive" : "storage"}. Your changes are saved locally.`;
   return (
     <div
       className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm dark:border-red-900/60 dark:bg-red-950/50"
       role="alert"
     >
       <p className="text-red-700 dark:text-red-300">{message}</p>
-      <p className="text-xs text-red-600/90 dark:text-red-300/80">Reason: {describeError(error)}</p>
+      {!(error instanceof NotStoredError) && (
+        <p className="text-xs text-red-600/90 dark:text-red-300/80">
+          Reason: {describeError(error)}
+        </p>
+      )}
       {retry !== undefined && (
         <p className="text-xs text-red-600/90 dark:text-red-300/80">
           Retrying automatically (attempt {retry.attempt} of {retry.maxAttempts})…
