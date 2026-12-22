@@ -5,7 +5,7 @@ import { setupServer } from "msw/node";
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
-import { Preview } from "./components/Preview";
+import { Editor } from "./components/Editor";
 import { DriveChanges, DriveChangesContext } from "./driveChanges";
 import {
   hydrateQueryClient,
@@ -18,6 +18,7 @@ import {
 import { hashPlugin, parsePluginNote } from "./pluginCatalog";
 import { clearSelfWrites } from "./selfWrites";
 import { getSettings, subscribeSettings, updateSettings } from "./settings";
+import { waitForNoteView } from "./test-editor";
 import { childrenKey } from "./treeCache";
 import {
   PLUGIN_APPROVAL_SEEN_KEY,
@@ -530,13 +531,15 @@ describe("userPlugins sync and pruning", () => {
       http.get("/api/files/p2/content", () => HttpResponse.error()),
     );
 
+    // A leading line keeps the initial cursor off the fence, so it renders as a widget.
     const { container } = render(
       <>
         <Harness />
-        <Preview text={"```chart\n42\n```"} />
+        <Editor initialText={"Intro\n\n```chart\n42\n```\n"} onChange={() => {}} />
       </>,
       { wrapper: makeWrapper(client) },
     );
+    const shadow = (await waitForNoteView(container)).root as ShadowRoot;
 
     await vi.waitFor(() => {
       const snap = getUserPluginCatalog();
@@ -551,7 +554,7 @@ describe("userPlugins sync and pruning", () => {
     });
 
     await vi.waitFor(() => {
-      expect(container.querySelector("iframe.user-plugin-frame")).not.toBeNull();
+      expect(shadow.querySelector("iframe.user-plugin-frame")).not.toBeNull();
     });
     expect(getSettings().approvedPlugins).toEqual([hashV1, otherHash].sort());
   });

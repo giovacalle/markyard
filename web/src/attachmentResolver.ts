@@ -1,5 +1,5 @@
 // Pure attachment reference resolver, formatter, and move rewriter (ADR 0008).
-// No React or DOM dependencies; shared by Editor live previews, Preview rendering, and move rewrites.
+// No React or DOM dependencies; shared by Editor live previews and move rewrites.
 
 import type { VaultImageEntry, VaultIndex } from "./api";
 import { attachmentUrl } from "./attachmentRefs";

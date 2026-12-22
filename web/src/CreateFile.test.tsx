@@ -290,7 +290,7 @@ describe("dashboard shell, instant create, inline rename, and delete", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     await screen.findByRole("treeitem", { name: /alpha\.md/ });
 
     // Click the filename in the header to edit inline.
@@ -355,7 +355,7 @@ describe("dashboard shell, instant create, inline rename, and delete", () => {
     );
 
     render(<App />);
-    await screen.findByRole("region", { name: "Preview" });
+    await screen.findByRole("region", { name: "Editor" });
     await screen.findByRole("treeitem", { name: /alpha\.md/ });
 
     // Open per-file popover and click Delete -> opens confirmation modal.

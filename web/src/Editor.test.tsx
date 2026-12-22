@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Editor, type EditorHandle } from "./components/Editor";
+import { renderNote } from "./test-note";
 import { getViewPrefs, setViewPref } from "./viewPrefs";
 
 function mountEditor(initialText: string, extra?: Partial<Parameters<typeof Editor>[0]>) {
@@ -90,6 +91,16 @@ describe("Editor", () => {
     expect(row).toContainElement(toolbar);
     expect(host.parentElement).not.toContainElement(toolbar);
     expect(slot.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows the empty-note hint as a placeholder that disappears once the note has text", () => {
+    const { view } = mountEditor("");
+    const hint = view.contentDOM.querySelector(".cm-placeholder");
+    expect(hint?.textContent).toBe("Click anywhere to start writing…");
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: "a" } });
+    });
+    expect(view.contentDOM.querySelector(".cm-placeholder")).toBeNull();
   });
 
   it("renders no formatting toolbar without a toolbarContainer", () => {
@@ -316,5 +327,63 @@ describe("formatting toolbar actions from the former keyboard accessory bar", ()
     expect(buttons[1]).toHaveFocus();
     fireEvent.keyDown(buttons[1], { key: "ArrowLeft" });
     expect(buttons[0]).toHaveFocus();
+  });
+});
+
+describe("task checkboxes in the note", () => {
+  const text = [
+    "---",
+    "todo: |",
+    "  - [ ] not a task in frontmatter",
+    "---",
+    "",
+    "- [ ] first",
+    "  - [x] nested done",
+    "1. [ ] ordered",
+    "",
+    "```md",
+    "- [ ] not a task in code",
+    "```",
+    "",
+  ].join("\r\n");
+
+  /** Parks the cursor at the end of the note, off every task marker, so each shows its checkbox. */
+  function cursorToEnd(view: EditorView) {
+    act(() => view.dispatch({ selection: { anchor: view.state.doc.length } }));
+  }
+
+  it("toggles the exact source checkbox and leaves every other byte untouched", async () => {
+    const onRewriteNote = vi.fn();
+    const { note, view } = await renderNote(text, { onRewriteNote });
+    cursorToEnd(view);
+    const boxes = note.getAllByRole("checkbox", { name: "Toggle task" });
+    expect(boxes).toHaveLength(3);
+
+    fireEvent.click(boxes[1]);
+    expect(onRewriteNote).toHaveBeenLastCalledWith(
+      text.replace("  - [x] nested done", "  - [ ] nested done"),
+    );
+
+    fireEvent.click(note.getAllByRole("checkbox", { name: "Toggle task" })[2]);
+    expect(onRewriteNote).toHaveBeenLastCalledWith(
+      text
+        .replace("  - [x] nested done", "  - [ ] nested done")
+        .replace("1. [ ] ordered", "1. [x] ordered"),
+    );
+  });
+
+  it("keeps a leading BOM when toggling", async () => {
+    const onRewriteNote = vi.fn();
+    const { note, view } = await renderNote("\uFEFF- [ ] a\n- [ ] b", { onRewriteNote });
+    cursorToEnd(view);
+    // The editor keeps the BOM in its text, so only the second line parses as a task.
+    fireEvent.click(note.getAllByRole("checkbox", { name: "Toggle task" }).at(-1)!);
+    expect(onRewriteNote).toHaveBeenLastCalledWith("\uFEFF- [ ] a\n- [x] b");
+  });
+
+  it("keeps checkboxes disabled while the note is read-only", async () => {
+    const { note, view } = await renderNote("- [ ] task");
+    cursorToEnd(view);
+    expect(note.getByRole("checkbox", { name: "Toggle task" })).toBeDisabled();
   });
 });

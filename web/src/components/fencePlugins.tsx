@@ -1,11 +1,4 @@
-import {
-  type ComponentType,
-  createContext,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useState,
-} from "react";
+import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { BUILT_IN_FENCE_META, type FenceCapability, type FenceSurface } from "../fencePluginMeta";
 import { type LazyModule, lazyModule, loadedModule } from "../lazyModule";
 import { MermaidBlock } from "./MermaidBlock";
@@ -70,27 +63,6 @@ export function useFenceRenderer(plugin: FencePlugin): {
   return { Renderer, failed };
 }
 
-/** The note a Preview renders, shared by the host and the built-in plugins. */
-export const PreviewNoteContext = createContext<{
-  text: string;
-  onRewriteNote?: (nextText: string) => void;
-  /** The newest note text: `text` until a rewrite is accepted, then the rewritten note. */
-  latest: { text: string };
-}>({ text: "", latest: { text: "" } });
-
-function PreviewQueryBlock({ source, ordinal }: FencePluginProps) {
-  // Built-in exception to `rewrite-own-fence`: query toggles tasks anywhere in the current note.
-  const { text, onRewriteNote } = useContext(PreviewNoteContext);
-  return (
-    <QueryBlock
-      source={source}
-      ordinal={ordinal}
-      currentNoteText={text}
-      onToggleTask={onRewriteNote}
-    />
-  );
-}
-
 export const FENCE_PLUGINS: readonly FencePlugin[] = [
   {
     ...BUILT_IN_FENCE_META.mermaid,
@@ -98,7 +70,7 @@ export const FENCE_PLUGINS: readonly FencePlugin[] = [
   },
   {
     ...BUILT_IN_FENCE_META.query,
-    renderer: loadedModule(PreviewQueryBlock),
+    renderer: loadedModule(QueryBlock),
   },
   {
     ...BUILT_IN_FENCE_META.kanban,
@@ -122,33 +94,4 @@ export function resolveFencePlugin(
   return plugins.find(
     (plugin) => plugin.surfaces.includes(surface) && names(plugin).includes(wanted),
   );
-}
-
-/** Every language and alias a plugin claims, lower-cased. */
-export function fencePluginLanguages(plugins: readonly FencePlugin[] = FENCE_PLUGINS): string[] {
-  return plugins.flatMap(names);
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Whether `text` has a fence (indented, blockquoted or list-nested too) of a plugin declaring
- * `capability`, so the host can mount what that capability needs (e.g. vault documents).
- */
-export function hasFenceWithCapability(
-  text: string,
-  capability: FenceCapability,
-  plugins: readonly FencePlugin[] = FENCE_PLUGINS,
-): boolean {
-  const languages = plugins
-    .filter((plugin) => plugin.capabilities.includes(capability))
-    .flatMap(names)
-    .map(escapeRegExp);
-  if (languages.length === 0) return false;
-  return new RegExp(
-    `^[ \\t]*(?:>[ \\t]*|(?:[-*+]|\\d+[.)])[ \\t]+)*(?:\`{3,}|~{3,})[ \\t]*(?:${languages.join("|")})(?:\\s|$)`,
-    "im",
-  ).test(text);
 }

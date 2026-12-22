@@ -7,6 +7,7 @@ import { App } from "./App";
 import { formatLocalDate, todayNoteName } from "./commandSearch";
 import { writeCachedFile } from "./localCache";
 import { resetSettings, updateSettings } from "./settings";
+import { findNoteHeading, findNoteText, parseNote } from "./test-editor";
 import { setViewPref } from "./viewPrefs";
 
 const server = setupServer();
@@ -122,7 +123,7 @@ describe("PKM in the app", () => {
     history.replaceState(null, "", "/?file=doc-id");
     const { puts } = serve({ "doc-id": PLAN, "a-id": ALPHA });
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     await expandWork();
 
     fireEvent.click(await within(preview).findByRole("button", { name: "plan.md" }));
@@ -144,9 +145,11 @@ describe("PKM in the app", () => {
     history.replaceState(null, "", "/?file=doc-id");
     const { created } = serve({ "doc-id": "Next: [[Ideas]]" });
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const editor = await screen.findByRole("region", { name: "Editor" });
     await expandWork();
-    fireEvent.click(await within(preview).findByRole("button", { name: "Ideas" }));
+    const view = await findNoteText(editor, "[[Ideas]]");
+    parseNote(view);
+    fireEvent.click(await within(view.dom).findByRole("button", { name: "Ideas" }));
     await waitFor(() =>
       expect(created).toEqual([{ folderId: "work-id", name: "Ideas.md", content: "" }]),
     );
@@ -174,34 +177,29 @@ describe("PKM in the app", () => {
     history.replaceState(null, "", "/?file=a-id");
     serve({ "a-id": "- [ ] call #home\n" });
     render(<App />);
-    await screen.findByRole("region", { name: "Preview" });
+    await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
     const tasks = await screen.findByRole("region", { name: "Tasks" });
     const group = await within(tasks).findByRole("group", { name: "alpha" });
     fireEvent.click(within(group).getByRole("button", { name: /alpha/ }));
-    expect(await screen.findByRole("region", { name: "Preview" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Editor" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Tasks" })).toBeNull();
   });
 });
 
 describe("heading links", () => {
-  it("scrolls to the heading a [[#Heading]] link names", async () => {
-    const scrolled: string[] = [];
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      writable: true,
-      value: function (this: Element) {
-        scrolled.push(this.textContent ?? "");
-      },
-    });
+  it("moves the editor to the heading a [[#Heading]] link names", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     serve({ "doc-id": "# Plan\n\nSee [[#Risks]]\n\n## Goals\n\n## Risks\n" });
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const editor = await screen.findByRole("region", { name: "Editor" });
     await expandWork();
-    fireEvent.click(await within(preview).findByRole("link", { name: "Risks" }));
-    await waitFor(() => expect(scrolled).toContain("Risks"));
-    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    const view = await findNoteHeading(editor, "Risks");
+    parseNote(view);
+    fireEvent.click(await within(view.dom).findByRole("link", { name: "Risks" }));
+    await waitFor(() =>
+      expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe("## Risks"),
+    );
   });
 });
 

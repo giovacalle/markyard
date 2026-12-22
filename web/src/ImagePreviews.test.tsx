@@ -98,6 +98,98 @@ describe("editor image previews", () => {
     expect(previews(root)).toEqual([["/api/files/img-6/thumb?size=800", "Real"]]);
   });
 
+  it("never loads unsafe or cross-origin image URLs", () => {
+    const { view, root } = mountEditor(
+      [
+        "Intro",
+        "![a](javascript:alert(1))",
+        "![b](data:text/html,<script>alert(1)</script>)",
+        "![c](https://evil.example/x.png)",
+        "![d](//evil.example/y.png)",
+        "![root-non-legacy](/other/secret.png)",
+      ].join("\n\n"),
+    );
+    parseAll(view);
+    expect(root.querySelector("img")).toBeNull();
+    const labels = Array.from(root.querySelectorAll(".cm-image-preview-missing")).map((el) =>
+      el.getAttribute("aria-label"),
+    );
+    expect(labels).toEqual([
+      "Image blocked: a",
+      "Image blocked: b",
+      "Image blocked: c",
+      "Image blocked: d",
+    ]);
+  });
+
+  it("labels truncated and unavailable image indexes and resolves S3 attachment ids", () => {
+    const T = "2026-11-20T10:00:00.000Z";
+    const s3RootId = "VmF1bHQ";
+    const s3AttFolderId = "VmF1bHQvX2F0dGFjaG1lbnRz";
+    const s3ShotId = "VmF1bHQvX2F0dGFjaG1lbnRzL3Nob3QucG5n";
+    const indexes = new Map<string, Parameters<typeof resolveAttachmentRef>[0]>([
+      [
+        "../_attachments/cut.png",
+        {
+          ref: "",
+          noteDir: ["Notes"],
+          index: { rootId: "root", folders: [], files: [], images: [], truncated: true },
+          attachmentsFolder: "_attachments",
+        },
+      ],
+      [
+        "../_attachments/off.png",
+        {
+          ref: "",
+          noteDir: ["Notes"],
+          index: undefined,
+          indexUnavailable: true,
+          attachmentsFolder: "_attachments",
+        },
+      ],
+      [
+        "../_attachments/shot.png",
+        {
+          ref: "",
+          noteDir: ["Notes"],
+          index: {
+            rootId: s3RootId,
+            folders: [
+              { id: s3AttFolderId, name: "_attachments", parentId: s3RootId, modifiedTime: T },
+              { id: "VmF1bHQvTm90ZXM", name: "Notes", parentId: s3RootId, modifiedTime: T },
+            ],
+            files: [],
+            images: [{ id: s3ShotId, name: "shot.png", parentId: s3AttFolderId, modifiedTime: T }],
+            truncated: false,
+          },
+          attachmentsFolder: "_attachments",
+        },
+      ],
+    ]);
+    const attachments = {
+      resolve: (ref: string) => resolveAttachmentRef({ ...indexes.get(ref)!, ref }),
+      referenceFor: () => "../_attachments/shot.png",
+      recordUpload: vi.fn(),
+    };
+    const doc = [
+      "Intro",
+      "![Cut](../_attachments/cut.png)",
+      "![Offline](../_attachments/off.png)",
+      "![x](../_attachments/shot.png)",
+    ].join("\n");
+    const result = render(
+      <Editor initialText={doc} onChange={vi.fn()} attachments={attachments} />,
+    );
+    const root = result.getByTestId("editor-host").shadowRoot!;
+    const view = EditorView.findFromDOM(root.querySelector<HTMLElement>('[role="textbox"]')!)!;
+    parseAll(view);
+
+    expect(
+      Array.from(root.querySelectorAll(".cm-image-preview-missing"), (el) => el.textContent),
+    ).toEqual(["Image index truncated: Cut", "Image index unavailable: Offline"]);
+    expect(previews(root)).toEqual([[`/api/files/${s3ShotId}/thumb?size=800`, "x"]]);
+  });
+
   it("names a preview that fails to load", () => {
     const { view, root } = mountEditor("Intro\n![Beach](/api/files/img-1/blob)\n");
     parseAll(view);

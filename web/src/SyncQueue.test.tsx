@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { AUTOSAVE_DELAY_MS, preloadEditor, preloadPreview } from "./components/DocumentView";
+import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
 import {
   readCachedFile,
   readPendingWrite,
@@ -14,12 +14,13 @@ import {
   writeCachedRoot,
   writeCachedSession,
 } from "./localCache";
+import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
 
 beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
-  await Promise.all([preloadPreview(), preloadEditor()]);
+  await preloadEditor();
 });
 
 afterEach(() => {
@@ -81,7 +82,7 @@ function setOnline(value: boolean) {
 }
 
 async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Preview" });
+  const preview = await screen.findByRole("region", { name: "Editor" });
   const canvas = await within(preview).findByTestId("editor-canvas");
   fireEvent.click(canvas);
   return screen.findByRole("region", { name: "Editor" });
@@ -184,10 +185,8 @@ describe("local-first writes and background sync queue", () => {
     );
 
     render(<App />);
-    const offlinePreview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(offlinePreview).findByRole("heading", { level: 3, name: "Offline edit" }),
-    ).toBeInTheDocument();
+    const offlinePreview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(offlinePreview, "Offline edit");
     expect(await within(offlinePreview).findByText("Saved locally")).toBeInTheDocument();
 
     // Restore Drive endpoints and come back online: outbox flushes automatically in background.
@@ -258,10 +257,8 @@ describe("local-first writes and background sync queue", () => {
       // and b.md opens in rendered Markdown preview.
       fireEvent.click(screen.getByRole("treeitem", { name: /b\.md/ }));
       expect(confirmSpy).not.toHaveBeenCalled();
-      const bPreview = await screen.findByRole("region", { name: "Preview" });
-      expect(
-        await within(bPreview).findByRole("heading", { level: 3, name: "B" }),
-      ).toBeInTheDocument();
+      const bPreview = await screen.findByRole("region", { name: "Editor" });
+      await findNoteHeading(bPreview, "B");
 
       // Let background PUT for a.md complete while b.md is open.
       resolvePut();

@@ -1,4 +1,5 @@
 import { insertNewline } from "@codemirror/commands";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { getChunks, rejectChunk } from "@codemirror/merge";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
@@ -8,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-p
 import { App } from "./App";
 import { clearLocalCache } from "./localCache";
 import { resetViewPrefs, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
+import { findNoteHeading, findNoteView } from "./test-editor";
 
 const server = setupServer();
 
@@ -81,7 +83,7 @@ function pressSave() {
 }
 
 async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Preview" });
+  const preview = await screen.findByRole("region", { name: "Editor" });
   const canvas = await within(preview).findByTestId("editor-canvas");
   fireEvent.click(canvas);
   return screen.findByRole("region", { name: "Editor" });
@@ -139,7 +141,7 @@ describe("edit and save", () => {
     expect(Array.from(puts[0].body)).toEqual(utf8Bytes(expected));
   });
 
-  it("toggles a Preview task checkbox in place and syncs exactly that byte with the revision tag", async () => {
+  it("toggles an editor task checkbox in place and saves exactly that byte with the revision tag", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     signedInWithRoot();
 
@@ -161,25 +163,32 @@ describe("edit and save", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    const checkbox = await within(preview).findByRole("checkbox", {
-      name: "ship Release Plan",
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await getEditorView(editor);
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      // Off the task line, so the checkbox widget replaces the `[ ]` source.
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
     });
-    expect(within(preview).getAllByRole("checkbox")).toHaveLength(1);
+    // The task inside the code fence stays source text: one checkbox only.
+    const boxes = await vi.waitFor(() => {
+      const found = view.contentDOM.querySelectorAll<HTMLInputElement>("input.cm-md-task");
+      expect(found).toHaveLength(1);
+      return found;
+    });
 
-    fireEvent.click(checkbox);
+    fireEvent.click(boxes[0]);
+    expect(view.contentDOM.querySelector<HTMLInputElement>("input.cm-md-task")).toBeChecked();
+    pressSave();
 
-    expect(
-      await within(preview).findByRole("checkbox", { name: "ship Release Plan" }),
-    ).toBeChecked();
-    expect(await within(preview).findByText("Saved")).toHaveAttribute("role", "status");
-    expect(screen.getByRole("region", { name: "Preview" })).toBe(preview);
+    expect(await within(editor).findByText("Saved")).toHaveAttribute("role", "status");
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
     expect(puts).toHaveLength(1);
     expect(puts[0].ifMatch).toBe('"etag-1"');
     expect(Array.from(puts[0].body)).toEqual(utf8Bytes(expected));
   });
 
-  it("moves a Preview kanban card and syncs only that fence's lines with the revision tag", async () => {
+  it("moves an editor kanban card and saves only that fence's lines with the revision tag", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     signedInWithRoot();
 
@@ -202,21 +211,29 @@ describe("edit and save", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    const board = await within(preview).findByRole("region", { name: "Kanban board" });
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await getEditorView(editor);
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      view.dispatch({});
+    });
+    const board = await vi.waitFor(() =>
+      within(view.dom).getByRole("region", { name: "Kanban board" }),
+    );
     fireEvent.click(within(board).getByRole("button", { name: "Actions for Ship" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Done" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Done", hidden: true }));
 
-    const done = await within(preview).findByRole("region", { name: "Done" });
-    await vi.waitFor(() => expect(within(done).getByRole("listitem")).toHaveTextContent("Ship"));
-    expect(await within(preview).findByText("Saved")).toHaveAttribute("role", "status");
-    expect(screen.getByRole("region", { name: "Preview" })).toBe(preview);
+    expect(view.state.doc.toString()).toContain("## Done\n- Ship\n```");
+    pressSave();
+
+    expect(await within(editor).findByText("Saved")).toHaveAttribute("role", "status");
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
     expect(puts).toHaveLength(1);
     expect(puts[0].ifMatch).toBe('"etag-1"');
     expect(Array.from(puts[0].body)).toEqual(utf8Bytes(expected));
   });
 
-  it("opens in Markdown preview, enters Editor on click, and returns to Preview on outside click or Escape", async () => {
+  it("opens straight in the editor and keeps it, with the unsaved draft, on blur, outside click or Escape", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     signedInWithRoot();
 
@@ -228,81 +245,44 @@ describe("edit and save", () => {
 
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(within(preview).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    expect(within(preview).queryByRole("button", { name: "Preview" })).not.toBeInTheDocument();
-    expect(
-      await within(preview).findByRole("heading", { level: 3, name: "Original" }),
-    ).toBeInTheDocument();
-
-    // Clicking a link inside Preview does not switch to Editor.
-    const link = within(preview).getByRole("link", { name: "Example" });
-    link.addEventListener("click", (event) => event.preventDefault(), { once: true });
-    fireEvent.click(link);
-    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Editor" })).not.toBeInTheDocument();
-
-    // Clicking while text is selected does not switch to Editor.
-    const getSelectionSpy = vi.spyOn(window, "getSelection").mockReturnValue({
-      toString: () => "Original",
-    } as Selection);
-    try {
-      fireEvent.click(within(preview).getByTestId("editor-canvas"));
-      expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
-    } finally {
-      getSelectionSpy.mockRestore();
-    }
-
-    // Clicking the rendered note enters Editor with caret at the end.
-    fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
-    expect(view.state.selection.main.head).toBe(view.state.doc.length);
+    expect(within(editor).queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(within(editor).queryByRole("button", { name: "Preview" })).not.toBeInTheDocument();
+    const view = await findNoteHeading(editor, "Original");
+    // Opening a note does not grab focus (no keyboard pop-up on phones).
+    expect(view.hasFocus).toBe(false);
 
     act(() => {
       view.dispatch({ changes: { from: 0, to: "# Original".length, insert: "# Updated" } });
     });
     expect(within(editor).getByRole("status")).toHaveTextContent("Unsaved changes");
 
-    // Switching OS windows / browser tabs (window.blur) stays in Editor.
+    // Switching OS windows / browser tabs (window.blur) keeps the editor.
     act(() => {
       window.dispatchEvent(new Event("blur"));
     });
-    expect(screen.getByRole("region", { name: "Editor" })).toBeInTheDocument();
-
-    // Clicking outside the editor canvas (e.g. header) returns to Preview with unsaved edits intact.
+    // Neither a press outside the editor canvas (e.g. the header) nor Escape leaves it.
     fireEvent.mouseDown(within(editor).getByRole("banner"));
-    const updatedPreview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(updatedPreview).findByRole("heading", { level: 3, name: "Updated" }),
-    ).toBeInTheDocument();
-    expect(within(updatedPreview).getByRole("status")).toHaveTextContent("Unsaved changes");
-
-    // Clicking back into Preview restores Editor with the unsaved draft; Escape exits back to Preview.
-    fireEvent.click(within(updatedPreview).getByTestId("editor-canvas"));
-    const editorAgain = await screen.findByRole("region", { name: "Editor" });
-    const viewAgain = await getEditorView(editorAgain);
-    expect(viewAgain.state.doc.toString()).toBe(
-      "# Updated\n\nVisit [Example](https://example.com)\n",
-    );
-
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(await screen.findByRole("region", { name: "Preview" })).toBeInTheDocument();
+
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
+    expect(findNoteView(editor)).toBe(view);
+    expect(view.state.doc.toString()).toBe("# Updated\n\nVisit [Example](https://example.com)\n");
+    expect(within(editor).getByRole("status")).toHaveTextContent("Unsaved changes");
   });
 
-  it("shows a click-to-write placeholder for empty existing notes in Preview", async () => {
+  it("shows a click-to-write placeholder in the editor for empty existing notes", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     signedInWithRoot();
     server.use(http.get("/api/files/:id/content", () => contentResponse("", '"etag-1"')));
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(preview).findByText("Click anywhere to start writing…"),
-    ).toBeInTheDocument();
-
-    fireEvent.click(within(preview).getByText("Click anywhere to start writing…"));
-    expect(await screen.findByRole("region", { name: "Editor" })).toBeInTheDocument();
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await getEditorView(editor);
+    expect(view.dom.querySelector(".cm-placeholder")).toHaveTextContent(
+      "Click anywhere to start writing…",
+    );
+    expect(view.state.doc.toString()).toBe("");
   });
 
   it("applies Markdown formatting actions from the editor toolbar", async () => {
@@ -376,16 +356,12 @@ describe("edit and save", () => {
     expect(within(editor).queryByRole("button", { name: "Show formatting toolbar" })).toBeNull();
   });
 
-  it("shows no formatting toolbar in Preview or read-only mode", async () => {
+  it("shows no formatting toolbar in read-only mode", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     signedInWithRoot();
     server.use(http.get("/api/files/:id/content", () => contentResponse("hello", '"etag-1"')));
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByTestId("editor-canvas");
-    expect(within(preview).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
-
     const editor = await enterEditor();
     await within(editor).findByRole("toolbar", { name: "Markdown formatting" });
     fireEvent.click(within(editor).getByRole("button", { name: "Read-only mode" }));
@@ -450,12 +426,12 @@ describe("edit and save", () => {
     expect(ctrlSave.defaultPrevented).toBe(true);
     expect(await within(editor).findByText("Saved")).toBeInTheDocument();
 
-    // Edit again, return to Preview via Escape, and save with Meta+S.
+    // Edit again, press Escape, and save with Meta+S.
     act(() => {
       view.dispatch({ changes: { from: view.state.doc.length, insert: "two\n" } });
     });
     fireEvent.keyDown(window, { key: "Escape" });
-    const previewAgain = await screen.findByRole("region", { name: "Preview" });
+    const previewAgain = await screen.findByRole("region", { name: "Editor" });
 
     const metaSave = new KeyboardEvent("keydown", {
       key: "s",
@@ -993,10 +969,8 @@ describe("edit and save", () => {
 
       fireEvent.click(twoItem);
       expect(confirmSpy).not.toHaveBeenCalled();
-      const twoPreview = await screen.findByRole("region", { name: "Preview" });
-      expect(
-        await within(twoPreview).findByRole("heading", { level: 3, name: "Two" }),
-      ).toBeInTheDocument();
+      const twoPreview = await screen.findByRole("region", { name: "Editor" });
+      await findNoteHeading(twoPreview, "Two");
       expect(window.location.search).toBe("?file=two-id");
       expect(twoItem).toHaveAttribute("aria-selected", "true");
       expect(oneItem).toHaveAttribute("aria-selected", "false");
@@ -1038,10 +1012,8 @@ describe("edit and save", () => {
         window.dispatchEvent(new PopStateEvent("popstate"));
       });
       expect(confirmSpy).not.toHaveBeenCalled();
-      const twoPreview = await screen.findByRole("region", { name: "Preview" });
-      expect(
-        await within(twoPreview).findByRole("heading", { level: 3, name: "Two" }),
-      ).toBeInTheDocument();
+      const twoPreview = await screen.findByRole("region", { name: "Editor" });
+      await findNoteHeading(twoPreview, "Two");
       expect(window.location.search).toBe("?file=two-id");
       await vi.waitFor(() => {
         expect(saved).toEqual([{ fileId: "one-id", text: "# Dirty" }]);
@@ -1162,7 +1134,7 @@ describe("edit and save", () => {
     expect(view.state.selection.main.head).toBe("Hello world".length);
   });
 
-  it("returns to Preview when clicking the margins beside the editor column", async () => {
+  it("keeps the same editor when clicking the margins beside the editor column", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     signedInWithRoot();
     server.use(
@@ -1171,16 +1143,13 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
+    const view = await getEditorView(editor);
     const canvas = within(editor).getByTestId("editor-canvas");
     fireEvent.mouseDown(canvas, { button: 0 });
     fireEvent.click(canvas, { button: 0 });
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(screen.queryByRole("region", { name: "Editor" })).toBeNull();
-
-    // A plain click on the margins of the rendered note still starts editing.
-    fireEvent.click(within(preview).getByTestId("editor-canvas"));
-    expect(await screen.findByRole("region", { name: "Editor" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
+    expect(findNoteView(editor)).toBe(view);
   });
 
   it("keeps the editor mounted on 401 save while dirty, then switches to Sign in once reverted", async () => {

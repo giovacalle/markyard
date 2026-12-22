@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-p
 import { App } from "./App";
 import { LIVE_DRAFT_DEBOUNCE_MS } from "./components/Editor";
 import { clearLocalCache, writeCachedFile } from "./localCache";
+import { findNoteHeading, findNoteView, waitForNoteView } from "./test-editor";
+import { resetViewPrefs, setViewPref } from "./viewPrefs";
 
 const server = setupServer();
 
@@ -19,6 +21,7 @@ afterEach(async () => {
   server.resetHandlers();
   history.replaceState(null, "", "/");
   window.localStorage.clear();
+  resetViewPrefs();
   await clearLocalCache();
 });
 
@@ -79,27 +82,14 @@ function pressSave() {
 }
 
 describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", () => {
-  it("clicking the Properties trigger in Preview toggles the panel without entering Edit mode", async () => {
+  it("renders read-only properties as a ui-sdk Collapsible that toggles without leaving the editor", async () => {
+    setViewPref("readOnly", true);
     setupNote("---\nstatus: ready\ntags: [test]\n---\n\n# Body\n");
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    const properties = await within(preview).findByRole("group", { name: "Properties" });
-    const trigger = within(properties).getByRole("button", { name: "Properties" });
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Editor" })).not.toBeInTheDocument();
-  });
-
-  it("renders Preview properties as a ui-sdk Collapsible", async () => {
-    setupNote("---\nstatus: ready\ntags: [test]\n---\n\n# Body\n");
-    render(<App />);
-
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    const properties = await within(preview).findByRole("group", { name: "Properties" });
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await findNoteHeading(editor, "Body");
+    const properties = await within(editor).findByRole("group", { name: "Properties" });
     expect(properties).toHaveAttribute("data-slot", "collapsible");
     const trigger = within(properties).getByRole("button", { name: "Properties" });
     expect(trigger).toHaveAttribute("aria-expanded", "true");
@@ -111,16 +101,16 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(within(properties).getByText("ready"));
-    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Editor" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
+    expect(findNoteView(editor)).toBe(view);
   });
 
   it("renders the Edit properties panel as a ui-sdk Collapsible, collapsed by default", async () => {
     setupNote("---\nstatus: ready\ntags: [test]\n---\n\n# Body\n");
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Body" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Body");
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const propsEditor = within(editor).getByRole("group", { name: "Properties" });
@@ -147,8 +137,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote("---\nstatus: ready\ntags: [test]\n---\n\n# Body\n\nParagraph.\n");
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Body" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Body");
 
     // Enter Edit mode.
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
@@ -205,8 +195,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     );
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Spec" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Spec");
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const propsEditor = editor.querySelector<HTMLElement>("[data-properties-editor]")!;
@@ -317,8 +307,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     );
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Hello" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Hello");
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     // Re-queried: the root switches between a plain div (raw YAML, no frontmatter) and the Collapsible.
@@ -361,8 +351,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote("# Plain note\n\nBody text.\n", (body) => saved.push(body));
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Plain note" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Plain note");
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     // Re-queried: the root switches between a plain div (raw YAML, no frontmatter) and the Collapsible.
@@ -399,7 +389,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote("", (body) => saved.push(body));
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const view = getEditorView(editor);
@@ -433,7 +423,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote("---\na: 1\n---\nBody", (body) => saved.push(body));
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const view = getEditorView(editor);
@@ -459,8 +449,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote("---\ntags: [work, old]\n---\n\n# Body\n", (body) => saved.push(body));
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Body" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Body");
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const propsEditor = editor.querySelector<HTMLElement>("[data-properties-editor]")!;
@@ -513,8 +503,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote("---\ntags: [a]\nkeywords: [b]\n---\n\n# Body\n", (body) => saved.push(body));
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Body" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Body");
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const propsEditor = editor.querySelector<HTMLElement>("[data-properties-editor]")!;
@@ -536,8 +526,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote("---\nstatus: draft\n---\n\n# Body\n");
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Body" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Body");
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const propsEditor = editor.querySelector<HTMLElement>("[data-properties-editor]")!;
@@ -561,11 +551,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote(initial, (body) => saved.push(body));
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("region", { name: "Query results" });
-    fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     act(() => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
@@ -598,7 +585,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     setupNote(initial, (body) => saved.push(body));
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const view = getEditorView(editor);

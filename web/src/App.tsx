@@ -59,7 +59,7 @@ import { AccountPopover } from "./components/AccountPopover";
 import { CodeSignInForm } from "./components/CodeSignInForm";
 import { CommandPalette, type FolderTarget } from "./components/CommandPalette";
 import { DeleteFileDialog } from "./components/DeleteFileDialog";
-import { DocumentView, type DocumentHandle, preloadPreview } from "./components/DocumentView";
+import { DocumentView, type DocumentHandle, preloadEditor } from "./components/DocumentView";
 import { FileTree } from "./components/FileTree";
 import { PluginSandboxWarmup } from "./components/PluginSandboxWarmup";
 import { IconTooltip } from "./components/IconTooltip";
@@ -782,7 +782,7 @@ function SessionContent({
 
   useEffect(() => {
     if (rootEnabled) {
-      void preloadPreview().catch(() => undefined);
+      void preloadEditor().catch(() => undefined);
     }
   }, [rootEnabled]);
 
@@ -1739,7 +1739,6 @@ function SessionContent({
                     sessionKey={sessionKeyFor(openFileId)}
                     fallbackName={openFileId === createdFile?.id ? createdFile.name : undefined}
                     fallbackPath={revealHint?.id === openFileId ? revealHint.path : undefined}
-                    initialMode={openFileId === createdFile?.id ? "edit" : settings.defaultMode}
                     autoFocusEditor={openFileId === createdFile?.id}
                     initialCursor={
                       openFileId === createdFile?.id ? createdFile.initialCursor : undefined

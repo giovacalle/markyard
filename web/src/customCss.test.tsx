@@ -455,7 +455,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     // Open _styles/look.md, edit it, and save through Editor + SyncQueue.
     fireEvent.click(await screen.findByRole("treeitem", { name: /_styles/ }));
     fireEvent.click(await screen.findByRole("treeitem", { name: /look\.md/ }));
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const view = await getEditorView(editor);
@@ -948,7 +948,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
     fireEvent.click(stylesTreeItem);
     fireEvent.click(await within(stylesTreeItem).findByRole("treeitem", { name: /look\.md/ }));
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const view = await getEditorView(editor);

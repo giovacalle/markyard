@@ -1,11 +1,13 @@
+import type { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
-import { Preview } from "./components/Preview";
 import { readPendingWrite } from "./localCache";
 import { type PkmApi, PkmContext } from "./pkm";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
+import { QueryBlock } from "./components/QueryBlock";
+import { renderNote } from "./test-note";
 import { childrenKey } from "./treeCache";
 
 const readVaultDocumentsSpy = vi.hoisted(() => vi.fn());
@@ -156,45 +158,75 @@ function renderWithVault(
   if (options?.currentFileId !== undefined) {
     ctx.pkm.currentFileId = options.currentFileId;
   }
-  const view = render(
-    <QueryClientProvider client={ctx.queryClient}>
-      <SyncQueueContext.Provider value={ctx.syncQueue}>
-        <PkmContext.Provider value={ctx.pkm}>
-          <Preview text={markdown} onRewriteNote={options?.onRewriteNote} />
-        </PkmContext.Provider>
-      </SyncQueueContext.Provider>
-    </QueryClientProvider>,
-  );
-  return { ...ctx, ...view };
+  return mountNote(ctx, markdown, options?.onRewriteNote);
 }
 
-describe("QueryBlock via Preview", () => {
+/** Mounts the note editor on `markdown` inside the vault's providers. */
+async function mountNote(
+  ctx: ReturnType<typeof setupVault>,
+  markdown: string,
+  onRewriteNote?: (nextText: string) => void,
+  syncQueue: SyncQueue | null = ctx.syncQueue,
+) {
+  const rendered = await renderNote(markdown, {
+    onRewriteNote,
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={ctx.queryClient}>
+        <SyncQueueContext.Provider value={syncQueue}>
+          <PkmContext.Provider value={ctx.pkm}>{children}</PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>
+    ),
+  });
+  outsideFences(rendered.view);
+  return { ...ctx, ...rendered };
+}
+
+/** Moves the cursor to the note's end, so no fence shows as source or as a live preview. */
+function outsideFences(view: EditorView) {
+  act(() => view.dispatch({ selection: { anchor: view.state.doc.length } }));
+}
+
+/**
+ * Elements matching `selector` inside the note's query blocks. CodeMirror styles its own DOM
+ * inline, so "no inline styles" is checked on the blocks.
+ */
+function inBlocks(shadow: ShadowRoot, selector = "[style]"): Element[] {
+  return [...shadow.querySelectorAll(".query-block, .query-block-error")].flatMap((block) => [
+    ...(block.matches(selector) ? [block] : []),
+    ...block.querySelectorAll(selector),
+  ]);
+}
+
+describe("QueryBlock in the note", () => {
   it("renders list view with clickable note links, folder subtitles, quiet cache footer, and zero inline styles", async () => {
     const md = "```query\nfrom: Projects\nwhere: status = active\nsort: priority asc\n```\n";
-    const { openNote, container } = renderWithVault(md);
+    const { openNote, shadow, note } = await renderWithVault(md);
 
-    const alphaLink = await screen.findByRole("link", { name: "Alpha" });
-    expect(screen.getByRole("link", { name: "Beta" })).toBeInTheDocument();
-    expect(screen.getAllByText("Projects")).toHaveLength(2);
-    expect(screen.getByText("2 results · 2 of 3 notes cached")).toBeInTheDocument();
-    expect(screen.queryByText(/pin vault offline/i)).toBeNull();
-    expect(container.querySelector("[style]")).toBeNull();
+    const alphaLink = await note.findByRole("link", { name: "Alpha" });
+    expect(note.getByRole("link", { name: "Beta" })).toBeInTheDocument();
+    expect(note.getAllByText("Projects")).toHaveLength(2);
+    expect(note.getByText("2 results · 2 of 3 notes cached")).toBeInTheDocument();
+    expect(note.queryByText(/pin vault offline/i)).toBeNull();
+    expect(inBlocks(shadow)).toEqual([]);
 
     fireEvent.click(alphaLink);
     expect(openNote).toHaveBeenCalledWith("n-alpha");
   });
 
   it("resolves the query fence language case-insensitively", async () => {
-    renderWithVault("```Query\nfrom: Projects\nwhere: status = active\n```\n");
-    expect(await screen.findByRole("link", { name: "Alpha" })).toBeInTheDocument();
+    const { note } = await renderWithVault(
+      "```Query\nfrom: Projects\nwhere: status = active\n```\n",
+    );
+    expect(await note.findByRole("link", { name: "Alpha" })).toBeInTheDocument();
   });
 
   it("renders table view with clickable title column, tags, formatted modified date, and em-dash for missing values", async () => {
     const md =
       "```query\nfrom: Projects\nsort: priority asc\nview: table(title, status, tags, modified, owner)\n```\n";
-    const { openNote, container } = renderWithVault(md);
+    const { openNote, shadow, note } = await renderWithVault(md);
 
-    const table = await screen.findByRole("table");
+    const table = await note.findByRole("table");
     const rows = within(table).getAllByRole("row");
     expect(rows).toHaveLength(3); // header + 2 rows
 
@@ -208,15 +240,15 @@ describe("QueryBlock via Preview", () => {
 
     fireEvent.click(within(firstRow).getByRole("link", { name: "Alpha" }));
     expect(openNote).toHaveBeenCalledWith("n-alpha");
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(inBlocks(shadow)).toEqual([]);
   });
 
   it("renders aliased table column headers while preserving title links, tag pills, and formatted dates", async () => {
     const md =
       '```query\nfrom: Projects\nsort: priority asc\nview: table(title as "Project", status as Status, tags as \'Labels\', modified as "Updated", owner as "Owner, Lead")\n```\n';
-    const { openNote, container } = renderWithVault(md);
+    const { openNote, shadow, note } = await renderWithVault(md);
 
-    const table = await screen.findByRole("table");
+    const table = await note.findByRole("table");
     const headers = within(table).getAllByRole("columnheader");
     expect(headers.map((th) => th.textContent)).toEqual([
       "Project",
@@ -240,15 +272,15 @@ describe("QueryBlock via Preview", () => {
 
     fireEvent.click(alphaLink);
     expect(openNote).toHaveBeenCalledWith("n-alpha");
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(inBlocks(shadow)).toEqual([]);
   });
 
   it("renders tasks view with ui-sdk checkboxes and toggles tasks live through SyncQueue", async () => {
     const md = "```query\ntype: tasks\nwhere: NOT done\n```\n";
     const onRewriteNote = vi.fn();
-    const { enqueueSave, openNote, container } = renderWithVault(md, { onRewriteNote });
+    const { enqueueSave, openNote, shadow, note } = await renderWithVault(md, { onRewriteNote });
 
-    const queryRegion = await screen.findByRole("region", { name: "Query results" });
+    const queryRegion = await note.findByRole("region", { name: "Query results" });
     const checkbox = await within(queryRegion).findByRole("checkbox", {
       name: "Ship release @2026-12-01",
     });
@@ -279,18 +311,18 @@ describe("QueryBlock via Preview", () => {
 
     fireEvent.click(within(queryRegion).getByRole("link", { name: "Beta" }));
     expect(openNote).toHaveBeenCalledWith("n-beta");
-    expect(container.querySelector('[style]:not([data-slot="checkbox-input"])')).toBeNull();
+    expect(inBlocks(shadow, '[style]:not([data-slot="checkbox-input"])')).toEqual([]);
   });
 
   it("routes task toggles for the currently open note through onRewriteNote and disables checkboxes in read-only mode", async () => {
     const md = `${FIXTURE_NOTES[0].text!}\n\n\`\`\`query\ntype: tasks\nwhere: NOT done\n\`\`\`\n`;
     const onRewriteNote = vi.fn();
-    const { enqueueSave, unmount } = renderWithVault(md, {
+    const { enqueueSave, unmount, note } = await renderWithVault(md, {
       onRewriteNote,
       currentFileId: "n-alpha",
     });
 
-    const queryRegion = await screen.findByRole("region", { name: "Query results" });
+    const queryRegion = await note.findByRole("region", { name: "Query results" });
     const checkbox = await within(queryRegion).findByRole("checkbox", {
       name: "Ship release @2026-12-01",
     });
@@ -303,8 +335,8 @@ describe("QueryBlock via Preview", () => {
     unmount();
 
     // Read-only mode omits onRewriteNote -> checkboxes must be disabled and not mutate notes.
-    const readonly = renderWithVault(md);
-    const readonlyRegion = await screen.findByRole("region", { name: "Query results" });
+    const readonly = await renderWithVault(md);
+    const readonlyRegion = await readonly.note.findByRole("region", { name: "Query results" });
     const readonlyCheckbox = await within(readonlyRegion).findByRole("checkbox", {
       name: "Ship release @2026-12-01",
     });
@@ -315,14 +347,14 @@ describe("QueryBlock via Preview", () => {
 
   it("renders count view with totalMatched even when limit is set", async () => {
     const md = "```query\ntype: tasks\nlimit: 1\nview: count\n```\n";
-    renderWithVault(md);
+    const { note } = await renderWithVault(md);
 
-    expect(await screen.findByText("3")).toBeInTheDocument();
-    expect(screen.getByText("matching tasks")).toBeInTheDocument();
-    expect(screen.getByText("2 of 3 notes cached")).toBeInTheDocument();
+    expect(await note.findByText("3")).toBeInTheDocument();
+    expect(note.getByText("matching tasks")).toBeInTheDocument();
+    expect(note.getByText("2 of 3 notes cached")).toBeInTheDocument();
   });
 
-  it("uses Preview's live open-note text instead of stale vault cache so deleted tasks are not resurrected", async () => {
+  it("uses the editor's live open-note text instead of stale vault cache so deleted tasks are not resurrected", async () => {
     const cachedText = "- [ ] A\n- [ ] B\n- [ ] C\n\n```query\ntype: tasks\n```\n";
     const liveText = "- [ ] B\n- [ ] C\n\n```query\ntype: tasks\n```\n";
     const ctx = setupVault([
@@ -338,17 +370,9 @@ describe("QueryBlock via Preview", () => {
     ctx.pkm.currentFileId = "n-abc";
     const onRewriteNote = vi.fn();
 
-    render(
-      <QueryClientProvider client={ctx.queryClient}>
-        <SyncQueueContext.Provider value={ctx.syncQueue}>
-          <PkmContext.Provider value={ctx.pkm}>
-            <Preview text={liveText} onRewriteNote={onRewriteNote} />
-          </PkmContext.Provider>
-        </SyncQueueContext.Provider>
-      </QueryClientProvider>,
-    );
+    const { note } = await mountNote(ctx, liveText, onRewriteNote);
 
-    const queryRegion = await screen.findByRole("region", { name: "Query results" });
+    const queryRegion = await note.findByRole("region", { name: "Query results" });
     const bCheckbox = await within(queryRegion).findByRole("checkbox", { name: "B" });
     fireEvent.click(bCheckbox);
 
@@ -360,12 +384,12 @@ describe("QueryBlock via Preview", () => {
     const md =
       "```query\ntype: tasks\nfrom: Projects\n```\n\n```query\ntype: tasks\nfrom: Projects\n```\n";
     const onRewriteNote = vi.fn();
-    const { queryClient, enqueueSave } = renderWithVault(md, { onRewriteNote });
+    const { queryClient, enqueueSave, note, shadow } = await renderWithVault(md, { onRewriteNote });
     enqueueSave.mockImplementation((fileId, text, revision) => {
       queryClient.setQueryData(["files", fileId, "content"], { text, revision });
     });
 
-    const regions = await screen.findAllByRole("region", { name: "Query results" });
+    const regions = await note.findAllByRole("region", { name: "Query results" });
     expect(regions).toHaveLength(2);
     const ship0 = await within(regions[0]).findByRole("checkbox", {
       name: "Ship release @2026-12-01",
@@ -374,9 +398,9 @@ describe("QueryBlock via Preview", () => {
 
     // Focus block 0's checkbox before toggling and confirm focus stays on it after accepted toggle.
     ship0.focus();
-    expect(document.activeElement).toBe(ship0);
+    expect(shadow.activeElement).toBe(ship0);
     fireEvent.click(ship0);
-    expect(document.activeElement).toBe(ship0);
+    expect(shadow.activeElement).toBe(ship0);
     expect(ship0).toBeChecked();
 
     // Toggle a different task in block 1 before the debounced docs reload.
@@ -399,12 +423,12 @@ describe("QueryBlock via Preview", () => {
     const md =
       "```query\ntype: tasks\nfrom: Projects\n```\n\n```query\ntype: tasks\nfrom: Projects\n```\n";
     const onRewriteNote = vi.fn();
-    const { queryClient, enqueueSave } = renderWithVault(md, { onRewriteNote });
+    const { queryClient, enqueueSave, note } = await renderWithVault(md, { onRewriteNote });
     enqueueSave.mockImplementation((fileId, text, revision) => {
       queryClient.setQueryData(["files", fileId, "content"], { text, revision });
     });
 
-    const regions = await screen.findAllByRole("region", { name: "Query results" });
+    const regions = await note.findAllByRole("region", { name: "Query results" });
     expect(regions).toHaveLength(2);
     const ship0 = await within(regions[0]).findByRole("checkbox", {
       name: "Ship release @2026-12-01",
@@ -429,12 +453,12 @@ describe("QueryBlock via Preview", () => {
     readVaultDocumentsSpy.mockClear();
     const md = "```query\ntype: tasks\nfrom: Projects\n```\n";
     const onRewriteNote = vi.fn();
-    const { queryClient, enqueueSave } = renderWithVault(md, { onRewriteNote });
+    const { queryClient, enqueueSave, note } = await renderWithVault(md, { onRewriteNote });
     enqueueSave.mockImplementation((fileId, text, revision) => {
       queryClient.setQueryData(["files", fileId, "content"], { text, revision });
     });
 
-    const queryRegion = await screen.findByRole("region", { name: "Query results" });
+    const queryRegion = await note.findByRole("region", { name: "Query results" });
     const ship = await within(queryRegion).findByRole("checkbox", {
       name: "Ship release @2026-12-01",
     });
@@ -454,7 +478,7 @@ describe("QueryBlock via Preview", () => {
       await readVaultDocumentsSpy.mock.calls[1][0];
     });
     expect(
-      within(screen.getByRole("region", { name: "Query results" })).getByRole("checkbox", {
+      within(note.getByRole("region", { name: "Query results" })).getByRole("checkbox", {
         name: "Ship release @2026-12-01",
       }),
     ).toBeChecked();
@@ -476,7 +500,7 @@ describe("QueryBlock via Preview", () => {
     vi.useRealTimers();
 
     expect(
-      within(screen.getByRole("region", { name: "Query results" })).getByRole("checkbox", {
+      within(note.getByRole("region", { name: "Query results" })).getByRole("checkbox", {
         name: "Ship release @2026-12-01",
       }),
     ).not.toBeChecked();
@@ -511,16 +535,7 @@ describe("QueryBlock via Preview", () => {
 
     function renderMarkup(view: string) {
       const ctx = setupVault(MARKUP_NOTES);
-      const result = render(
-        <QueryClientProvider client={ctx.queryClient}>
-          <SyncQueueContext.Provider value={ctx.syncQueue}>
-            <PkmContext.Provider value={ctx.pkm}>
-              <Preview text={`\`\`\`query\ntype: tasks\nview: ${view}\n\`\`\`\n`} />
-            </PkmContext.Provider>
-          </SyncQueueContext.Provider>
-        </QueryClientProvider>,
-      );
-      return { ...ctx, ...result };
+      return mountNote(ctx, `\`\`\`query\ntype: tasks\nview: ${view}\n\`\`\`\n`);
     }
 
     async function expectInlineMarkup(cell: HTMLElement, openNote: PkmApi["openNote"]) {
@@ -535,25 +550,25 @@ describe("QueryBlock via Preview", () => {
     }
 
     it("renders bold, italic, code and wikilinks in table text cells", async () => {
-      const { openNote, container } = renderMarkup("table(text)");
-      const table = await screen.findByRole("table");
+      const { openNote, shadow, note } = await renderMarkup("table(text)");
+      const table = await note.findByRole("table");
       const cell = within(table).getAllByRole("cell")[0];
       await expectInlineMarkup(cell, openNote);
-      expect(container.querySelector("[style]")).toBeNull();
+      expect(inBlocks(shadow)).toEqual([]);
     });
 
     it("renders inline markdown in the tasks view and keeps a plain-text checkbox name", async () => {
-      const { openNote, container } = renderMarkup("tasks");
-      const region = await screen.findByRole("region", { name: "Query results" });
+      const { openNote, shadow, note } = await renderMarkup("tasks");
+      const region = await note.findByRole("region", { name: "Query results" });
       expect(await within(region).findByRole("checkbox", { name: PLAIN })).toBeInTheDocument();
-      const text = container.querySelector<HTMLElement>(".query-block-task-text");
+      const text = shadow.querySelector<HTMLElement>(".query-block-task-text");
       expect(text).not.toBeNull();
       await expectInlineMarkup(text!, openNote);
     });
 
-    it("keeps block markers literal and image alt text, as Preview shows them after a checkbox", async () => {
-      renderMarkup("tasks");
-      const region = await screen.findByRole("region", { name: "Query results" });
+    it("keeps block markers literal and image alt text, as the note shows them after a checkbox", async () => {
+      const { note } = await renderMarkup("tasks");
+      const region = await note.findByRole("region", { name: "Query results" });
       for (const name of ["2. Call Bob", "> quoted", "Check diagram"]) {
         expect(await within(region).findByRole("checkbox", { name })).toBeInTheDocument();
       }
@@ -561,10 +576,10 @@ describe("QueryBlock via Preview", () => {
     });
 
     it("renders inline markdown in the task list view", async () => {
-      const { openNote, container } = renderMarkup("list");
-      await screen.findByRole("region", { name: "Query results" });
+      const { openNote, shadow, note } = await renderMarkup("list");
+      await note.findByRole("region", { name: "Query results" });
       const text = await waitFor(() => {
-        const el = container.querySelector<HTMLElement>(".query-block-task-text");
+        const el = shadow.querySelector<HTMLElement>(".query-block-task-text");
         expect(el).not.toBeNull();
         return el!;
       });
@@ -573,8 +588,10 @@ describe("QueryBlock via Preview", () => {
   });
 
   it("exposes a done task's state as text in the task list view, not only by styling", async () => {
-    renderWithVault("```query\ntype: tasks\nview: list\nsort: text asc\n```\n");
-    const region = await screen.findByRole("region", { name: "Query results" });
+    const { note } = await renderWithVault(
+      "```query\ntype: tasks\nview: list\nsort: text asc\n```\n",
+    );
+    const region = await note.findByRole("region", { name: "Query results" });
     const items = await within(region).findAllByRole("listitem");
     const done = items.find((item) => item.textContent?.includes("Draft spec"));
     const open = items.find((item) => item.textContent?.includes("Ship release"));
@@ -582,17 +599,18 @@ describe("QueryBlock via Preview", () => {
     expect(open?.textContent).not.toMatch(/Done:/);
   });
 
-  it("renders a syntax error alert with raw query source without needing vault providers", () => {
+  it("renders a syntax error alert with raw query source without needing vault providers", async () => {
     const raw = "select: *\nwhere: status =";
-    const { container } = render(<Preview text={`\`\`\`query\n${raw}\n\`\`\`\n`} />);
-    const alert = screen.getByRole("alert");
+    const { note, shadow, view } = await renderNote(`\`\`\`query\n${raw}\n\`\`\`\n`);
+    outsideFences(view);
+    const alert = note.getByRole("alert");
     expect(alert).toHaveTextContent(/Unknown key "select"/);
     expect(within(alert).getByText(/select: \*/)).toBeInTheDocument();
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(inBlocks(shadow)).toEqual([]);
   });
 });
 
-describe("Query board via Preview", () => {
+describe("Query board in the note", () => {
   const BOARD_FOLDERS = [
     { id: "f-work", name: "Work", parentId: "root" },
     { id: "f-sub", name: "Sub", parentId: "f-work" },
@@ -633,16 +651,12 @@ describe("Query board via Preview", () => {
   ) {
     const ctx = setupVault(options.notes ?? BOARD_NOTES, BOARD_FOLDERS);
     ctx.pkm.currentFileId = options.currentFileId ?? null;
-    const view = render(
-      <QueryClientProvider client={ctx.queryClient}>
-        <SyncQueueContext.Provider value={options.withSyncQueue === false ? null : ctx.syncQueue}>
-          <PkmContext.Provider value={ctx.pkm}>
-            <Preview text={markdown} onRewriteNote={options.onRewriteNote} />
-          </PkmContext.Provider>
-        </SyncQueueContext.Provider>
-      </QueryClientProvider>,
+    return mountNote(
+      ctx,
+      markdown,
+      options.onRewriteNote,
+      options.withSyncQueue === false ? null : ctx.syncQueue,
     );
-    return { ...ctx, ...view };
   }
 
   const columnsOf = (board: HTMLElement) =>
@@ -657,9 +671,9 @@ describe("Query board via Preview", () => {
 
   it("groups matching notes into columns: No field first, declared values, others, Multiple values last", async () => {
     const md = "```query\nfrom: Work\nview: board(status: todo, review, doing)\n```\n";
-    const { container } = renderBoard(md);
+    const { shadow, note } = await renderBoard(md);
 
-    const board = await screen.findByRole("region", { name: "Query board" });
+    const board = await note.findByRole("region", { name: "Query board" });
     expect(columnsOf(board)).toEqual([
       { title: "No status", cards: ["Loose"] },
       // Default sort: modified desc. Grouped case-insensitively under the declared spelling.
@@ -669,13 +683,15 @@ describe("Query board via Preview", () => {
       { title: "Multiple values", cards: ["Both"] },
     ]);
     expect(within(board).getByRole("region", { name: "review" })).toHaveTextContent("No cards");
-    expect(screen.getByText("5 results · 6 cached notes")).toBeInTheDocument();
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(note.getByText("5 results · 6 cached notes")).toBeInTheDocument();
+    expect(inBlocks(shadow)).toEqual([]);
   });
 
   it("shows each note's title as a link that opens it and its folder as a subtitle", async () => {
-    const { openNote } = renderBoard("```query\nview: board(status)\nwhere: status\n```\n");
-    const board = await screen.findByRole("region", { name: "Query board" });
+    const { openNote, note } = await renderBoard(
+      "```query\nview: board(status)\nwhere: status\n```\n",
+    );
+    const board = await note.findByRole("region", { name: "Query board" });
     const link = within(board).getByRole("link", { name: "Plan" });
     const item = link.closest("li");
     if (item === null) throw new Error("no card");
@@ -712,11 +728,11 @@ describe("Query board via Preview", () => {
     };
 
     it("lists each declared field the note has, in order, formatted like table cells", async () => {
-      const { container } = renderBoard(
+      const { shadow, note } = await renderBoard(
         "```query\nview: board(status; priority, owner as Owner, tags, modified as Updated)\n```\n",
         { notes: NOTES },
       );
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const board = await note.findByRole("region", { name: "Query board" });
 
       const full = fieldsOf(board, "Full");
       expect(full?.terms).toEqual(["priority", "Owner", "tags", "Updated"]);
@@ -732,12 +748,15 @@ describe("Query board via Preview", () => {
 
       // Missing, empty, null and ~ values (lists of them included) are left out, not shown as "—".
       expect(fieldsOf(board, "Sparse")?.terms).toEqual(["Updated"]);
-      expect(container.querySelector("[style]")).toBeNull();
+      expect(inBlocks(shadow)).toEqual([]);
     });
 
     it("shows no field list on a card that has none of the fields", async () => {
-      renderBoard("```query\nview: board(status; priority, owner, due)\n```\n", { notes: NOTES });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { note } = await renderBoard(
+        "```query\nview: board(status; priority, owner, due)\n```\n",
+        { notes: NOTES },
+      );
+      const board = await note.findByRole("region", { name: "Query board" });
       expect(fieldsOf(board, "Full")?.terms).toEqual(["priority", "owner"]);
       expect(fieldsOf(board, "Sparse")).toBeNull();
       // An absent key, a plain null and an empty value are left out too.
@@ -746,8 +765,8 @@ describe("Query board via Preview", () => {
   });
 
   it("has no Add card, and in read-only mode its card menus are disabled and a drag writes nothing", async () => {
-    const { enqueueSave } = renderBoard("```query\nview: board(status)\n```\n");
-    const board = await screen.findByRole("region", { name: "Query board" });
+    const { enqueueSave, note } = await renderBoard("```query\nview: board(status)\n```\n");
+    const board = await note.findByRole("region", { name: "Query board" });
 
     expect(within(board).queryByRole("button", { name: /Add card/ })).toBeNull();
     for (const actions of within(board).getAllByRole("button", { name: /^Actions for/ })) {
@@ -764,44 +783,91 @@ describe("Query board via Preview", () => {
   });
 
   it("follows the query sort within a column and caps the total with limit before grouping", async () => {
-    renderBoard("```query\nview: board(status)\nsort: title asc\nlimit: 3\n```\n");
-    const board = await screen.findByRole("region", { name: "Query board" });
+    const { note } = await renderBoard(
+      "```query\nview: board(status)\nsort: title asc\nlimit: 3\n```\n",
+    );
+    const board = await note.findByRole("region", { name: "Query board" });
     // Sorted by title: Both, Draft, Elsewhere | Loose, Plan, Ship cut by limit.
     expect(columnsOf(board)).toEqual([
       { title: "Todo", cards: ["Draft", "Elsewhere"] },
       { title: "Multiple values", cards: ["Both"] },
     ]);
-    expect(screen.getByText("3 of 6 results · 6 cached notes")).toBeInTheDocument();
+    expect(note.getByText("3 of 6 results · 6 cached notes")).toBeInTheDocument();
   });
 
   it("names several boards in one note uniquely", async () => {
-    renderBoard("```query\nview: board(status)\n```\n\n```query\nview: board(status: todo)\n```\n");
-    expect(await screen.findByRole("region", { name: "Query board" })).toBeInTheDocument();
-    expect(await screen.findByRole("region", { name: "Query board 2" })).toBeInTheDocument();
+    const { note } = await renderBoard(
+      "```query\nview: board(status)\n```\n\n```query\nview: board(status: todo)\n```\n",
+    );
+    expect(await note.findByRole("region", { name: "Query board" })).toBeInTheDocument();
+    expect(await note.findByRole("region", { name: "Query board 2" })).toBeInTheDocument();
   });
 
   it("shows empty declared columns when nothing matches, and the empty state without declared ones", async () => {
-    renderBoard(
+    const { note } = await renderBoard(
       "```query\nwhere: status = nope\nview: board(status: todo, done)\n```\n\n```query\nwhere: status = nope\nview: board(status)\n```\n",
     );
-    const board = await screen.findByRole("region", { name: "Query board" });
+    const board = await note.findByRole("region", { name: "Query board" });
     expect(columnsOf(board)).toEqual([
       { title: "todo", cards: [] },
       { title: "done", cards: [] },
     ]);
-    expect(screen.queryByRole("region", { name: "Query board 2" })).toBeNull();
-    expect(screen.getByText("No matching notes.")).toBeInTheDocument();
+    expect(note.queryByRole("region", { name: "Query board 2" })).toBeNull();
+    expect(note.getByText("No matching notes.")).toBeInTheDocument();
   });
 
   it("shows a parse error like any other query error", async () => {
-    renderBoard("```query\nview: board(tags)\n```\n");
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    const { note } = await renderBoard("```query\nview: board(tags)\n```\n");
+    expect(await note.findByRole("alert")).toHaveTextContent(
       'cannot group by the built-in field "tags"',
     );
   });
 
   describe("moving cards", () => {
     const MOUSE = { pointerId: 1, pointerType: "mouse", button: 0, isPrimary: true };
+
+    /**
+     * Renders the note's query fence as the board component itself: only there can cards be
+     * dragged, while the editor's widget moves them through their menu (EditorQueryPreviews).
+     */
+    function renderBoard(
+      markdown: string,
+      options: {
+        onRewriteNote?: (nextText: string) => void;
+        currentFileId?: string;
+        notes?: FixtureNote[];
+        withSyncQueue?: boolean;
+      } = {},
+    ) {
+      const ctx = setupVault(options.notes ?? BOARD_NOTES, BOARD_FOLDERS);
+      ctx.pkm.currentFileId = options.currentFileId ?? null;
+      const source = /```query\r?\n([\s\S]*?)\r?\n```/.exec(markdown)?.[1];
+      if (source === undefined) throw new Error("no query fence");
+      // The note's latest text, as the editor hands it to its query widgets.
+      let latest = markdown;
+      const onToggleTask =
+        options.onRewriteNote === undefined
+          ? undefined
+          : (next: string) => {
+              latest = next;
+              options.onRewriteNote?.(next);
+            };
+      const rendered = render(
+        <QueryClientProvider client={ctx.queryClient}>
+          <SyncQueueContext.Provider value={options.withSyncQueue === false ? null : ctx.syncQueue}>
+            <PkmContext.Provider value={ctx.pkm}>
+              <QueryBlock
+                source={source}
+                currentNoteText={markdown}
+                getCurrentNoteText={() => latest}
+                onToggleTask={onToggleTask}
+              />
+            </PkmContext.Provider>
+          </SyncQueueContext.Provider>
+        </QueryClientProvider>,
+      );
+      return Promise.resolve({ ...ctx, ...rendered, note: screen });
+    }
     const QUERY = "```query\nfrom: Work\nview: board(status: todo, review, doing)\n```\n";
     const RICH_TEXT =
       "\uFEFF---\r\ntitle: Rich\r\nstatus:   Doing\r\n# keep me\r\ntags: [a, b]\r\n---\r\nBody [[Link]]  \r\n";
@@ -839,8 +905,8 @@ describe("Query board via Preview", () => {
 
     it("moves another note's card through its menu, writing only the field value and saving through the sync queue", async () => {
       const onRewriteNote = vi.fn();
-      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote, notes: RICH_NOTES });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { enqueueSave, note } = await renderBoard(QUERY, { onRewriteNote, notes: RICH_NOTES });
+      const board = await note.findByRole("region", { name: "Query board" });
 
       // No status is a source only; Multiple values is neither source nor target.
       expect(await menuTargets(board, "Rich")).toEqual(["todo", "review"]);
@@ -856,7 +922,7 @@ describe("Query board via Preview", () => {
       expect(onRewriteNote).not.toHaveBeenCalled();
       // Optimistic: the card shows in its new column at once.
       expect(
-        columnsOf(screen.getByRole("region", { name: "Query board" })).find(
+        columnsOf(note.getByRole("region", { name: "Query board" })).find(
           (column) => column.title === "review",
         ),
       ).toEqual({ title: "review", cards: ["Rich"] });
@@ -865,19 +931,25 @@ describe("Query board via Preview", () => {
 
     it("reads a value past its inline comment, and a move keeps the comment and lands in the chosen column", async () => {
       const notes: FixtureNote[] = [card("Commented", WORK, "todo # c", 24)];
-      const filtered = renderBoard("```query\nwhere: status = todo\nview: board(status)\n```\n", {
-        notes,
-      });
-      expect(columnsOf(await screen.findByRole("region", { name: "Query board" }))).toEqual([
+      const filtered = await renderBoard(
+        "```query\nwhere: status = todo\nview: board(status)\n```\n",
+        {
+          notes,
+        },
+      );
+      expect(columnsOf(await filtered.note.findByRole("region", { name: "Query board" }))).toEqual([
         { title: "todo", cards: ["Commented"] },
       ]);
       filtered.unmount();
 
-      const { enqueueSave } = renderBoard("```query\nview: board(status: todo, review)\n```\n", {
-        onRewriteNote: vi.fn(),
-        notes,
-      });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { enqueueSave, note } = await renderBoard(
+        "```query\nview: board(status: todo, review)\n```\n",
+        {
+          onRewriteNote: vi.fn(),
+          notes,
+        },
+      );
+      const board = await note.findByRole("region", { name: "Query board" });
       expect(columnsOf(board)).toEqual([
         { title: "todo", cards: ["Commented"] },
         { title: "review", cards: [] },
@@ -901,14 +973,14 @@ describe("Query board via Preview", () => {
         ...card(id, WORK, null, day),
         text: `---\nstatus: todo\npriority: ${priority}\n---\n\n# ${id}\n`,
       });
-      const { enqueueSave } = renderBoard(
+      const { enqueueSave, note } = await renderBoard(
         "```query\nfrom: Work\nview: board(status: todo, review, doing; priority)\n```\n",
         {
           onRewriteNote: vi.fn(),
           notes: [withPriority("High", "high", 21), withPriority("Low", "low", 20)],
         },
       );
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const board = await note.findByRole("region", { name: "Query board" });
 
       const from = within(board).getByText("high");
       expect(from.tagName).toBe("DD");
@@ -941,8 +1013,8 @@ describe("Query board via Preview", () => {
     });
 
     it("moves another note's card by dragging it to a column", async () => {
-      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { enqueueSave, note } = await renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const board = await note.findByRole("region", { name: "Query board" });
 
       expect(dragTo(board, "Ship", "todo")).toBe(true);
       expect(enqueueSave).toHaveBeenCalledTimes(1);
@@ -964,8 +1036,12 @@ describe("Query board via Preview", () => {
     it("writes the open note through onRewriteNote, by menu and by drag", async () => {
       const md = `${RICH_TEXT}\r\n${QUERY}`;
       const onRewriteNote = vi.fn();
-      const first = renderBoard(md, { onRewriteNote, currentFileId: "Rich", notes: RICH_NOTES });
-      let board = await screen.findByRole("region", { name: "Query board" });
+      const first = await renderBoard(md, {
+        onRewriteNote,
+        currentFileId: "Rich",
+        notes: RICH_NOTES,
+      });
+      let board = await first.note.findByRole("region", { name: "Query board" });
       await moveVia(board, "Rich", "todo");
       expect(onRewriteNote).toHaveBeenCalledTimes(1);
       expect(onRewriteNote).toHaveBeenCalledWith(
@@ -980,8 +1056,12 @@ describe("Query board via Preview", () => {
       ).toBeInTheDocument();
       first.unmount();
 
-      const second = renderBoard(md, { onRewriteNote, currentFileId: "Rich", notes: RICH_NOTES });
-      board = await screen.findByRole("region", { name: "Query board" });
+      const second = await renderBoard(md, {
+        onRewriteNote,
+        currentFileId: "Rich",
+        notes: RICH_NOTES,
+      });
+      board = await second.note.findByRole("region", { name: "Query board" });
       expect(dragTo(board, "Rich", "review")).toBe(true);
       expect(onRewriteNote).toHaveBeenCalledTimes(2);
       expect(onRewriteNote).toHaveBeenLastCalledWith(
@@ -992,8 +1072,8 @@ describe("Query board via Preview", () => {
     });
 
     it("adds the property when a card moves out of No <field>, and moves nothing into No <field> or into or out of Multiple values", async () => {
-      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { enqueueSave, note } = await renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const board = await note.findByRole("region", { name: "Query board" });
 
       const both = within(board).getByRole("button", { name: "Actions for Both" });
       expect(both).toHaveAttribute("aria-disabled", "true");
@@ -1019,8 +1099,10 @@ describe("Query board via Preview", () => {
     });
 
     it("writes nothing for a card whose field changed since render, refreshes the board and says so", async () => {
-      const { enqueueSave, queryClient } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { enqueueSave, queryClient, note } = await renderBoard(QUERY, {
+        onRewriteNote: vi.fn(),
+      });
+      const board = await note.findByRole("region", { name: "Query board" });
       const reloads = readVaultDocumentsSpy.mock.calls.length;
 
       // Another device moved Ship before the debounced vault reload reached the board.
@@ -1065,8 +1147,8 @@ describe("Query board via Preview", () => {
       const notes: FixtureNote[] = [
         { ...card("Py", WORK, null, 20), text: "---\nstatus:\n- todo\n---\n\n# Py\n" },
       ];
-      const { enqueueSave } = renderBoard(QUERY, { onRewriteNote: vi.fn(), notes });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { enqueueSave, note } = await renderBoard(QUERY, { onRewriteNote: vi.fn(), notes });
+      const board = await note.findByRole("region", { name: "Query board" });
 
       expect(columnsOf(board)).toEqual([
         { title: "todo", cards: ["Py"] },
@@ -1084,8 +1166,10 @@ describe("Query board via Preview", () => {
     });
 
     it("writes nothing and says why when the field became YAML the board cannot write", async () => {
-      const { enqueueSave, queryClient } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { enqueueSave, queryClient, note } = await renderBoard(QUERY, {
+        onRewriteNote: vi.fn(),
+      });
+      const board = await note.findByRole("region", { name: "Query board" });
       act(() => {
         queryClient.setQueryData(["files", "Ship", "content"], {
           text: "---\nstatus: !!str Doing\n---\n\n# Ship\n",
@@ -1111,11 +1195,11 @@ describe("Query board via Preview", () => {
       const notes: FixtureNote[] = [
         { ...card("Tagged", WORK, null, 20), text: "---\ntag: x\n---\n\n# Tagged\n" },
       ];
-      const { enqueueSave } = renderBoard(
+      const { enqueueSave, note } = await renderBoard(
         '```query\nfrom: Work\nview: board(tag: x, "#x")\n```\n',
         { onRewriteNote: vi.fn(), notes },
       );
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const board = await note.findByRole("region", { name: "Query board" });
       await moveVia(board, "Tagged", "#x");
 
       expect(enqueueSave).not.toHaveBeenCalled();
@@ -1132,11 +1216,11 @@ describe("Query board via Preview", () => {
         { ...card("Tagged", WORK, null, 19), text: "---\nstatus: !!str todo\n---\n" },
         { ...card("Twice", WORK, null, 18), text: "---\nStatus: todo\nstatus: todo\n---\n" },
       ];
-      const { enqueueSave } = renderBoard(
+      const { enqueueSave, note } = await renderBoard(
         "```query\nfrom: Work\nview: board(status: todo, doing)\n```\n",
         { onRewriteNote: vi.fn(), notes },
       );
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const board = await note.findByRole("region", { name: "Query board" });
 
       expect(within(board).getByRole("button", { name: "Actions for Ship" })).not.toHaveAttribute(
         "aria-disabled",
@@ -1152,8 +1236,8 @@ describe("Query board via Preview", () => {
     });
 
     it("disables moves without a sync queue", async () => {
-      renderBoard(QUERY, { onRewriteNote: vi.fn(), withSyncQueue: false });
-      const board = await screen.findByRole("region", { name: "Query board" });
+      const { note } = await renderBoard(QUERY, { onRewriteNote: vi.fn(), withSyncQueue: false });
+      const board = await note.findByRole("region", { name: "Query board" });
       for (const actions of within(board).getAllByRole("button", { name: /^Actions for/ })) {
         expect(actions).toHaveAttribute("aria-disabled", "true");
       }
@@ -1161,11 +1245,11 @@ describe("Query board via Preview", () => {
     });
 
     it("queues the move offline and shows it on the board at once", async () => {
-      const { enqueueSave, syncQueue } = renderBoard(QUERY, { onRewriteNote: vi.fn() });
+      const { enqueueSave, syncQueue, note } = await renderBoard(QUERY, { onRewriteNote: vi.fn() });
       enqueueSave.mockRestore();
       Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
       try {
-        const board = await screen.findByRole("region", { name: "Query board" });
+        const board = await note.findByRole("region", { name: "Query board" });
         await moveVia(board, "Ship", "review");
 
         expect(

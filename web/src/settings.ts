@@ -41,7 +41,7 @@ export interface AppSettings {
   layout: LayoutPreference;
   /** How a note opens when read-only mode is off. */
   defaultMode: DefaultMode;
-  /** Hover cards and bookmark cards for external links in Preview. */
+  /** Hover cards and bookmark cards for external links in the editor. */
   linkPreviewsEnabled: boolean;
 }
 

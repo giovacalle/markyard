@@ -108,6 +108,17 @@ describe("Editor [[ completion", () => {
     expect(listbox()).toBeNull();
   });
 
+  it("never sets aria-expanded on the textbox, where ARIA does not allow it", () => {
+    const { view, type, press, listbox } = mount("x");
+    expect(view.contentDOM).not.toHaveAttribute("aria-expanded");
+    act(() => view.dispatch({ selection: { anchor: 1 } }));
+    type(" [[");
+    expect(listbox()).not.toBeNull();
+    expect(view.contentDOM).not.toHaveAttribute("aria-expanded");
+    press("Escape");
+    expect(view.contentDOM).not.toHaveAttribute("aria-expanded");
+  });
+
   it("does not open inside inline code", () => {
     const { view, type, listbox } = mount("`code `");
     let parsed = false;

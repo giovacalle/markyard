@@ -9,6 +9,7 @@ import { App } from "./App";
 import { VersionHistoryDialog } from "./components/VersionHistoryDialog";
 import { clearLocalCache } from "./localCache";
 import { setViewPref } from "./viewPrefs";
+import { findNoteHeading, findNoteText } from "./test-editor";
 
 const server = setupServer();
 
@@ -107,8 +108,8 @@ describe("Version history", () => {
   it("lists revisions, previews a diff against the current text, and restores through the sync queue", async () => {
     const contentCalls = revisionHandlers();
     const puts = openNote();
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { name: "Plan" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Plan");
 
     fireEvent.click(within(preview).getByRole("button", { name: "Version history" }));
     const dialog = await screen.findByRole("dialog", { name: "Version history" });
@@ -152,15 +153,15 @@ describe("Version history", () => {
       expect(screen.queryByRole("dialog", { name: "Version history" })).not.toBeInTheDocument(),
     );
     expect(await screen.findByText(/^Restored revision from /)).toBeInTheDocument();
-    expect(await within(preview).findByText("Ship it later.")).toBeInTheDocument();
+    await findNoteText(preview, "Ship it later.");
     await waitFor(() => expect(puts).toEqual([{ ifMatch: '"etag-1"', body: OLDER }]));
   });
 
   it("opens from the command palette for the active note", async () => {
     revisionHandlers();
     openNote();
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { name: "Plan" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Plan");
 
     act(() => {
       window.dispatchEvent(
@@ -176,11 +177,11 @@ describe("Version history", () => {
     expect(await screen.findByRole("dialog", { name: "Version history" })).toBeInTheDocument();
   });
 
-  it("sends one PUT and remains undoable in a single step when restoring from Edit mode", async () => {
+  it("sends one PUT and remains undoable in a single step when restoring in the editor", async () => {
     revisionHandlers();
     const puts = openNote();
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { name: "Plan" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Plan");
 
     // Enter Edit mode before restoring.
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
@@ -205,53 +206,6 @@ describe("Version history", () => {
     );
     await waitFor(() => expect(puts).toHaveLength(1));
     expect(puts).toEqual([{ ifMatch: '"etag-1"', body: OLDER }]);
-    expect(view.state.doc.toString()).toBe(OLDER);
-
-    act(() => {
-      undo(view);
-    });
-    expect(view.state.doc.toString()).toBe(CURRENT);
-    expect(puts).toHaveLength(1);
-  });
-
-  it("sends one PUT and remains undoable in a single step when restoring from Preview mode", async () => {
-    revisionHandlers();
-    const puts = openNote();
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { name: "Plan" });
-
-    // Warm the editor first so its undo history tracks the restore from Preview.
-    fireEvent.click(within(preview).getByTestId("editor-canvas"));
-    const editor = await screen.findByRole("region", { name: "Editor" });
-    expect(getEditorView(editor).state.doc.toString()).toBe(CURRENT);
-
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    const previewAgain = await screen.findByRole("region", { name: "Preview" });
-
-    fireEvent.click(within(previewAgain).getByRole("button", { name: "Version history" }));
-    const dialog = await screen.findByRole("dialog", { name: "Version history" });
-    const options = within(
-      await within(dialog).findByRole("listbox", { name: "Revisions" }),
-    ).getAllByRole("option");
-    fireEvent.click(options[1]);
-    const diffHost = await within(dialog).findByTestId("revision-diff-host");
-    await waitFor(() => expect(diffHost.shadowRoot?.textContent).toContain("Ship it later."));
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Restore this version" }));
-
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Version history" })).not.toBeInTheDocument(),
-    );
-    expect(await within(previewAgain).findByText("Ship it later.")).toBeInTheDocument();
-    await waitFor(() => expect(puts).toHaveLength(1));
-    expect(puts).toEqual([{ ifMatch: '"etag-1"', body: OLDER }]);
-
-    // Re-enter Edit mode: one undo returns to the pre-restore text.
-    fireEvent.click(within(previewAgain).getByTestId("editor-canvas"));
-    const editorAfter = await screen.findByRole("region", { name: "Editor" });
-    const view = getEditorView(editorAfter);
     expect(view.state.doc.toString()).toBe(OLDER);
 
     act(() => {
@@ -398,7 +352,7 @@ describe("Version history with read-only notes", () => {
     setViewPref("readOnly", true);
     revisionHandlers();
     openNote();
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     expect(await within(preview).findByRole("button", { name: "Version history" })).toBeEnabled();
   });
 });
@@ -416,7 +370,7 @@ describe("Version history capability gating", () => {
         changes: "delta",
       },
     });
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     await within(preview).findByRole("button", { name: "Read-only mode" });
     expect(within(preview).queryByRole("button", { name: "Version history" })).toBeNull();
 
@@ -442,7 +396,7 @@ describe("Version history capability gating", () => {
         changes: "delta",
       },
     });
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     expect(await within(preview).findByRole("button", { name: "Version history" })).toBeEnabled();
 
     act(() => {

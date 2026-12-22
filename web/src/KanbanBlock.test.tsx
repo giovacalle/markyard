@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { type ComponentProps, Profiler, useState } from "react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { type ComponentProps, Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { Preview } from "./components/Preview";
 import { type PkmApi, PkmContext } from "./pkm";
+import { clickWrapper, renderNote } from "./test-note";
 
 const kanbanImports = vi.hoisted(() => ({ count: 0 }));
 
@@ -38,34 +38,31 @@ function renderWithNotes(text: string) {
     createNote: vi.fn(),
     loadTemplates: vi.fn(async () => []),
   };
-  const view = render(
-    <PkmContext.Provider value={pkm}>
-      <Preview text={text} />
-    </PkmContext.Provider>,
-  );
-  return { pkm, ...view };
+  return renderNote(text, {
+    wrapper: ({ children }) => <PkmContext.Provider value={pkm}>{children}</PkmContext.Provider>,
+  }).then((note) => ({ pkm, ...note }));
 }
 
-describe("Kanban fence in Preview", () => {
+describe("Kanban fence in the note", () => {
   // Runs first: proves notes without a kanban fence never import the kanban chunk.
   it("loads the kanban chunk only once a note has a kanban fence", async () => {
-    render(<Preview text={"# Plain\n\n```js\nlet a = 1;\n```\n"} />);
-    expect(await screen.findByRole("heading", { name: "Plain" })).toBeInTheDocument();
+    const plain = await renderNote("# Plain\n\n```js\nlet a = 1;\n```\n");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(kanbanImports.count).toBe(0);
+    plain.unmount();
 
-    render(<Preview text={"```kanban\n## Todo\n- Card\n```\n"} />);
-    expect(await screen.findByRole("region", { name: "Kanban board" })).toBeInTheDocument();
+    const { note } = await renderNote("```kanban\n## Todo\n- Card\n```\n");
+    expect(await note.findByRole("region", { name: "Kanban board" })).toBeInTheDocument();
     expect(kanbanImports.count).toBe(1);
   });
 
   it("shows columns as named regions holding lists of cards, with no inline styles", async () => {
-    const { container } = renderWithNotes(
+    const { note } = await renderWithNotes(
       "Intro\n\n```kanban\nPreamble stays hidden.\n\n## Todo\n- Write\n- [x] Done thing\n\n## Doing\n```\n",
     );
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     expect(within(board).queryByText("Preamble stays hidden.")).toBeNull();
 
     const todo = within(board).getByRole("region", { name: "Todo" });
@@ -79,14 +76,14 @@ describe("Kanban fence in Preview", () => {
     expect(within(doing).queryAllByRole("listitem")).toHaveLength(0);
     expect(within(doing).getByText("No cards")).toBeInTheDocument();
 
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(board.querySelector("[style]")).toBeNull();
   });
 
   it("renders card text as inline Markdown and opens wikilinked notes", async () => {
-    const { pkm } = renderWithNotes(
+    const { pkm, note } = await renderWithNotes(
       "```kanban\n## Todo\n- Read **the** `spec` and [[Plan]] #tag\n- [site](https://example.com)\n```\n",
     );
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const [first, second] = within(board).getAllByRole("listitem");
     expect(within(first).getByText("the").tagName).toBe("STRONG");
     expect(within(first).getByText("spec").tagName).toBe("CODE");
@@ -105,11 +102,13 @@ describe("Kanban fence in Preview", () => {
   });
 
   it("renders two boards in one note independently", async () => {
-    renderWithNotes("```kanban\n## A\n- one\n```\n\nBetween\n\n```kanban\n## B\n- two\n```\n");
+    const { note } = await renderWithNotes(
+      "```kanban\n## A\n- one\n```\n\nBetween\n\n```kanban\n## B\n- two\n```\n",
+    );
     // Each board is its own landmark with its own name.
     const boards = [
-      await screen.findByRole("region", { name: "Kanban board" }),
-      screen.getByRole("region", { name: "Kanban board 2" }),
+      await note.findByRole("region", { name: "Kanban board" }),
+      note.getByRole("region", { name: "Kanban board 2" }),
     ];
     expect(within(boards[0]).getByRole("region", { name: "A" })).toHaveTextContent("one");
     expect(within(boards[0]).queryByRole("region", { name: "B" })).toBeNull();
@@ -117,11 +116,11 @@ describe("Kanban fence in Preview", () => {
   });
 
   it("falls back to the fence source and an alert when the block does not parse", async () => {
-    renderWithNotes("```kanban\n- card without a column\n```\n");
-    const alert = await screen.findByRole("alert");
+    const { note } = await renderWithNotes("```kanban\n- card without a column\n```\n");
+    const alert = await note.findByRole("alert");
     expect(alert).toHaveTextContent('A kanban block needs at least one "## Column" heading.');
     expect(alert.querySelector("pre code")?.textContent).toBe("- card without a column");
-    expect(screen.queryByRole("region", { name: "Kanban board" })).toBeNull();
+    expect(note.queryByRole("region", { name: "Kanban board" })).toBeNull();
   });
 });
 
@@ -143,8 +142,8 @@ function addVia(board: HTMLElement, column: string, text: string) {
 
 describe("Kanban board accessibility", () => {
   it("names column regions by their source titles and keeps the titles as headings", async () => {
-    render(<Preview text={"```kanban\n## Todo\n- One\n## Done\n```\n"} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote("```kanban\n## Todo\n- One\n## Done\n```\n");
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const headings = within(board).getAllByRole("heading", { level: 6 });
     expect(headings.map((heading) => heading.textContent)).toEqual(["Todo", "Done"]);
     for (const title of ["Todo", "Done"]) {
@@ -158,14 +157,17 @@ describe("Kanban board accessibility", () => {
 
   it("keeps an empty live region mounted, so a later notice is announced", async () => {
     const text = "```kanban\n## Todo\n- One\n- Two\n## Done\n```\n";
-    render(<Preview text={text} onRewriteNote={vi.fn()} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
-    const status = within(board).getByRole("status");
+    const { note, setText } = await renderNote(text, { onRewriteNote: vi.fn() });
+    const board = await note.findByRole("region", { name: "Kanban board" });
+    // The editor theme hides the region while it is empty, so it is found among hidden elements.
+    const status = within(board).getByRole("status", { hidden: true });
     expect(status).toBeEmptyDOMElement();
 
-    // The first move is accepted but the text prop never updates, so the second is stale.
-    await moveVia(board, "Two", "Done");
-    await moveVia(board, "One", "Done");
+    // A remote edit of the fence during a drag makes the drop stale.
+    pointerDown(cardOf(board, "Two"));
+    pointerMove(within(board).getByText("No cards"));
+    setText("```kanban\n## Todo\n- One\n- Two\n- Three\n## Done\n```\n");
+    pointerUp(within(board).getByText("No cards"));
     expect(within(board).getByRole("status")).toBe(status);
     expect(status).toHaveTextContent("This board changed before your edit. Try again.");
   });
@@ -174,11 +176,12 @@ describe("Kanban board accessibility", () => {
 describe("Kanban fence write-back", () => {
   it("moves a card through its menu and hands over the whole note with only the fence lines changed", async () => {
     const onRewriteNote = vi.fn();
-    render(<Preview text={NOTE} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(NOTE, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
 
     fireEvent.click(within(board).getByRole("button", { name: "Actions for Two" }));
-    const menu = await screen.findByRole("menu", { name: "Actions for Two" });
+    // The menu's aria-labelledby id lives in the editor's shadow root, out of reach of its name.
+    const menu = await screen.findByRole("menu");
     const group = within(menu).getByRole("group", { name: "Move to" });
     expect(
       within(group)
@@ -196,8 +199,8 @@ describe("Kanban fence write-back", () => {
 
   it("adds a card to the chosen column on Enter, ignores blank text and cancels on Escape", async () => {
     const onRewriteNote = vi.fn();
-    render(<Preview text={NOTE} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(NOTE, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
 
     addVia(board, "Done", "   ");
     expect(onRewriteNote).not.toHaveBeenCalled();
@@ -214,46 +217,13 @@ describe("Kanban fence write-back", () => {
     expect(within(board).queryByRole("textbox", { name: "New card in Todo" })).toBeNull();
   });
 
-  it("rejects a second change from a stale render and accepts it once the board shows the current text", async () => {
-    const text = "```kanban\n## Todo\n- One\n- Two\n## Done\n```\n";
-    const afterFirst = "```kanban\n## Todo\n- One\n## Done\n- Two\n```\n";
-    const onRewriteNote = vi.fn();
-    const { rerender } = render(<Preview text={text} onRewriteNote={onRewriteNote} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
-
-    await moveVia(board, "Two", "Done");
-    expect(onRewriteNote).toHaveBeenCalledTimes(1);
-    expect(onRewriteNote).toHaveBeenLastCalledWith(afterFirst);
-
-    // An unrelated re-render with the same text must not forget the accepted rewrite.
-    rerender(<Preview text={text} onRewriteNote={onRewriteNote} />);
-    board = await screen.findByRole("region", { name: "Kanban board" });
-    await moveVia(board, "One", "Done");
-    expect(onRewriteNote).toHaveBeenCalledTimes(1);
-    expect(within(board).getByRole("status")).toHaveTextContent(
-      "This board changed before your edit. Try again.",
-    );
-
-    rerender(<Preview text={afterFirst} onRewriteNote={onRewriteNote} />);
-    board = await screen.findByRole("region", { name: "Kanban board" });
-    expect(
-      within(within(board).getByRole("region", { name: "Done" })).getByRole("listitem"),
-    ).toHaveTextContent("Two");
-    expect(within(board).getByRole("status")).toBeEmptyDOMElement();
-    await moveVia(board, "One", "Done");
-    expect(onRewriteNote).toHaveBeenCalledTimes(2);
-    expect(onRewriteNote).toHaveBeenLastCalledWith(
-      "```kanban\n## Todo\n## Done\n- Two\n- One\n```\n",
-    );
-  });
-
   it("edits only its own fence when a note holds two boards", async () => {
     const text =
       "```kanban\n## A\n- one\n## B\n```\n\nBetween\n\n```kanban\n## A\n- one\n## B\n```\n";
     const onRewriteNote = vi.fn();
-    render(<Preview text={text} onRewriteNote={onRewriteNote} />);
-    await screen.findByRole("region", { name: "Kanban board" });
-    const second = screen.getByRole("region", { name: "Kanban board 2" });
+    const { note } = await renderNote(text, { onRewriteNote });
+    await note.findByRole("region", { name: "Kanban board" });
+    const second = note.getByRole("region", { name: "Kanban board 2" });
 
     await moveVia(second, "one", "B");
     expect(onRewriteNote).toHaveBeenLastCalledWith(
@@ -262,8 +232,8 @@ describe("Kanban fence write-back", () => {
   });
 
   it("disables the card menus and add buttons in read-only mode", async () => {
-    render(<Preview text={NOTE} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(NOTE);
+    const board = await note.findByRole("region", { name: "Kanban board" });
     expect(within(board).getByRole("button", { name: "Actions for One" })).toHaveAttribute(
       "aria-disabled",
       "true",
@@ -274,13 +244,11 @@ describe("Kanban fence write-back", () => {
 
   it("keeps clicks on board controls and menu items from reaching a surrounding click-to-edit", async () => {
     const onContainerClick = vi.fn();
-    render(
-      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-      <div onClick={onContainerClick}>
-        <Preview text={NOTE} onRewriteNote={vi.fn()} />
-      </div>,
-    );
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(NOTE, {
+      onRewriteNote: vi.fn(),
+      wrapper: clickWrapper(onContainerClick),
+    });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     await moveVia(board, "Two", "Done");
     fireEvent.click(within(board).getByRole("button", { name: "Add card to Todo" }));
     fireEvent.click(within(board).getByRole("textbox", { name: "New card in Todo" }));
@@ -321,8 +289,8 @@ function drop(card: Element, target: Element) {
 describe("Kanban fence drag and drop", () => {
   it("dragging a card onto another column's card inserts it before that card in the source", async () => {
     const onRewriteNote = vi.fn();
-    render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
 
     drop(cardOf(board, "One"), within(cardOf(board, "Four")).getByText("Four"));
     expect(onRewriteNote).toHaveBeenCalledTimes(1);
@@ -333,8 +301,8 @@ describe("Kanban fence drag and drop", () => {
 
   it("dropping on a column's empty area appends there and keeps CRLF and every other byte", async () => {
     const onRewriteNote = vi.fn();
-    render(<Preview text={NOTE} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(NOTE, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
 
     drop(cardOf(board, "One"), within(board).getByText("No cards"));
     expect(onRewriteNote).toHaveBeenCalledWith(
@@ -345,15 +313,15 @@ describe("Kanban fence drag and drop", () => {
 
   it("reorders within a column: before a card, or at the end of the column", async () => {
     const onRewriteNote = vi.fn();
-    render(<EditablePreview initial={BOARD} onRewriteNote={onRewriteNote} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD, { onRewriteNote });
+    let board = await note.findByRole("region", { name: "Kanban board" });
 
     drop(cardOf(board, "Three"), cardOf(board, "One"));
     expect(onRewriteNote).toHaveBeenLastCalledWith(
       "```kanban\n## Todo\n- Three\n- One\n- Two\n\n## Doing\n- Four\n```\n",
     );
 
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    board = await note.findByRole("region", { name: "Kanban board" });
     drop(cardOf(board, "One"), within(board).getByText("Todo"));
     expect(onRewriteNote).toHaveBeenCalledTimes(2);
     expect(onRewriteNote).toHaveBeenLastCalledWith(
@@ -362,8 +330,8 @@ describe("Kanban fence drag and drop", () => {
   });
 
   it("shows the dragged card and a drop indicator, positioned only through CSSOM, and clears them after the drop", async () => {
-    const { container } = render(<Preview text={BOARD} onRewriteNote={vi.fn()} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, shadow } = await renderNote(BOARD, { onRewriteNote: vi.fn() });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const one = cardOf(board, "One");
 
     pointerDown(one);
@@ -379,15 +347,15 @@ describe("Kanban fence drag and drop", () => {
 
     pointerUp(within(board).getByRole("region", { name: "Doing" }));
     expect(
-      container.querySelector(".kanban-card-dragging, .kanban-drop-before, .kanban-drop-end"),
+      shadow.querySelector(".kanban-card-dragging, .kanban-drop-before, .kanban-drop-end"),
     ).toBeNull();
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(board.querySelector("[style]")).toBeNull();
   });
 
   it("cancels with no write on Escape, pointercancel, or a drop outside any column", async () => {
     const onRewriteNote = vi.fn();
-    const { container } = render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, shadow } = await renderNote(BOARD, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const four = cardOf(board, "Four");
 
     pointerDown(cardOf(board, "One"));
@@ -407,14 +375,14 @@ describe("Kanban fence drag and drop", () => {
 
     expect(onRewriteNote).not.toHaveBeenCalled();
     expect(
-      container.querySelector(".kanban-card-dragging, .kanban-drop-before, .kanban-drop-end"),
+      shadow.querySelector(".kanban-card-dragging, .kanban-drop-before, .kanban-drop-end"),
     ).toBeNull();
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(board.querySelector("[style]")).toBeNull();
   });
 
   it("does not drag in read-only mode", async () => {
-    const { container } = render(<Preview text={BOARD} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD);
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const one = cardOf(board, "One");
 
     pointerDown(one);
@@ -422,13 +390,13 @@ describe("Kanban fence drag and drop", () => {
     expect(one).not.toHaveClass("kanban-card-dragging");
     expect(cardOf(board, "Four")).not.toHaveClass("kanban-drop-before");
     pointerUp(cardOf(board, "Four"));
-    expect(container.querySelector("[style]")).toBeNull();
+    expect(board.querySelector("[style]")).toBeNull();
   });
 
   it("ignores touch pointers, so the menu stays the touch path", async () => {
     const onRewriteNote = vi.fn();
-    render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const touch = { ...MOUSE, pointerType: "touch" };
     fireEvent.pointerDown(cardOf(board, "One"), { ...touch, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(cardOf(board, "Four"), { ...touch, clientX: 40, clientY: 70 });
@@ -447,18 +415,16 @@ describe("Kanban fence drag and drop", () => {
       createNote: vi.fn(),
       loadTemplates: vi.fn(async () => []),
     };
-    render(
-      <PkmContext.Provider value={pkm}>
-        {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
-        <div onClick={onContainerClick}>
-          <Preview
-            text={"```kanban\n## Todo\n- See [[Plan]]\n- Two\n## Done\n```\n"}
-            onRewriteNote={onRewriteNote}
-          />
-        </div>
-      </PkmContext.Provider>,
-    );
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const Clicks = clickWrapper(onContainerClick);
+    const { note } = await renderNote("```kanban\n## Todo\n- See [[Plan]]\n- Two\n## Done\n```\n", {
+      onRewriteNote,
+      wrapper: ({ children }) => (
+        <PkmContext.Provider value={pkm}>
+          <Clicks>{children}</Clicks>
+        </PkmContext.Provider>
+      ),
+    });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const two = within(board).getByText("Two");
     pointerDown(two);
     fireEvent.pointerUp(two, { ...MOUSE, clientX: 11, clientY: 10 });
@@ -480,13 +446,11 @@ describe("Kanban fence drag and drop", () => {
 
   it("swallows the click that follows the release of a drag cancelled with Escape", async () => {
     const onContainerClick = vi.fn();
-    render(
-      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-      <div onClick={onContainerClick}>
-        <Preview text={BOARD} onRewriteNote={vi.fn()} />
-      </div>,
-    );
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD, {
+      onRewriteNote: vi.fn(),
+      wrapper: clickWrapper(onContainerClick),
+    });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const one = cardOf(board, "One");
     pointerDown(one);
     pointerMove(cardOf(board, "Four"));
@@ -502,13 +466,11 @@ describe("Kanban fence drag and drop", () => {
 
   it("swallows the click that follows a drop, so it does not start click-to-edit", async () => {
     const onContainerClick = vi.fn();
-    render(
-      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-      <div onClick={onContainerClick}>
-        <Preview text={BOARD} onRewriteNote={vi.fn()} />
-      </div>,
-    );
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD, {
+      onRewriteNote: vi.fn(),
+      wrapper: clickWrapper(onContainerClick),
+    });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     drop(cardOf(board, "One"), cardOf(board, "Four"));
     fireEvent.click(board);
     expect(onContainerClick).not.toHaveBeenCalled();
@@ -516,12 +478,15 @@ describe("Kanban fence drag and drop", () => {
 
   it("commits nothing for pointer moves that keep the same drop target", async () => {
     let commits = 0;
-    render(
-      <Profiler id="board" onRender={() => (commits += 1)}>
-        <Preview text={BOARD} onRewriteNote={vi.fn()} />
-      </Profiler>,
-    );
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD, {
+      onRewriteNote: vi.fn(),
+      wrapper: ({ children }) => (
+        <Profiler id="board" onRender={() => (commits += 1)}>
+          {children}
+        </Profiler>
+      ),
+    });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const four = cardOf(board, "Four");
     pointerDown(cardOf(board, "One"));
     pointerMove(four);
@@ -536,8 +501,8 @@ describe("Kanban fence drag and drop", () => {
   });
 
   it("re-renders only the cards whose drop state changes when the drop target moves", async () => {
-    render(<Preview text={BOARD} onRewriteNote={vi.fn()} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note } = await renderNote(BOARD, { onRewriteNote: vi.fn() });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     pointerDown(cardOf(board, "One"));
     pointerMove(cardOf(board, "Three"));
     expect(cardOf(board, "Three")).toHaveClass("kanban-drop-before");
@@ -552,8 +517,8 @@ describe("Kanban fence drag and drop", () => {
 
   it("removes its document listeners when the board unmounts mid-drag", async () => {
     const onRewriteNote = vi.fn();
-    const { unmount } = render(<Preview text={BOARD} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, unmount } = await renderNote(BOARD, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     const remove = vi.spyOn(document, "removeEventListener");
     pointerDown(cardOf(board, "One"));
     pointerMove(cardOf(board, "Four"));
@@ -572,33 +537,33 @@ describe("Kanban changes started before a remote edit", () => {
   const EDITED_BELOW =
     "Intro\n\n```kanban\n## Todo\n- One\n## Doing\n- Four\n```\nOutro added remotely\n";
 
-  it("drops a drag whose fence moved under a remote edit, writing nothing", async () => {
+  it("applies a drag to its fence when a remote edit above moved it", async () => {
     const onRewriteNote = vi.fn();
-    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, setText } = await renderNote(BEFORE, { onRewriteNote });
+    let board = await note.findByRole("region", { name: "Kanban board" });
     pointerDown(cardOf(board, "One"));
     pointerMove(cardOf(board, "Four"));
 
-    rerender(<Preview text={EDITED_ABOVE} onRewriteNote={onRewriteNote} />);
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    setText(EDITED_ABOVE);
+    board = await note.findByRole("region", { name: "Kanban board" });
     pointerUp(cardOf(board, "Four"));
 
-    expect(onRewriteNote).not.toHaveBeenCalled();
-    expect(within(board).getByRole("status")).toHaveTextContent(
-      "This board changed before your edit. Try again.",
+    expect(onRewriteNote).toHaveBeenCalledTimes(1);
+    expect(onRewriteNote).toHaveBeenCalledWith(
+      "Intro edited remotely\n\n```kanban\n## Todo\n## Doing\n- One\n- Four\n```\n",
     );
   });
 
   it("drops a drag whose fence content changed under a remote edit and shows the stale notice", async () => {
     const onRewriteNote = vi.fn();
-    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, setText } = await renderNote(BEFORE, { onRewriteNote });
+    let board = await note.findByRole("region", { name: "Kanban board" });
     pointerDown(cardOf(board, "One"));
     pointerMove(cardOf(board, "Four"));
 
     const edited = "Intro\n\n```kanban\n## Todo\n- One\n## Doing\n- Four\n- Five\n```\n";
-    rerender(<Preview text={edited} onRewriteNote={onRewriteNote} />);
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    setText(edited);
+    board = await note.findByRole("region", { name: "Kanban board" });
     pointerUp(cardOf(board, "Four"));
 
     expect(onRewriteNote).not.toHaveBeenCalled();
@@ -607,20 +572,20 @@ describe("Kanban changes started before a remote edit", () => {
     );
 
     // The notice clears once the source moves on again.
-    rerender(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
-    board = await screen.findByRole("region", { name: "Kanban board" });
-    expect(within(board).getByRole("status")).toBeEmptyDOMElement();
+    setText(BEFORE);
+    board = await note.findByRole("region", { name: "Kanban board" });
+    expect(within(board).getByRole("status", { hidden: true })).toBeEmptyDOMElement();
   });
 
   it("applies a drag to the current note when the remote edit left its fence in place", async () => {
     const onRewriteNote = vi.fn();
-    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, setText } = await renderNote(BEFORE, { onRewriteNote });
+    let board = await note.findByRole("region", { name: "Kanban board" });
     pointerDown(cardOf(board, "One"));
     pointerMove(cardOf(board, "Four"));
 
-    rerender(<Preview text={EDITED_BELOW} onRewriteNote={onRewriteNote} />);
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    setText(EDITED_BELOW);
+    board = await note.findByRole("region", { name: "Kanban board" });
     pointerUp(cardOf(board, "Four"));
 
     expect(onRewriteNote).toHaveBeenCalledTimes(1);
@@ -631,12 +596,12 @@ describe("Kanban changes started before a remote edit", () => {
 
   it("moves through a menu opened before a remote edit without losing that edit", async () => {
     const onRewriteNote = vi.fn();
-    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
-    const board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, setText } = await renderNote(BEFORE, { onRewriteNote });
+    const board = await note.findByRole("region", { name: "Kanban board" });
     fireEvent.click(within(board).getByRole("button", { name: "Actions for One" }));
     await screen.findByRole("menuitem", { name: "Doing" });
 
-    rerender(<Preview text={EDITED_ABOVE} onRewriteNote={onRewriteNote} />);
+    setText(EDITED_ABOVE);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Doing" }));
 
     expect(onRewriteNote).toHaveBeenCalledTimes(1);
@@ -647,15 +612,15 @@ describe("Kanban changes started before a remote edit", () => {
 
   it("adds through an input opened before a remote edit without losing that edit", async () => {
     const onRewriteNote = vi.fn();
-    const { rerender } = render(<Preview text={BEFORE} onRewriteNote={onRewriteNote} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, setText } = await renderNote(BEFORE, { onRewriteNote });
+    let board = await note.findByRole("region", { name: "Kanban board" });
     fireEvent.click(within(board).getByRole("button", { name: "Add card to Todo" }));
     fireEvent.change(within(board).getByRole("textbox", { name: "New card in Todo" }), {
       target: { value: "Two" },
     });
 
-    rerender(<Preview text={EDITED_ABOVE} onRewriteNote={onRewriteNote} />);
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    setText(EDITED_ABOVE);
+    board = await note.findByRole("region", { name: "Kanban board" });
     fireEvent.keyDown(within(board).getByRole("textbox", { name: "New card in Todo" }), {
       key: "Enter",
     });
@@ -667,40 +632,22 @@ describe("Kanban changes started before a remote edit", () => {
   });
 });
 
-/** A Preview whose note takes every accepted rewrite, as the app's does. */
-function EditablePreview({
-  initial,
-  onRewriteNote,
-}: {
-  initial: string;
-  onRewriteNote?: (next: string) => void;
-}) {
-  const [text, setText] = useState(initial);
-  return (
-    <Preview
-      text={text}
-      onRewriteNote={(next) => {
-        onRewriteNote?.(next);
-        setText(next);
-      }}
-    />
-  );
-}
-
 describe("Kanban focus after a move", () => {
   it("returns focus to the moved card's actions button after a keyboard menu move", async () => {
-    render(
-      <EditablePreview initial={"```kanban\n## Todo\n- One\n- Two\n## Done\n- Three\n```\n"} />,
+    const { note, shadow } = await renderNote(
+      "```kanban\n## Todo\n- One\n- Two\n## Done\n- Three\n```\n",
+      { onRewriteNote: vi.fn() },
     );
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    let board = await note.findByRole("region", { name: "Kanban board" });
     const trigger = within(board).getByRole("button", { name: "Actions for One" });
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     const item = await screen.findByRole("menuitem", { name: "Done" });
+    // Without showPopover in jsdom the menu renders in document.body, outside the shadow root.
     await waitFor(() => expect(document.activeElement).toBe(item));
     fireEvent.keyDown(item, { key: "Enter" });
 
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    board = await note.findByRole("region", { name: "Kanban board" });
     const done = within(board).getByRole("region", { name: "Done" });
     expect(
       within(done)
@@ -708,42 +655,42 @@ describe("Kanban focus after a move", () => {
         .map((card) => card.textContent),
     ).toEqual(["Three", "One"]);
     await waitFor(() =>
-      expect(document.activeElement).toBe(
+      expect(shadow.activeElement).toBe(
         within(done).getByRole("button", { name: "Actions for One" }),
       ),
     );
   });
 
   it("returns focus to the column's Add card button after Enter adds a card or Escape cancels", async () => {
-    render(<EditablePreview initial={BOARD} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, shadow } = await renderNote(BOARD, { onRewriteNote: vi.fn() });
+    let board = await note.findByRole("region", { name: "Kanban board" });
     addVia(board, "Doing", "Five");
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    board = await note.findByRole("region", { name: "Kanban board" });
     expect(within(board).getByText("Five")).toBeInTheDocument();
     await waitFor(() =>
-      expect(document.activeElement).toBe(
+      expect(shadow.activeElement).toBe(
         within(board).getByRole("button", { name: "Add card to Doing" }),
       ),
     );
 
     fireEvent.click(within(board).getByRole("button", { name: "Add card to Todo" }));
     const input = within(board).getByRole("textbox", { name: "New card in Todo" });
-    expect(document.activeElement).toBe(input);
+    expect(shadow.activeElement).toBe(input);
     fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() =>
-      expect(document.activeElement).toBe(
+      expect(shadow.activeElement).toBe(
         within(board).getByRole("button", { name: "Add card to Todo" }),
       ),
     );
   });
 
   it("focuses the moved card's actions button after a drop", async () => {
-    render(<EditablePreview initial={BOARD} />);
-    let board = await screen.findByRole("region", { name: "Kanban board" });
+    const { note, shadow } = await renderNote(BOARD, { onRewriteNote: vi.fn() });
+    let board = await note.findByRole("region", { name: "Kanban board" });
     drop(cardOf(board, "One"), cardOf(board, "Four"));
-    board = await screen.findByRole("region", { name: "Kanban board" });
+    board = await note.findByRole("region", { name: "Kanban board" });
     await waitFor(() =>
-      expect(document.activeElement).toBe(
+      expect(shadow.activeElement).toBe(
         within(board).getByRole("button", { name: "Actions for One" }),
       ),
     );

@@ -6,7 +6,6 @@ import {
   extractFrontmatterTags,
   formatYamlScalar,
   joinFrontmatter,
-  normalizeFrontmatterFence,
   parseFrontmatter,
   parseFrontmatterEditable,
   setFrontmatterProperty,
@@ -106,17 +105,6 @@ describe("parseFrontmatter", () => {
       "Work",
       "ops",
     ]);
-  });
-
-  it("normalizes a `...` closing fence to `---` without shifting any body offsets", () => {
-    const raw = "\uFEFF---\r\ntitle: Hi\r\n...  \r\n- [ ] task\r\n";
-    const normalized = normalizeFrontmatterFence(raw);
-    expect(normalized).toBe("\uFEFF---\r\ntitle: Hi\r\n---  \r\n- [ ] task\r\n");
-    expect(normalized.length).toBe(raw.length);
-    expect(normalized.indexOf("- [ ] task")).toBe(raw.indexOf("- [ ] task"));
-
-    const already = "---\ntitle: Hi\n---\n# Body\n";
-    expect(normalizeFrontmatterFence(already)).toBe(already);
   });
 
   it("returns null without an opening and closing fence at the top of the note", () => {

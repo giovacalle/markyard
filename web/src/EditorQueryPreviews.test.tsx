@@ -6,7 +6,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { Editor, type EditorHandle } from "./components/Editor";
-import { Preview } from "./components/Preview";
 import { parseFrontmatter } from "./frontmatter";
 import { type PkmApi, PkmContext } from "./pkm";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
@@ -655,7 +654,7 @@ describe("Editor inline query previews integration", () => {
     const body = (value: string, prefix: string) =>
       `${prefix}where: status = ${value}\n${prefix}view: board(status: ${value})\n`;
     const closed = (value: string) => `\`\`\`query\n${body(value, "")}\`\`\`\n`;
-    // CommonMark closes a fence at the end of its container, so Preview renders the nested ones.
+    // CommonMark closes a fence at the end of its container, so the nested ones count as fences.
     const doc = [
       "# Self\n",
       `> \`\`\`query\n${body("alpha", "> ")}`,
@@ -677,28 +676,7 @@ describe("Editor inline query previews integration", () => {
     return { doc, queryClient, pkm, syncQueue, boardNames };
   }
 
-  it("numbers Preview boards when a blockquote or list closes an unclosed query fence", async () => {
-    const { doc, queryClient, pkm, syncQueue, boardNames } = unclosedFenceBoards();
-    const preview = render(
-      <QueryClientProvider client={queryClient}>
-        <SyncQueueContext.Provider value={syncQueue}>
-          <PkmContext.Provider value={pkm}>
-            <Preview text={doc} />
-          </PkmContext.Provider>
-        </SyncQueueContext.Provider>
-      </QueryClientProvider>,
-    );
-    await waitFor(() =>
-      expect(boardNames(preview.container)).toEqual([
-        ["Query board", "alpha"],
-        ["Query board 2", "beta"],
-        ["Query board 3", "gamma"],
-        ["Query board 4", "delta"],
-      ]),
-    );
-  });
-
-  it("numbers editor boards like Preview when a blockquote or list closes an unclosed query fence", async () => {
+  it("numbers editor boards as CommonMark counts fences when a blockquote or list closes an unclosed query fence", async () => {
     const { doc, queryClient, pkm, syncQueue, boardNames } = unclosedFenceBoards();
     const { getByTestId } = render(
       <QueryClientProvider client={queryClient}>
@@ -714,7 +692,7 @@ describe("Editor inline query previews integration", () => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
     });
 
-    // Edit mode still renders only closed fences, under the names Preview gives them.
+    // The editor renders only closed fences, under the names CommonMark's fence count gives them.
     await waitFor(() =>
       expect(boardNames(view.dom)).toEqual([
         ["Query board 2", "beta"],
@@ -1180,7 +1158,7 @@ describe("Editor inline query previews integration", () => {
       expect(within(view.dom).getByRole("checkbox", { name: "Toggle me" })).not.toBeChecked();
     });
 
-    // Switch to Preview (hidden editor), toggle the task there, then switch back to Edit.
+    // Hide the editor (as the merge view does), toggle the task elsewhere, then show it again.
     active = false;
     rerender(renderEditor());
     live = checked;
@@ -1189,7 +1167,7 @@ describe("Editor inline query previews integration", () => {
     active = true;
     rerender(renderEditor());
 
-    // Immediately reflects the Preview toggle without waiting for LIVE_DRAFT_DEBOUNCE_MS.
+    // Immediately reflects the outside toggle without waiting for LIVE_DRAFT_DEBOUNCE_MS.
     expect(within(view.dom).getByRole("checkbox", { name: "Toggle me" })).toBeChecked();
   });
 

@@ -5,7 +5,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { ApiError } from "./api";
-import { AUTOSAVE_DELAY_MS, preloadEditor, preloadPreview } from "./components/DocumentView";
+import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
 import {
   readCachedFile,
   readPendingWrite,
@@ -16,12 +16,13 @@ import {
   writeCachedSession,
 } from "./localCache";
 import { retryDelayMs } from "./syncQueue";
+import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
 
 beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
-  await Promise.all([preloadPreview(), preloadEditor()]);
+  await preloadEditor();
 });
 
 afterEach(() => {
@@ -88,7 +89,7 @@ function pressSave() {
 }
 
 async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Preview" });
+  const preview = await screen.findByRole("region", { name: "Editor" });
   fireEvent.click(await within(preview).findByTestId("editor-canvas"));
   return screen.findByRole("region", { name: "Editor" });
 }
@@ -398,10 +399,8 @@ describe("sync reliability", () => {
 
     // Switch to clean b.md before a.md's PUT fails with 401.
     fireEvent.click(screen.getByRole("treeitem", { name: /b\.md/ }));
-    const bPreview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(bPreview).findByRole("heading", { level: 3, name: "B" }),
-    ).toBeInTheDocument();
+    const bPreview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(bPreview, "B");
 
     putGate.resolve();
 
@@ -584,10 +583,8 @@ describe("sync reliability", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(preview).findByRole("heading", { level: 3, name: "Unsynced local work" }),
-    ).toBeInTheDocument();
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Unsynced local work");
     expect(await within(preview).findByRole("alert")).toHaveTextContent(
       "This note could not be found. It may have been deleted. Your changes are not saved.",
     );

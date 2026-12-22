@@ -18,7 +18,7 @@ import {
   Prec,
   Transaction,
 } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { Toggle } from "@ui-sdk/react/toggle";
 import { ToolbarButton } from "@ui-sdk/react/toolbar";
@@ -544,8 +544,8 @@ export function Editor({
   /** Parsed frontmatter of the full note (for `/` template `{{fm.<key>}}` lookups in visual mode). */
   frontmatter?: Frontmatter | null;
   /**
-   * Whether the editor is showing. A kept-alive editor stays mounted while hidden, so switching
-   * back from Preview is instant; on becoming active it catches up with `text` and takes focus
+   * Whether the editor is showing. A kept-alive editor stays mounted while hidden (behind the
+   * merge view); on becoming active it catches up with `text` and takes focus
    * when `autoFocus` asks for it, keeping its last cursor position.
    */
   active?: boolean;
@@ -847,6 +847,7 @@ export function Editor({
         formattingKeymap,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping,
+        placeholder("Click anywhere to start writing…"),
         focusModeRef.current.of(initialPrefs.focusMode ? focusMode : []),
         typewriterRef.current.of(initialPrefs.typewriterMode ? typewriterMode : []),
         readOnlyRef.current.of(readOnlyLock(initialPrefs.readOnly)),

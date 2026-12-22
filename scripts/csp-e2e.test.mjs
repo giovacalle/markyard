@@ -165,7 +165,7 @@ describe("CSP end-to-end check against the built app", () => {
       await page.goto(`${server.baseUrl}/?file=${server.imagesFileId}`, {
         waitUntil: "domcontentloaded",
       });
-      await page.getByRole("region", { name: "Preview" }).waitFor({ state: "visible" });
+      await page.getByRole("region", { name: "Editor" }).waitFor({ state: "visible" });
 
       await page.evaluate(() => {
         document.body.setAttribute("style", "color: red");
@@ -226,7 +226,7 @@ describe("CSP end-to-end check against the built app", () => {
     });
   });
 
-  it("rendered Markdown preview with an inline wikilink has zero serious or critical axe violations", async () => {
+  it("a note with an inline wikilink in the editor has zero serious or critical axe violations", async () => {
     await withMockBrowser(async ({ server, page }) => {
       const welcomeFileId = resolveFixturePathId(server.fixture, "Welcome.md");
       assert.ok(welcomeFileId, "Expected Welcome.md in mock fixture");
@@ -234,7 +234,11 @@ describe("CSP end-to-end check against the built app", () => {
       await page.goto(`${server.baseUrl}/?file=${welcomeFileId}`, {
         waitUntil: "domcontentloaded",
       });
-      await page.locator(".markdown-preview .wikilink").first().waitFor({ state: "visible" });
+      // Playwright pierces the editor's open shadow root, where the wikilink renders.
+      await page
+        .locator('[data-testid="editor-host"] .wikilink')
+        .first()
+        .waitFor({ state: "visible" });
       await page.evaluate(axeCore.source);
 
       for (const colorScheme of ["light", "dark"]) {
@@ -245,7 +249,7 @@ describe("CSP end-to-end check against the built app", () => {
         );
 
         const results = await page.evaluate(() =>
-          window.axe.run({ include: [[".markdown-preview"]] }),
+          window.axe.run({ include: [['[data-testid="editor-host"]']] }),
         );
         const severe = results.violations.filter(
           (rule) => rule.impact === "serious" || rule.impact === "critical",
@@ -253,13 +257,13 @@ describe("CSP end-to-end check against the built app", () => {
         assert.deepEqual(
           severe.map((rule) => rule.id),
           [],
-          `Expected zero serious or critical axe violations in .markdown-preview (${colorScheme}), got:\n${describeAxeResults(severe)}`,
+          `Expected zero serious or critical axe violations in the editor (${colorScheme}), got:\n${describeAxeResults(severe)}`,
         );
       }
     });
   });
 
-  it("loads Notes/Images.md and exercises Preview, Editor, Account, and Settings -> Vault with zero CSP violations", async () => {
+  it("loads Notes/Images.md and exercises the Editor, Account, and Settings -> Vault with zero CSP violations", async () => {
     await withMockBrowser(async ({ server, page }) => {
       await page.addInitScript(() => {
         const violations = [];
@@ -291,23 +295,18 @@ describe("CSP end-to-end check against the built app", () => {
         waitUntil: "domcontentloaded",
       });
 
-      // 1. Preview region
-      const preview = page.getByRole("region", { name: "Preview" });
-      await preview.waitFor({ state: "visible" });
-      const heading = preview.getByRole("heading", { name: "Relative Attachment References" });
-      await heading.waitFor({ state: "visible" });
-      await page.waitForFunction(() => {
-        const imgs = Array.from(document.querySelectorAll("img"));
-        return imgs.length >= 6 && imgs.every((img) => img.complete && img.naturalWidth > 0);
-      });
-
-      // 2. Editor region (click non-interactive text in Preview to enter Editor)
-      await heading.click();
+      // 1. Editor region with its image previews (inside the editor's shadow root)
       const editor = page.getByRole("region", { name: "Editor" });
       await editor.waitFor({ state: "visible" });
       await editor.locator(".cm-content").waitFor({ state: "visible" });
+      await editor.getByText("Relative Attachment References").first().waitFor({ state: "visible" });
+      await page.waitForFunction(() => {
+        const root = document.querySelector('[data-testid="editor-host"]')?.shadowRoot;
+        const imgs = Array.from(root?.querySelectorAll("img[src]") ?? []);
+        return imgs.length >= 6 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+      });
 
-      // 3. Account popover
+      // 2. Account popover
       const accountSection = page.getByRole("region", { name: "Account" });
       await accountSection
         .getByRole("button", { name: new RegExp(escapeRegExp(server.fixture.session.email)) })
@@ -315,7 +314,7 @@ describe("CSP end-to-end check against the built app", () => {
       const settingsButton = page.getByRole("button", { name: "Settings" });
       await settingsButton.waitFor({ state: "visible" });
 
-      // 4. Settings -> Vault tab
+      // 3. Settings -> Vault tab
       await settingsButton.click();
       const settingsDialog = page.getByRole("dialog", { name: "Settings" });
       await settingsDialog.waitFor({ state: "visible" });
@@ -397,7 +396,7 @@ describe("CSP end-to-end check against the built app", () => {
         await page.goto(`${server.baseUrl}/?file=${pluginsFileId}`, {
           waitUntil: "domcontentloaded",
         });
-        await page.getByRole("region", { name: "Preview" }).waitFor({ state: "visible" });
+        await page.getByRole("region", { name: "Editor" }).waitFor({ state: "visible" });
 
         // Open Settings -> Plugins and approve Tally through the UI.
         const accountSection = page.getByRole("region", { name: "Account" });
@@ -504,13 +503,7 @@ describe("CSP end-to-end check against the built app", () => {
           waitUntil: "domcontentloaded",
         });
 
-        const preview = page.getByRole("region", { name: "Preview" });
-        await preview.waitFor({ state: "visible" });
-        const heading = preview.getByRole("heading", { name: "Diagram", exact: true });
-        await heading.waitFor({ state: "visible" });
-
-        // Click the heading to enter the editor with the cursor outside the mermaid fence.
-        await heading.click();
+        // The note opens in the editor with the cursor at the top, outside the mermaid fence.
         const editor = page.getByRole("region", { name: "Editor" });
         await editor.waitFor({ state: "visible" });
 
@@ -594,13 +587,7 @@ describe("CSP end-to-end check against the built app", () => {
         waitUntil: "domcontentloaded",
       });
 
-      const preview = page.getByRole("region", { name: "Preview" });
-      await preview.waitFor({ state: "visible" });
-      const heading = preview.getByRole("heading", { name: "Kanban", exact: true });
-      await heading.waitFor({ state: "visible" });
-
-      // Click the heading to enter the editor with cursor outside the kanban fences.
-      await heading.click();
+      // The note opens in the editor with the cursor at the top, outside the kanban fences.
       const editor = page.getByRole("region", { name: "Editor" });
       await editor.waitFor({ state: "visible" });
 
@@ -744,13 +731,7 @@ describe("CSP end-to-end check against the built app", () => {
           waitUntil: "domcontentloaded",
         });
 
-        const preview = page.getByRole("region", { name: "Preview" });
-        await preview.waitFor({ state: "visible" });
-        const heading = preview.getByRole("heading", { name: "Plugins", exact: true });
-        await heading.waitFor({ state: "visible" });
-
-        // Enter the editor with cursor outside the tally fence before approving.
-        await heading.click();
+        // The note opens in the editor with the cursor at the top, outside the tally fence.
         const editor = page.getByRole("region", { name: "Editor" });
         await editor.waitFor({ state: "visible" });
 

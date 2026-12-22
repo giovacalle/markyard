@@ -9,6 +9,7 @@ import { writeCachedSession } from "./localCache";
 import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } from "./settings";
 import { writeExpandedFolders } from "./treeExpanded";
 import { approveUserPlugin, getUserPluginCatalog } from "./userPlugins";
+import { findNoteHeading } from "./test-editor";
 
 // App hydrates the query cache from Dexie once on mount. Tests can observe or pause the mount
 // hydration to cover sign-out racing with an in-flight IndexedDB read.
@@ -247,8 +248,8 @@ describe("App", () => {
     render(<App />);
 
     const sidebar = await screen.findByRole("complementary", { name: "Sidebar" });
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Alpha");
     const header = within(preview).getByRole("banner");
 
     // Sidebar expanded: the header never shows sync or search, at any width.

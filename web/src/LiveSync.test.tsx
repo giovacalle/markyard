@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { preloadEditor, preloadPreview } from "./components/DocumentView";
+import { preloadEditor } from "./components/DocumentView";
 import {
   readCachedFile,
   readChangesState,
@@ -13,13 +13,14 @@ import {
   writeCachedSession,
 } from "./localCache";
 import { getOpenFileId } from "./openDocument";
+import { findNoteText } from "./test-editor";
 import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
 
 const server = setupServer();
 
 beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
-  await Promise.all([preloadPreview(), preloadEditor()]);
+  await preloadEditor();
 });
 
 afterEach(() => {
@@ -101,8 +102,6 @@ async function getEditorView(region: HTMLElement): Promise<EditorView> {
 }
 
 async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Preview" });
-  fireEvent.click(await within(preview).findByTestId("editor-canvas"));
   return screen.findByRole("region", { name: "Editor" });
 }
 
@@ -133,8 +132,8 @@ describe("live Drive sync", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() => expect(preview).toHaveTextContent("mine"));
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteText(preview, "mine");
 
     report([externalChange("doc-1", "a.md")]);
     act(() => {
@@ -142,7 +141,7 @@ describe("live Drive sync", () => {
     });
 
     expect(await screen.findByText("Updated from Drive")).toBeInTheDocument();
-    await vi.waitFor(() => expect(preview).toHaveTextContent("theirs"));
+    await findNoteText(preview, "theirs");
     expect(screen.queryByText("This note was updated on Drive")).not.toBeInTheDocument();
   });
 
@@ -160,8 +159,8 @@ describe("live Drive sync", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() => expect(preview).toHaveTextContent("mine"));
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteText(preview, "mine");
 
     report([externalChange("doc-1", "a.md")]);
     act(() => {
@@ -174,9 +173,7 @@ describe("live Drive sync", () => {
     expect(message.closest('[data-slot="toast"]')).not.toBeNull();
 
     fireEvent.click(await screen.findByRole("treeitem", { name: /b\.md/ }));
-    await vi.waitFor(() =>
-      expect(screen.getByRole("region", { name: "Preview" })).toHaveTextContent("other"),
-    );
+    await findNoteText(document.body, "other");
     await vi.waitFor(() => expect(screen.queryByText("Updated from Drive")).toBeNull());
   });
 
@@ -199,8 +196,8 @@ describe("live Drive sync", () => {
       });
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() => expect(preview).toHaveTextContent("mine"));
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteText(preview, "mine");
 
     report([externalChange("doc-1", "a.md")]);
     act(() => {
@@ -255,7 +252,8 @@ describe("live Drive sync", () => {
     render(<App />);
     const section = await screen.findByRole("region", { name: "Recently updated on Drive" });
     fireEvent.click(within(section).getByRole("button", { name: /Shared plan\.md/ }));
-    expect(await screen.findByRole("region", { name: "Preview" })).toHaveTextContent("plan");
+    const view = await findNoteText(await screen.findByRole("region", { name: "Editor" }), "plan");
+    expect(view.state.doc.toString()).toBe("plan");
   });
 
   describe("keeps a recently updated note's entry pointing at it", () => {
@@ -342,7 +340,7 @@ describe("live Drive sync", () => {
       history.replaceState(null, "", "/?file=doc-2");
 
       render(<App />);
-      await screen.findByRole("region", { name: "Preview" });
+      await screen.findByRole("region", { name: "Editor" });
       fireEvent.click(await screen.findByTitle("Click to rename"));
       const renameInput = await screen.findByRole("textbox", { name: "File name" });
       fireEvent.change(renameInput, { target: { value: "Renamed plan" } });
@@ -415,7 +413,7 @@ describe("live Drive sync", () => {
       );
 
       render(<App />);
-      await screen.findByRole("region", { name: "Preview" });
+      await screen.findByRole("region", { name: "Editor" });
       fireEvent.click(await screen.findByTitle("Click to rename"));
       const renameInput = await screen.findByRole("textbox", { name: "File name" });
       fireEvent.change(renameInput, { target: { value: "Renamed plan" } });
@@ -483,8 +481,8 @@ describe("live Drive sync", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() => expect(preview).toHaveTextContent("mine"));
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteText(preview, "mine");
     await vi.waitFor(() => expect(indexCalls).toBeGreaterThanOrEqual(1));
 
     modifiedTime = "2026-11-20T12:05:00.000Z";
@@ -494,7 +492,7 @@ describe("live Drive sync", () => {
 
     expect(await screen.findByText("Updated from storage")).toBeInTheDocument();
     expect(screen.queryByText("Updated from Drive")).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(preview).toHaveTextContent("theirs"));
+    await findNoteText(preview, "theirs");
     expect(changesCalls).toBe(0);
   });
 });

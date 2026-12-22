@@ -252,29 +252,6 @@ export function extractFrontmatterTags(text: string): string[] {
   return frontmatterTags(parseFrontmatter(text));
 }
 
-/**
- * Normalizes a `...` YAML frontmatter closing fence to `---` (exact same 3-byte length) so
- * remark-frontmatter strips it without shifting any body offsets or mutating the saved note.
- */
-export function normalizeFrontmatterFence(text: string): string {
-  const fm = parseFrontmatter(text);
-  if (fm === null) {
-    return text;
-  }
-  let closeLineStart = fm.end;
-  while (
-    closeLineStart > 0 &&
-    text[closeLineStart - 1] !== "\n" &&
-    text[closeLineStart - 1] !== "\r"
-  ) {
-    closeLineStart -= 1;
-  }
-  if (!text.startsWith("...", closeLineStart)) {
-    return text;
-  }
-  return `${text.slice(0, closeLineStart)}---${text.slice(closeLineStart + 3)}`;
-}
-
 // ---------------------------------------------------------------------------
 // Span-aware parser and surgical round-trip patcher
 // ---------------------------------------------------------------------------

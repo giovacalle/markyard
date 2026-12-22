@@ -7,7 +7,6 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { Editor } from "./components/Editor";
-import { Preview } from "./components/Preview";
 import {
   clearLocalCache,
   hydrateQueryClient,
@@ -25,6 +24,7 @@ import {
 } from "./localCache";
 import { CLOUD_STATE_STAMP_KEY } from "./cloudStateStamp";
 import { useAttachmentRefs } from "./useAttachmentRefs";
+import { findNoteHeading, findNoteImage, findNoteImageFallback } from "./test-editor";
 
 const server = setupServer();
 
@@ -80,7 +80,7 @@ async function getEditorView(region: HTMLElement): Promise<EditorView> {
 }
 
 async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Preview" });
+  const preview = await screen.findByRole("region", { name: "Editor" });
   const canvas = await within(preview).findByTestId("editor-canvas");
   fireEvent.click(canvas);
   return screen.findByRole("region", { name: "Editor" });
@@ -110,15 +110,11 @@ describe("local IndexedDB read cache (Dexie)", () => {
     const first = render(<App />);
     const alphaItem = await screen.findByRole("treeitem", { name: /alpha\.md/ });
     fireEvent.click(alphaItem);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(preview).findByRole("heading", { level: 3, name: "Alpha cached" }),
-    ).toBeInTheDocument();
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Alpha cached");
 
     fireEvent.click(screen.getByRole("treeitem", { name: /beta\.md/ }));
-    expect(
-      await within(preview).findByRole("heading", { level: 3, name: "Beta cached" }),
-    ).toBeInTheDocument();
+    await findNoteHeading(preview, "Beta cached");
 
     // Wait for Dexie background writes to settle before simulating a cold offline reopen.
     await vi.waitFor(async () => {
@@ -136,18 +132,14 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     render(<App />);
     expect(await screen.findByRole("treeitem", { name: /alpha\.md/ })).toBeInTheDocument();
-    const offlinePreview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(offlinePreview).findByRole("heading", { level: 3, name: "Beta cached" }),
-    ).toBeInTheDocument();
+    const offlinePreview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(offlinePreview, "Beta cached");
     expect(await screen.findByText("Offline — showing cached notes")).toBeInTheDocument();
     expect(within(offlinePreview).getByRole("banner")).toHaveAttribute("data-offline", "true");
 
     // Switching to another previously viewed note also works offline from IndexedDB.
     fireEvent.click(screen.getByRole("treeitem", { name: /alpha\.md/ }));
-    expect(
-      await within(offlinePreview).findByRole("heading", { level: 3, name: "Alpha cached" }),
-    ).toBeInTheDocument();
+    await findNoteHeading(offlinePreview, "Alpha cached");
   });
 
   it("renders cached data immediately while Drive revalidates in the background", async () => {
@@ -171,10 +163,8 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     // Both cached tree and cached note content appear before Drive responds.
     expect(await screen.findByRole("treeitem", { name: /old\.md/ })).toBeInTheDocument();
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(preview).findByRole("heading", { level: 3, name: "Old cached version" }),
-    ).toBeInTheDocument();
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Old cached version");
 
     // Background Drive responses arrive with fresher tree and note content.
     childrenGate.release(() =>
@@ -187,9 +177,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     );
 
     expect(await screen.findByRole("treeitem", { name: /fresh\.md/ })).toBeInTheDocument();
-    expect(
-      await within(preview).findByRole("heading", { level: 3, name: "Fresh from Drive" }),
-    ).toBeInTheDocument();
+    await findNoteHeading(preview, "Fresh from Drive");
   });
 
   it("never overwrites unsaved local edits when background Drive revalidation finishes", async () => {
@@ -290,10 +278,8 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     render(<App />);
     expect(await screen.findByRole("treeitem", { name: /Untitled\.md/ })).toBeInTheDocument();
-    const offlinePreview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(offlinePreview).findByRole("heading", { level: 3, name: "Saved locally too" }),
-    ).toBeInTheDocument();
+    const offlinePreview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(offlinePreview, "Saved locally too");
   });
 
   // test-timeout-allowed: remounts App to simulate a reload; the persisted state is what it tests.
@@ -492,15 +478,12 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     history.replaceState(null, "", "/?file=img-note");
     const first = render(<App />);
-    const onlinePreview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() => {
-      const rel = within(onlinePreview).getByRole("img", { name: "Relative Pixel" });
-      expect(rel.tagName).toBe("IMG");
-      expect(rel).toHaveAttribute("src", "/api/files/img-pixel/blob");
-    });
-    expect(
-      within(onlinePreview).getByRole("img", { name: "Image not found: Missing Image" }),
-    ).toHaveTextContent("Image not found: Missing Image");
+    const onlineEditor = await screen.findByRole("region", { name: "Editor" });
+    expect(await findNoteImage(onlineEditor, "Relative Pixel")).toHaveAttribute(
+      "src",
+      "/api/files/img-pixel/thumb?size=800",
+    );
+    await findNoteImageFallback(onlineEditor, "Image not found: Missing Image");
 
     // Let background IndexedDB writes settle before simulating an offline reload.
     await vi.waitFor(async () => {
@@ -521,28 +504,25 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     history.replaceState(null, "", "/?file=img-note");
     render(<App />);
-    const offlinePreview = await screen.findByRole("region", { name: "Preview" });
+    const offlineEditor = await screen.findByRole("region", { name: "Editor" });
 
-    await vi.waitFor(() => {
-      const rel = within(offlinePreview).getByRole("img", { name: "Relative Pixel" });
-      expect(rel.tagName).toBe("IMG");
-      expect(rel).toHaveAttribute("src", "/api/files/img-pixel/blob");
-    });
-    expect(within(offlinePreview).getByRole("img", { name: "Root Pixel" })).toHaveAttribute(
+    expect(await findNoteImage(offlineEditor, "Relative Pixel")).toHaveAttribute(
       "src",
-      "/api/files/img-pixel/blob",
+      "/api/files/img-pixel/thumb?size=800",
     );
-    expect(within(offlinePreview).getByRole("img", { name: "Spaced Image" })).toHaveAttribute(
+    expect(await findNoteImage(offlineEditor, "Root Pixel")).toHaveAttribute(
       "src",
-      "/api/files/img-spaced/blob",
+      "/api/files/img-pixel/thumb?size=800",
     );
-    expect(within(offlinePreview).getByRole("img", { name: "Legacy Pixel" })).toHaveAttribute(
+    expect(await findNoteImage(offlineEditor, "Spaced Image")).toHaveAttribute(
       "src",
-      "/api/files/img-pixel/blob",
+      "/api/files/img-spaced/thumb?size=800",
     );
-    expect(
-      within(offlinePreview).getByRole("img", { name: "Image not found: Missing Image" }),
-    ).toHaveTextContent("Image not found: Missing Image");
+    expect(await findNoteImage(offlineEditor, "Legacy Pixel")).toHaveAttribute(
+      "src",
+      "/api/files/img-pixel/thumb?size=800",
+    );
+    await findNoteImageFallback(offlineEditor, "Image not found: Missing Image");
 
     // Incremental image upsert/remove and account switch keep the persisted vault index accurate.
     await upsertCachedVaultIndexImage({
@@ -588,16 +568,13 @@ describe("local IndexedDB read cache (Dexie)", () => {
   it("shows an unavailable reason instead of staying pending when the vault index fails and nothing is cached", async () => {
     await seedOfflineImageNote();
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const editor = await screen.findByRole("region", { name: "Editor" });
 
-    await vi.waitFor(() => {
-      expect(
-        within(preview).getByRole("img", { name: "Image index unavailable: Relative Pixel" }),
-      ).toHaveTextContent("Image index unavailable: Relative Pixel");
-    });
-    const legacy = within(preview).getByRole("img", { name: "Legacy Pixel" });
-    expect(legacy.tagName).toBe("IMG");
-    expect(legacy).toHaveAttribute("src", "/api/files/img-pixel/blob");
+    await findNoteImageFallback(editor, "Image index unavailable: Relative Pixel");
+    expect(await findNoteImage(editor, "Legacy Pixel")).toHaveAttribute(
+      "src",
+      "/api/files/img-pixel/thumb?size=800",
+    );
   });
 
   it("shows the unavailable reason when React Query pauses the vault index offline", async () => {
@@ -605,14 +582,8 @@ describe("local IndexedDB read cache (Dexie)", () => {
     onlineManager.setOnline(false);
     try {
       render(<App />);
-      const pausedPreview = await screen.findByRole("region", { name: "Preview" });
-      await vi.waitFor(() => {
-        expect(
-          within(pausedPreview).getByRole("img", {
-            name: "Image index unavailable: Relative Pixel",
-          }),
-        ).toHaveTextContent("Image index unavailable: Relative Pixel");
-      });
+      const pausedEditor = await screen.findByRole("region", { name: "Editor" });
+      await findNoteImageFallback(pausedEditor, "Image index unavailable: Relative Pixel");
     } finally {
       onlineManager.setOnline(true);
     }
@@ -681,12 +652,11 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     history.replaceState(null, "", "/?file=img-note");
     const first = render(<App />);
-    const onlinePreview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() => {
-      const img = within(onlinePreview).getByRole("img", { name: "X" });
-      expect(img.tagName).toBe("IMG");
-      expect(img).toHaveAttribute("src", "/api/files/img-x/blob");
-    });
+    const onlineEditor = await screen.findByRole("region", { name: "Editor" });
+    expect(await findNoteImage(onlineEditor, "X")).toHaveAttribute(
+      "src",
+      "/api/files/img-x/thumb?size=800",
+    );
 
     // Wait for initial IndexedDB persistence before renaming so the vault index row exists.
     await vi.waitFor(async () => {
@@ -724,25 +694,19 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     history.replaceState(null, "", "/?file=img-note");
     render(<App />);
-    const offlinePreview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() => {
-      const img = within(offlinePreview).getByRole("img", { name: "X" });
-      expect(img.tagName).toBe("IMG");
-      expect(img).toHaveAttribute("src", "/api/files/img-x/blob");
-    });
+    const offlineEditor = await screen.findByRole("region", { name: "Editor" });
+    expect(await findNoteImage(offlineEditor, "X")).toHaveAttribute(
+      "src",
+      "/api/files/img-x/thumb?size=800",
+    );
   });
 
   describe("offline reload rendering by reference form", () => {
-    function HydratedPreviewAndEditor({ fileId, text }: { fileId: string; text: string }) {
+    function HydratedEditor({ fileId, text }: { fileId: string; text: string }) {
       const attachments = useAttachmentRefs(fileId, text);
       return (
-        <div>
-          <div data-testid="offline-preview">
-            <Preview text={text} resolveImage={attachments.resolve} />
-          </div>
-          <div data-testid="offline-editor">
-            <Editor initialText={text} onChange={() => {}} attachments={attachments} />
-          </div>
+        <div data-testid="offline-editor">
+          <Editor initialText={text} onChange={() => {}} attachments={attachments} />
         </div>
       );
     }
@@ -752,7 +716,6 @@ describe("local IndexedDB read cache (Dexie)", () => {
         label: "note-relative",
         markdown: "![Note Rel](../_attachments/pixel.png)",
         expectedAlt: "Note Rel",
-        expectedPreviewSrc: "/api/files/img-pixel/blob",
         expectedEditorSrc: "/api/files/img-pixel/thumb?size=800",
         expectedBrokenText: null,
       },
@@ -760,7 +723,6 @@ describe("local IndexedDB read cache (Dexie)", () => {
         label: "root /",
         markdown: "![Root Rel](/_attachments/pixel.png)",
         expectedAlt: "Root Rel",
-        expectedPreviewSrc: "/api/files/img-pixel/blob",
         expectedEditorSrc: "/api/files/img-pixel/thumb?size=800",
         expectedBrokenText: null,
       },
@@ -768,7 +730,6 @@ describe("local IndexedDB read cache (Dexie)", () => {
         label: "<…> with spaces",
         markdown: "![Spaced](<../_attachments/my shot.png>)",
         expectedAlt: "Spaced",
-        expectedPreviewSrc: "/api/files/img-spaced/blob",
         expectedEditorSrc: "/api/files/img-spaced/thumb?size=800",
         expectedBrokenText: null,
       },
@@ -776,7 +737,6 @@ describe("local IndexedDB read cache (Dexie)", () => {
         label: "legacy /api/files/<id>/blob",
         markdown: "![Legacy](/api/files/img-pixel/blob)",
         expectedAlt: "Legacy",
-        expectedPreviewSrc: "/api/files/img-pixel/blob",
         expectedEditorSrc: "/api/files/img-pixel/thumb?size=800",
         expectedBrokenText: null,
       },
@@ -784,19 +744,12 @@ describe("local IndexedDB read cache (Dexie)", () => {
         label: "broken",
         markdown: "![Missing](../_attachments/missing.png)",
         expectedAlt: "Missing",
-        expectedPreviewSrc: null,
         expectedEditorSrc: null,
         expectedBrokenText: "Image not found: Missing",
       },
     ])(
-      "renders $label offline in both Preview and Editor after hydrateQueryClient",
-      async ({
-        markdown,
-        expectedAlt,
-        expectedPreviewSrc,
-        expectedEditorSrc,
-        expectedBrokenText,
-      }) => {
+      "renders $label offline in the editor after hydrateQueryClient",
+      async ({ markdown, expectedAlt, expectedEditorSrc, expectedBrokenText }) => {
         const noteText = `Intro\n\n${markdown}\n`;
         await clearLocalCache();
         await writeCachedSession("owner@example.com");
@@ -851,11 +804,10 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
         render(
           <QueryClientProvider client={queryClient}>
-            <HydratedPreviewAndEditor fileId="img-note" text={hydratedFile!.text} />
+            <HydratedEditor fileId="img-note" text={hydratedFile!.text} />
           </QueryClientProvider>,
         );
 
-        const previewBox = screen.getByTestId("offline-preview");
         const editorBox = screen.getByTestId("offline-editor");
         const view = await getEditorView(editorBox);
         let parsed = false;
@@ -866,19 +818,11 @@ describe("local IndexedDB read cache (Dexie)", () => {
         const shadow = editorBox.querySelector('[data-testid="editor-host"]')!.shadowRoot!;
 
         if (expectedBrokenText !== null) {
-          const fallback = within(previewBox).getByRole("img", { name: expectedBrokenText });
-          expect(fallback.tagName).toBe("SPAN");
-          expect(fallback).toHaveTextContent(expectedBrokenText);
-
           expect(shadow.querySelector(".cm-image-preview img")).toBeNull();
           expect(shadow.querySelector(".cm-image-preview-missing")?.textContent).toBe(
             expectedBrokenText,
           );
         } else {
-          const img = within(previewBox).getByRole("img", { name: expectedAlt });
-          expect(img.tagName).toBe("IMG");
-          expect(img).toHaveAttribute("src", expectedPreviewSrc);
-
           const editorImg = shadow.querySelector<HTMLImageElement>(".cm-image-preview img");
           expect(editorImg).not.toBeNull();
           expect(editorImg?.getAttribute("src")).toBe(expectedEditorSrc);
@@ -982,7 +926,11 @@ describe("local IndexedDB read cache (Dexie)", () => {
     const noteText = "# Embeds only\n\n![[pixel.png]]\n\n![[pixel.png|300]]\n";
     function EmbedsOnlyHarness() {
       const attachments = useAttachmentRefs("embed-note", noteText);
-      return <Preview text={noteText} resolveImage={attachments.resolve} />;
+      return (
+        <div data-testid="embeds-editor">
+          <Editor initialText={noteText} onChange={() => {}} attachments={attachments} />
+        </div>
+      );
     }
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -992,13 +940,14 @@ describe("local IndexedDB read cache (Dexie)", () => {
       </QueryClientProvider>,
     );
 
+    const editorBox = screen.getByTestId("embeds-editor");
+    await getEditorView(editorBox);
+    const shadow = editorBox.querySelector('[data-testid="editor-host"]')!.shadowRoot!;
     await vi.waitFor(() => {
-      const imgs = screen.getAllByRole("img", { name: "pixel.png" });
+      const imgs = [...shadow.querySelectorAll<HTMLImageElement>(".cm-image-preview img")];
       expect(imgs).toHaveLength(2);
-      expect(imgs[0].tagName).toBe("IMG");
-      expect(imgs[0]).toHaveAttribute("src", "/api/files/img-pixel/blob");
-      expect(imgs[1].tagName).toBe("IMG");
-      expect(imgs[1]).toHaveAttribute("src", "/api/files/img-pixel/blob");
+      expect(imgs[0]).toHaveAttribute("src", "/api/files/img-pixel/thumb?size=800");
+      expect(imgs[1]).toHaveAttribute("src", "/api/files/img-pixel/thumb?size=800");
       expect(imgs[1]).toHaveAttribute("width", "300");
       expect(imgs[1]).not.toHaveAttribute("style");
     });

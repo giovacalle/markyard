@@ -18,6 +18,7 @@ import { CLOUD_STATE_PUSH_DELAY_MS, readLocalCloudState } from "./cloudState";
 import { CLOUD_STATE_STAMP_KEY } from "./cloudStateStamp";
 import { getSettings, updateSettings } from "./settings";
 import { getViewPrefs, setViewPref } from "./viewPrefs";
+import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
 
@@ -146,8 +147,8 @@ describe("cloud state sync", () => {
     });
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(await within(preview).findByRole("heading", { name: "Beta" })).toBeInTheDocument();
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Beta");
     expect(new URLSearchParams(location.search).get("file")).toBe("doc-2");
     const work = screen.getByRole("treeitem", { name: /Work/ });
     expect(work).toHaveAttribute("aria-expanded", "true");
@@ -167,8 +168,8 @@ describe("cloud state sync", () => {
     history.replaceState(null, "", "/?file=doc-1");
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { name: "Alpha" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Alpha");
     // The cloud state applied but kept doc-1, so this device is newer and schedules a push.
     await vi.waitFor(() =>
       expect(Number(localStorage.getItem(CLOUD_STATE_STAMP_KEY))).toBeGreaterThan(5000),

@@ -1,7 +1,7 @@
 // Live code block frames for plain (non-plugin) fenced code inside the CodeMirror editor.
 // Every line of a closed fence gets `cm-md-codeblock` (plus `-begin` / `-end` on the fence lines).
 // While the selection is outside the fence, the opening fence line becomes a header with the
-// language label and a Copy button (as `CodeBlock` in the Preview) and the closing fence line is
+// language label and a Copy button and the closing fence line is
 // hidden; touching any fence line reveals both fence lines while the frame stays.
 // Fences owned by `live-preview` fence plugins (ADR 0010) are left to `fencePreviews`.
 import type { EditorState, Extension } from "@codemirror/state";
@@ -64,7 +64,7 @@ class CodeFrameHeaderWidget extends WidgetType {
   }
 }
 
-/** Fence body without container prefixes (`> `, list indent) or the final newline, as Preview copies it. */
+/** Fence body without container prefixes (`> `, list indent) or the final newline: what Copy writes. */
 function fenceCode(state: EditorState, node: SyntaxNode): string {
   return node
     .getChildren("CodeText")

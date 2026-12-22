@@ -1,9 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { Preview } from "./components/Preview";
 import { type PkmApi, PkmContext } from "./pkm";
+import { renderNote } from "./test-note";
 
-function renderPreview(text: string) {
+/** Mounts the note with a vault; a blank first line keeps the initial cursor off every link. */
+async function renderLinks(text: string) {
   const pkm: PkmApi = {
     notes: [
       { id: "alpha", name: "Alpha.md", path: [], folderId: "root" },
@@ -19,17 +20,17 @@ function renderPreview(text: string) {
     createNote: vi.fn(),
     loadTemplates: vi.fn(async () => []),
   };
-  render(
-    <PkmContext.Provider value={pkm}>
-      <Preview text={text} />
-    </PkmContext.Provider>,
-  );
-  return pkm;
+  const { note } = await renderNote(`\n${text}`, {
+    wrapper: ({ children }) => <PkmContext.Provider value={pkm}>{children}</PkmContext.Provider>,
+  });
+  return { pkm, screen: note };
 }
 
-describe("Preview wikilinks", () => {
-  it("renders resolved links that open the note at the heading", () => {
-    const pkm = renderPreview("See [[alpha#Goals|the plan]] and [[Plan]] and [[Work/Plan]].");
+describe("Wikilinks in the note", () => {
+  it("renders resolved links that open the note at the heading", async () => {
+    const { pkm, screen } = await renderLinks(
+      "See [[alpha#Goals|the plan]] and [[Plan]] and [[Work/Plan]].",
+    );
     const alias = screen.getByRole("link", { name: "the plan" });
     expect(alias).toHaveClass("wikilink");
     fireEvent.click(alias);
@@ -42,34 +43,27 @@ describe("Preview wikilinks", () => {
     expect(pkm.openNote).toHaveBeenLastCalledWith("plan-work", { heading: undefined });
   });
 
-  it("renders unresolved links as create buttons", () => {
-    const pkm = renderPreview("- todo [[Ideas/New idea]]");
+  it("renders unresolved links as create buttons", async () => {
+    const { pkm, screen } = await renderLinks("- todo [[Ideas/New idea]]");
     const button = screen.getByRole("button", { name: "Ideas/New idea" });
     expect(button).toHaveClass("wikilink-unresolved");
     fireEvent.click(button);
     expect(pkm.createNote).toHaveBeenCalledWith("New idea");
   });
 
-  it("keeps links in code literal and same-note heading links working", () => {
-    const pkm = renderPreview("`[[Alpha]]`\n\n```\n[[Alpha]]\n```\n\nJump to [[#Risks]]");
+  it("keeps links in code literal and same-note heading links working", async () => {
+    const { pkm, screen } = await renderLinks(
+      "`[[Alpha]]`\n\n```\n[[Alpha]]\n```\n\nJump to [[#Risks]]",
+    );
     expect(screen.getAllByText("[[Alpha]]")).toHaveLength(2);
     fireEvent.click(screen.getByRole("link", { name: "Risks" }));
     expect(pkm.openNote).toHaveBeenCalledWith("cur", { heading: "Risks" });
   });
-
-  it("keeps non-image ![[Note]] embeds as wikilinks", () => {
-    const pkm = renderPreview("See ![[Alpha]] and ![[Alpha#Goals|the plan]].");
-    expect(screen.queryByRole("img")).toBeNull();
-    fireEvent.click(screen.getByRole("link", { name: "Alpha" }));
-    expect(pkm.openNote).toHaveBeenCalledWith("alpha", { heading: undefined });
-    fireEvent.click(screen.getByRole("link", { name: "the plan" }));
-    expect(pkm.openNote).toHaveBeenLastCalledWith("alpha", { heading: "Goals" });
-  });
 });
 
-describe("Preview relative note links", () => {
-  it("resolves relative, angle-bracketed, percent-encoded, rooted and unique note links and navigates on plain click", () => {
-    const pkm = renderPreview(
+describe("Relative note links in the note", () => {
+  it("resolves relative, angle-bracketed, percent-encoded, rooted and unique note links and navigates on plain click", async () => {
+    const { pkm, screen } = await renderLinks(
       [
         "[work plan](../Work/Plan.md#Key%20Risks)",
         "[spaced](<../Projects/My Note.md>)",
@@ -105,8 +99,10 @@ describe("Preview relative note links", () => {
     expect(pkm.openNote).toHaveBeenLastCalledWith("solo", { heading: undefined });
   });
 
-  it("renders unresolved and out-of-vault .md links as spans with a title", () => {
-    const pkm = renderPreview("See [missing](../Missing.md) and [escaped](../../Alpha.md).");
+  it("renders unresolved and out-of-vault .md links as spans with a title", async () => {
+    const { pkm, screen } = await renderLinks(
+      "See [missing](../Missing.md) and [escaped](../../Alpha.md).",
+    );
     expect(screen.queryByRole("link")).toBeNull();
 
     const missing = screen.getByText("missing");
@@ -122,8 +118,8 @@ describe("Preview relative note links", () => {
     expect(escaped).toHaveAttribute("title", "Note not found: ../../Alpha.md");
   });
 
-  it("keeps external, anchor, mailto, non-.md, and contextless links unchanged", () => {
-    const pkm = renderPreview(
+  it("keeps external, anchor, mailto, non-.md, and contextless links unchanged", async () => {
+    const { pkm, screen } = await renderLinks(
       "[ext](https://example.com/Plan.md) [anchor](#Risks) [mail](mailto:a@b.com) [pdf](../doc.pdf)",
     );
 
@@ -144,10 +140,11 @@ describe("Preview relative note links", () => {
     expect(pdf).toHaveAttribute("href", "../doc.pdf");
     expect(pdf).not.toHaveClass("wikilink");
     expect(pkm.openNote).not.toHaveBeenCalled();
+  });
 
-    // Without PkmContext, relative .md links stay plain <a> elements.
-    const { container } = render(<Preview text="[plain](../Work/Plan.md)" />);
-    const plain = container.querySelector("a");
+  it("keeps relative .md links plain anchors without a vault", async () => {
+    const { shadow } = await renderNote("\n[plain](../Work/Plan.md)");
+    const plain = shadow.querySelector("a");
     expect(plain).not.toBeNull();
     expect(plain).toHaveAttribute("href", "../Work/Plan.md");
     expect(plain).not.toHaveClass("wikilink");

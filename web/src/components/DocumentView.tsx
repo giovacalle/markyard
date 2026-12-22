@@ -68,7 +68,6 @@ import {
   useNodeName,
 } from "../treeCache";
 import { useAttachmentRefs } from "../useAttachmentRefs";
-import type { ImageResolver } from "../attachmentResolver";
 import { remapRecentFile, type HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
 import { IconTooltip } from "./IconTooltip";
@@ -80,10 +79,8 @@ import { PropertiesEditor } from "./PropertiesEditor";
 import { RetryScope, type OnRetry } from "./RetryScope";
 import { formatRevisionDate, VersionHistoryDialog } from "./VersionHistoryDialog";
 
-export const MAX_PREVIEW_BYTES = 65_536;
 export const AUTOSAVE_DELAY_MS = 1_500;
 
-const UTF8_ENCODER = new TextEncoder();
 const NOOP = () => {};
 /** How long the "Updated from Drive" and "Restored revision" toasts stay up. */
 const UPDATED_TOAST_MS = 4_000;
@@ -100,70 +97,11 @@ function reloadConfirm(drive: boolean): string {
     : "Discard your changes and load the stored version?";
 }
 
-export type DocumentMode = "preview" | "edit";
-
 export interface DocumentHandle {
   getText: () => string;
   startRename: () => void;
   jumpToHeading: (heading: { line: number; index: number }) => void;
   openVersionHistory: () => void;
-}
-
-function PreviewLoadFailed() {
-  return (
-    <p className="text-red-600" role="alert">
-      Unable to load the preview. Reload the page and try again.
-    </p>
-  );
-}
-
-type PreviewComponent = typeof import("./Preview").Preview;
-type PreviewProps = Parameters<PreviewComponent>[0];
-
-let previewImport: Promise<PreviewComponent> | null = null;
-let loadedPreview: PreviewComponent | null = null;
-
-/**
- * Fetches and evaluates the Markdown Preview chunk ahead of the first note open. Safe to call
- * repeatedly; a failed load is forgotten so the next call tries again.
- */
-export function preloadPreview(): Promise<PreviewComponent> {
-  previewImport ??= import("./Preview").then(
-    (m) => {
-      loadedPreview = m.Preview;
-      return m.Preview;
-    },
-    (error: unknown) => {
-      previewImport = null;
-      throw error;
-    },
-  );
-  return previewImport;
-}
-
-const LazyPreview = lazy(() =>
-  preloadPreview()
-    .then((Preview) => ({ default: Preview }))
-    .catch(() => ({ default: PreviewLoadFailed })),
-);
-
-/** Renders Preview without a Suspense round-trip once its chunk is already loaded. */
-function PreviewSlot(props: PreviewProps) {
-  const [Loaded] = useState(() => loadedPreview);
-  if (Loaded !== null) {
-    return <Loaded {...props} />;
-  }
-  return (
-    <Suspense
-      fallback={
-        <p className="text-sm text-neutral-500 dark:text-neutral-400" role="status">
-          Loading preview…
-        </p>
-      }
-    >
-      <LazyPreview {...props} />
-    </Suspense>
-  );
 }
 
 function EditorLoadFailed() {
@@ -181,8 +119,8 @@ let editorImport: Promise<EditorComponent> | null = null;
 let loadedEditor: EditorComponent | null = null;
 
 /**
- * Fetches and evaluates the CodeMirror chunk ahead of the first Preview → Editor switch. Safe to
- * call repeatedly; a failed load is forgotten so the next call tries again.
+ * Fetches and evaluates the CodeMirror chunk ahead of the first note open. Safe to call
+ * repeatedly; a failed load is forgotten so the next call tries again.
  */
 export function preloadEditor(): Promise<EditorComponent> {
   editorImport ??= import("./Editor").then(
@@ -222,16 +160,6 @@ function EditorSlot(props: EditorProps) {
       <LazyEditor {...props} />
     </Suspense>
   );
-}
-
-/** Runs `task` when the browser is idle (or on the next macrotask where idle callbacks are missing). */
-function whenIdle(task: () => void): () => void {
-  if (typeof window.requestIdleCallback === "function") {
-    const handle = window.requestIdleCallback(task, { timeout: 2_000 });
-    return () => window.cancelIdleCallback(handle);
-  }
-  const timer = window.setTimeout(task, 0);
-  return () => window.clearTimeout(timer);
 }
 
 function MergeLoadFailed() {
@@ -295,7 +223,6 @@ export function DocumentView({
   sessionKey,
   fallbackName,
   fallbackPath,
-  initialMode = "preview",
   autoFocusEditor = false,
   initialCursor,
   offline = false,
@@ -314,7 +241,7 @@ export function DocumentView({
   sessionKey?: string;
   fallbackName?: string;
   fallbackPath?: readonly string[];
-  initialMode?: DocumentMode;
+  /** Focuses the editor once it mounts (a newly created note); an opened note never grabs focus. */
   autoFocusEditor?: boolean;
   /** Optional initial caret offset in the full note text (e.g. from a template's `{{cursor}}`). */
   initialCursor?: number;
@@ -339,7 +266,6 @@ export function DocumentView({
           sessionKey={sessionKey}
           fallbackName={fallbackName}
           fallbackPath={fallbackPath}
-          initialMode={initialMode}
           autoFocusEditor={autoFocusEditor}
           initialCursor={initialCursor}
           offline={offline}
@@ -364,7 +290,6 @@ function DocumentContent({
   sessionKey,
   fallbackName,
   fallbackPath,
-  initialMode,
   autoFocusEditor,
   initialCursor,
   offline,
@@ -383,7 +308,6 @@ function DocumentContent({
   sessionKey?: string;
   fallbackName?: string;
   fallbackPath?: readonly string[];
-  initialMode: DocumentMode;
   autoFocusEditor: boolean;
   initialCursor?: number;
   offline: boolean;
@@ -403,12 +327,7 @@ function DocumentContent({
   const syncQueue = useSyncQueue();
   const containerRef = useRef<HTMLElement>(null);
   const activeSessionKey = sessionKey ?? fileId;
-  const [viewMode, setViewMode] = useState<{ sessionKey: string; mode: DocumentMode }>({
-    sessionKey: activeSessionKey,
-    mode: initialMode,
-  });
   const [renamed, setRenamed] = useState<{ fileId: string; name: string } | null>(null);
-  const mode: DocumentMode = viewMode.sessionKey === activeSessionKey ? viewMode.mode : initialMode;
   const { data, error, refetch } = useQuery({
     queryKey: ["files", fileId, "content"],
     networkMode: isLocalId(fileId) ? "always" : "online",
@@ -498,7 +417,7 @@ function DocumentContent({
     }
   }, [activeSessionKey]);
 
-  const title = mode === "preview" ? "Preview" : "Editor";
+  const title = "Editor";
   const cachedNodeName = useNodeName(fileId);
   const cachedFolderPath = useNodeFolderPath(fileId);
   const folderPath =
@@ -535,7 +454,6 @@ function DocumentContent({
           folderPath={folderPath}
           hasKnownName={knownFileName !== undefined}
           remote={data}
-          mode={mode}
           autoFocusEditor={autoFocusEditor}
           initialCursor={initialCursor}
           offline={offline}
@@ -543,7 +461,6 @@ function DocumentContent({
           leadingControl={leadingControl}
           trailingControl={trailingControl}
           documentRef={documentRef}
-          onModeChange={(next) => setViewMode({ sessionKey: activeSessionKey, mode: next })}
           onDirtyChange={onDirtyChange}
           onRenamed={handleRenamed}
           onTagClick={onTagClick}
@@ -551,10 +468,7 @@ function DocumentContent({
           onRetry={onRetry}
         />
       ) : (
-        <div
-          data-region={mode === "preview" ? "preview" : "editor"}
-          className="flex min-h-0 min-w-0 flex-1 flex-col"
-        >
+        <div data-region="editor" className="flex min-h-0 min-w-0 flex-1 flex-col">
           {(leadingControl || trailingControl || offline) && (
             <header
               data-region="note-header"
@@ -822,7 +736,6 @@ function DocumentSession({
   folderPath,
   hasKnownName,
   remote,
-  mode,
   autoFocusEditor,
   initialCursor,
   offline,
@@ -830,7 +743,6 @@ function DocumentSession({
   leadingControl,
   trailingControl,
   documentRef,
-  onModeChange,
   onDirtyChange,
   onRenamed,
   onTagClick,
@@ -842,7 +754,6 @@ function DocumentSession({
   folderPath: string;
   hasKnownName: boolean;
   remote: { text: string; revision: string };
-  mode: DocumentMode;
   autoFocusEditor: boolean;
   initialCursor?: number;
   offline: boolean;
@@ -850,7 +761,6 @@ function DocumentSession({
   leadingControl?: ReactNode;
   trailingControl?: ReactNode;
   documentRef?: RefObject<DocumentHandle | null>;
-  onModeChange: (mode: DocumentMode) => void;
   onDirtyChange: (dirty: boolean) => void;
   onRenamed: (node: DriveNode, previousName?: string) => void;
   onTagClick?: (tag: string) => void;
@@ -870,21 +780,13 @@ function DocumentSession({
   const discardVersion = useFileDiscardVersion(fileId);
   const sessionEpochRef = useRef(syncQueue.sessionEpoch);
   const prevDiscardVersionRef = useRef(discardVersion);
-  const canvasRef = useRef<HTMLDivElement>(null);
-  // Set when a margin mousedown ended editing, so the click that follows does not reopen it.
-  const swallowCanvasClickRef = useRef(false);
   const editorHandleRef = useRef<EditorHandle | null>(null);
   const startRenameRef = useRef<(() => void) | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
-  // The header's formatting row counts as part of the canvas while editing.
   const [formattingRow, setFormattingRow] = useState<HTMLDivElement | null>(null);
-  const formattingRowRef = useRef<HTMLDivElement | null>(null);
-  formattingRowRef.current = formattingRow;
-  const lockToggleRef = useRef<HTMLButtonElement | null>(null);
   const drawerId = useId();
   const prefs = useViewPrefs();
   const readOnly = prefs.readOnly;
-  const [focusOnEnter, setFocusOnEnter] = useState(autoFocusEditor);
   const [base, setBase] = useState(remote);
   const [localSavedText, setLocalSavedText] = useState(remote.text);
   const [draft, setDraft] = useState(remote.text);
@@ -897,8 +799,7 @@ function DocumentSession({
   const editableFrontmatter = useMemo(() => parseFrontmatterEditable(draft), [draft]);
   const split = useMemo(() => splitFrontmatter(draft), [draft]);
   const attachments = useAttachmentRefs(fileId, draft);
-  const isPreview = mode === "preview";
-  const editorActive = !isPreview && mergeRemote === null;
+  const editorActive = mergeRemote === null;
   const showFormatting = editorActive && !readOnly;
   const editorText = rawYamlMode ? draft : split.body;
   const rawYamlModeRef = useRef(rawYamlMode);
@@ -1155,8 +1056,6 @@ function DocumentSession({
     [base, saveError, queryClient, syncQueue, fileId],
   );
 
-  const isPreviewRef = useRef(isPreview);
-  isPreviewRef.current = isPreview;
   const editorActiveRef = useRef(editorActive);
   editorActiveRef.current = editorActive;
   const getFullText = useCallback(() => draftRef.current, []);
@@ -1202,11 +1101,10 @@ function DocumentSession({
     [fileId, syncQueue],
   );
 
-  // Whole-note rewrites from Preview (checkbox toggles, fence plugin rewrites such as kanban moves
-  // and adds) sync non-destructively; toggles while editing (from an inline query preview) record an
-  // undoable editor edit so Cmd/Ctrl+Z reverts them cleanly.
+  // Task toggles from an inline query widget record an undoable editor edit, so Cmd/Ctrl+Z reverts
+  // them cleanly.
   const handleRewriteNote = useCallback(
-    (nextText: string) => applyWholeNoteEdit(nextText, !isPreviewRef.current),
+    (nextText: string) => applyWholeNoteEdit(nextText, true),
     [applyWholeNoteEdit],
   );
 
@@ -1359,26 +1257,8 @@ function DocumentSession({
     onRetry(() => compareMutation.mutate());
   };
 
-  // Becomes true on the first switch to Editor and stays true for this note's session.
-  const [editorWarm, setEditorWarm] = useState(!isPreview);
-  if (!isPreview && !editorWarm) {
-    setEditorWarm(true);
-  }
-
-  // Warm the editor chunk while the note is read, so the first click into it does not wait.
-  useEffect(
-    () =>
-      whenIdle(() => {
-        void preloadEditor().catch(() => undefined);
-      }),
-    [],
-  );
-
   // Collect locally cached vault tags for PropertiesEditor autocomplete (no network requests).
   useEffect(() => {
-    if (isPreview) {
-      return;
-    }
     let active = true;
     void readAllCachedFiles().then((cached) => {
       if (!active) {
@@ -1412,26 +1292,13 @@ function DocumentSession({
     return () => {
       active = false;
     };
-  }, [isPreview, queryClient]);
+  }, [queryClient]);
 
-  const jumpToHeading = useCallback(
-    ({ line, index }: Pick<HeadingItem, "line" | "index">) => {
-      if (isPreview) {
-        const headings = canvasRef.current?.querySelectorAll(
-          ".markdown-preview h3, .markdown-preview h4, .markdown-preview h5, .markdown-preview h6",
-        );
-        const target = headings?.[index];
-        if (target instanceof HTMLElement) {
-          target.scrollIntoView?.({ behavior: "smooth", block: "start" });
-        }
-        return;
-      }
-      const prefixLines = (frontmatterRawRef.current.match(/\r\n|\r|\n/g) ?? []).length;
-      const targetLine = rawYamlModeRef.current ? line : Math.max(1, line - prefixLines);
-      editorHandleRef.current?.goToLine(targetLine);
-    },
-    [isPreview],
-  );
+  const jumpToHeading = useCallback(({ line }: Pick<HeadingItem, "line">) => {
+    const prefixLines = (frontmatterRawRef.current.match(/\r\n|\r|\n/g) ?? []).length;
+    const targetLine = rawYamlModeRef.current ? line : Math.max(1, line - prefixLines);
+    editorHandleRef.current?.goToLine(targetLine);
+  }, []);
 
   // Cmd/Ctrl+Shift+I toggles the Info Drawer.
   useEffect(() => {
@@ -1482,107 +1349,17 @@ function DocumentSession({
     };
   }, [capabilities.revisions, documentRef, jumpToHeading]);
 
-  // Return to rendered Markdown on clicks/focus outside the editor canvas or Escape.
-  // Intentionally ignores window.blur so Alt/Cmd+Tab or switching browser tabs keeps your cursor.
-  useEffect(() => {
-    if (isPreview) {
-      return;
-    }
-    // The Info Drawer and the header's formatting row and read-only toggle count as part
-    // of the canvas: using them never ends an editing session.
-    const isInsideCanvas = (event: Event) => {
-      const path = event.composedPath?.() ?? [];
-      return [
-        canvasRef.current,
-        drawerRef.current,
-        formattingRowRef.current,
-        lockToggleRef.current,
-      ].some(
-        (area) =>
-          area !== null &&
-          (path.includes(area) || (event.target instanceof Node && area.contains(event.target))),
-      );
-    };
-
-    const isDialogOpen = () => document.querySelector('[role="dialog"]') !== null;
-
-    const handleOutsideMouseDown = (event: globalThis.MouseEvent) => {
-      if (!isDialogOpen() && !isInsideCanvas(event)) {
-        onModeChange("preview");
-      }
-    };
-    const handleOutsideFocusIn = (event: FocusEvent) => {
-      const canvas = canvasRef.current;
-      if (
-        !isDialogOpen() &&
-        event.target instanceof Element &&
-        event.target !== document.body &&
-        (!canvas || !event.target.contains(canvas)) &&
-        !isInsideCanvas(event)
-      ) {
-        onModeChange("preview");
-      }
-    };
-    const handleEscape = (event: KeyboardEvent) => {
-      // An open completion menu in the editor handles Escape first (and prevents its default).
-      if (event.key !== "Escape" || event.defaultPrevented || isDialogOpen()) {
-        return;
-      }
-      event.preventDefault();
-      onModeChange("preview");
-    };
-
-    document.addEventListener("mousedown", handleOutsideMouseDown, true);
-    document.addEventListener("focusin", handleOutsideFocusIn);
-    window.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handleOutsideMouseDown, true);
-      document.removeEventListener("focusin", handleOutsideFocusIn);
-      window.removeEventListener("keydown", handleEscape);
-    };
-  }, [isPreview, onModeChange]);
-
+  // A press on the canvas outside the editor text (the margins, the space below the note) puts the
+  // cursor at the end of the note, so a click anywhere starts writing.
   const handleCanvasMouseDown = (event: MouseEvent<HTMLDivElement>) => {
-    swallowCanvasClickRef.current = false;
-    if (isPreview || event.button !== 0) {
+    if (event.button !== 0) {
       return;
     }
     if (isInteractiveTarget(event.target) || clickedInsideEditorContent(event)) {
       return;
     }
-    // The canvas itself, not the note column inside it: the margins around the note end editing.
-    if (event.target === event.currentTarget) {
-      swallowCanvasClickRef.current = true;
-      onModeChange("preview");
-      return;
-    }
     event.preventDefault();
     editorHandleRef.current?.focus(true);
-  };
-
-  const handleCanvasPointerDown = () => {
-    if (isPreview) {
-      void preloadEditor().catch(() => undefined);
-    }
-  };
-
-  const handleCanvasClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (swallowCanvasClickRef.current) {
-      swallowCanvasClickRef.current = false;
-      return;
-    }
-    if (!isPreview || event.button !== 0) {
-      return;
-    }
-    if (isInteractiveTarget(event.target)) {
-      return;
-    }
-    const selectedText = window.getSelection?.()?.toString().trim() ?? "";
-    if (selectedText.length > 0) {
-      return;
-    }
-    setFocusOnEnter(true);
-    onModeChange("edit");
   };
 
   return (
@@ -1590,7 +1367,7 @@ function DocumentSession({
       <div
         ref={columnRef}
         data-slot="document-column"
-        data-region={isPreview ? "preview" : "editor"}
+        data-region="editor"
         className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
         <header
@@ -1670,7 +1447,6 @@ function DocumentSession({
               description={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
               render={
                 <Toggle
-                  ref={lockToggleRef}
                   pressed={readOnly}
                   onPressedChange={(pressed) => setViewPref("readOnly", pressed)}
                   className={HEADER_ICON_BUTTON_CLASS}
@@ -1706,11 +1482,8 @@ function DocumentSession({
         </header>
 
         <div
-          ref={canvasRef}
           data-testid="editor-canvas"
           onMouseDown={handleCanvasMouseDown}
-          onPointerDown={handleCanvasPointerDown}
-          onClick={handleCanvasClick}
           className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-8 ${
             readOnly ? "" : "cursor-text"
           }`}
@@ -1771,10 +1544,7 @@ function DocumentSession({
                 onCompare={() => onRetry(() => compareMutation.mutate())}
               />
             )}
-            {isPreview && mergeRemote === null && frontmatter !== null && (
-              <PropertiesBar frontmatter={frontmatter} onTagClick={onTagClick} />
-            )}
-            {mergeRemote !== null ? (
+            {mergeRemote !== null && (
               <Suspense
                 fallback={
                   <p className="text-sm text-neutral-500 dark:text-neutral-400" role="status">
@@ -1789,60 +1559,52 @@ function DocumentSession({
                   onCancel={() => setMergeRemote(null)}
                 />
               </Suspense>
-            ) : isPreview ? (
-              <DocumentBody
-                text={draft}
-                resolveImage={attachments.resolve}
-                onRewriteNote={readOnly ? undefined : handleRewriteNote}
-              />
-            ) : null}
-            {editorWarm && (
-              // Kept mounted (hidden) after the first edit so later switches skip CodeMirror setup.
-              <div
-                hidden={isPreview || mergeRemote !== null}
-                data-testid="editor-slot"
-                className="flex flex-1 flex-col"
-              >
-                <EditorSlot
-                  key={editorGeneration}
-                  initialText={editorText}
-                  text={editorText}
-                  active={!isPreview && mergeRemote === null}
-                  onChange={handleEditorChange}
-                  onToggleTask={readOnly ? undefined : handleRewriteNote}
-                  getFullText={getFullText}
-                  onUploadingChange={setUploadingImages}
-                  editorRef={editorHandleRef}
-                  autoFocus={focusOnEnter}
-                  initialCursor={
-                    initialCursor === undefined
-                      ? undefined
-                      : rawYamlMode
-                        ? initialCursor
-                        : Math.max(0, initialCursor - split.bodyStart)
-                  }
-                  frontmatter={frontmatter}
-                  attachments={attachments}
-                  toolbarContainer={formattingRow}
-                  aboveEditor={
-                    readOnly && !rawYamlMode ? (
-                      frontmatter !== null && (
-                        <PropertiesBar frontmatter={frontmatter} onTagClick={onTagClick} />
-                      )
-                    ) : (
-                      <PropertiesEditor
-                        text={draft}
-                        frontmatter={editableFrontmatter}
-                        rawMode={rawYamlMode}
-                        vaultTags={vaultTags}
-                        onChange={handleFrontmatterChange}
-                        onToggleRawMode={handleToggleRawYaml}
-                      />
-                    )
-                  }
-                />
-              </div>
             )}
+            {/* Kept mounted (hidden) while merging, so the merge never costs a CodeMirror setup. */}
+            <div
+              hidden={mergeRemote !== null}
+              data-testid="editor-slot"
+              className="flex flex-1 flex-col"
+            >
+              <EditorSlot
+                key={editorGeneration}
+                initialText={editorText}
+                text={editorText}
+                active={mergeRemote === null}
+                onChange={handleEditorChange}
+                onToggleTask={readOnly ? undefined : handleRewriteNote}
+                getFullText={getFullText}
+                onUploadingChange={setUploadingImages}
+                editorRef={editorHandleRef}
+                autoFocus={autoFocusEditor}
+                initialCursor={
+                  initialCursor === undefined
+                    ? undefined
+                    : rawYamlMode
+                      ? initialCursor
+                      : Math.max(0, initialCursor - split.bodyStart)
+                }
+                frontmatter={frontmatter}
+                attachments={attachments}
+                toolbarContainer={formattingRow}
+                aboveEditor={
+                  readOnly && !rawYamlMode ? (
+                    frontmatter !== null && (
+                      <PropertiesBar frontmatter={frontmatter} onTagClick={onTagClick} />
+                    )
+                  ) : (
+                    <PropertiesEditor
+                      text={draft}
+                      frontmatter={editableFrontmatter}
+                      rawMode={rawYamlMode}
+                      vaultTags={vaultTags}
+                      onChange={handleFrontmatterChange}
+                      onToggleRawMode={handleToggleRawYaml}
+                    />
+                  )
+                }
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -2027,45 +1789,6 @@ function SaveError({
       </button>
     </div>
   );
-}
-
-function DocumentBody({
-  text,
-  resolveImage,
-  onRewriteNote,
-}: {
-  text: string;
-  resolveImage?: ImageResolver;
-  onRewriteNote?: (nextText: string) => void;
-}) {
-  const exceedsPreviewCap = useMemo(
-    () =>
-      text.length > MAX_PREVIEW_BYTES || UTF8_ENCODER.encode(text).byteLength > MAX_PREVIEW_BYTES,
-    [text],
-  );
-
-  if (text.trim().length === 0) {
-    return (
-      <p className="text-sm text-neutral-400 dark:text-neutral-500">
-        Click anywhere to start writing…
-      </p>
-    );
-  }
-
-  if (exceedsPreviewCap) {
-    return (
-      <div className="space-y-2">
-        <p className="text-sm text-neutral-600 dark:text-neutral-400" role="status">
-          This note is larger than 64 KB, so it is shown as plain text.
-        </p>
-        <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-neutral-100 p-4 font-mono text-xs text-neutral-800 dark:bg-neutral-900 dark:text-neutral-200">
-          {text}
-        </pre>
-      </div>
-    );
-  }
-
-  return <PreviewSlot text={text} resolveImage={resolveImage} onRewriteNote={onRewriteNote} />;
 }
 
 function DocumentError({ error, onRetry }: { error: unknown; onRetry: () => void }) {

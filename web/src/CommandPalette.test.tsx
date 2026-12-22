@@ -16,6 +16,7 @@ import {
 import { clearLocalCache, writeCachedFile } from "./localCache";
 import { resetSettings, updateSettings } from "./settings";
 import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
+import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
 
@@ -162,9 +163,9 @@ describe("Command Palette (Cmd+K)", () => {
 
     // Open alpha.md then beta.md so both are recorded in Recents (beta most recent).
     fireEvent.click(await screen.findByRole("treeitem", { name: /alpha\.md/ }));
-    await screen.findByRole("heading", { level: 3, name: "Note a-id" });
+    await findNoteHeading(document.body, "Note a-id");
     fireEvent.click(screen.getByRole("treeitem", { name: /beta\.md/ }));
-    await screen.findByRole("heading", { level: 3, name: "Note b-id" });
+    await findNoteHeading(document.body, "Note b-id");
 
     // Open palette via Cmd+K.
     pressCmdK();
@@ -187,9 +188,7 @@ describe("Command Palette (Cmd+K)", () => {
 
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.queryByRole("dialog", { name: "Command palette" })).not.toBeInTheDocument();
-    expect(
-      await screen.findByRole("heading", { level: 3, name: "Note road-id" }),
-    ).toBeInTheDocument();
+    await findNoteHeading(document.body, "Note road-id");
   });
 
   it("sidebar search trigger: focuses the palette input in the click, forwards a typed key, labels the shortcut", async () => {
@@ -362,9 +361,7 @@ describe("Command Palette (Cmd+K)", () => {
     expect(within(dialog).getAllByRole("option", { name: /alpha\.md/ })).toHaveLength(1);
 
     fireEvent.click(remoteOption);
-    expect(
-      await screen.findByRole("heading", { level: 3, name: "Quantum Physics" }),
-    ).toBeInTheDocument();
+    await findNoteHeading(document.body, "Quantum Physics");
   });
 
   it("creates a new note on the fly when typing a non-existing filename", async () => {
@@ -421,8 +418,8 @@ describe("Command Palette (Cmd+K)", () => {
 
     try {
       render(<App />);
-      const preview = await screen.findByRole("region", { name: "Preview" });
-      await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
+      const preview = await screen.findByRole("region", { name: "Editor" });
+      await findNoteHeading(preview, "Alpha");
 
       pressCmdK();
       const dialog = await screen.findByRole("dialog", { name: "Command palette" });
@@ -460,8 +457,8 @@ describe("Command Palette (Cmd+K)", () => {
     );
 
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Alpha");
 
     // `> rename` triggers the inline header filename input.
     pressCmdK();
@@ -545,8 +542,8 @@ describe("Command Palette (Cmd+K)", () => {
 
     try {
       render(<App />);
-      const preview = await screen.findByRole("region", { name: "Preview" });
-      await within(preview).findByRole("heading", { level: 3, name: "Top Title" });
+      const preview = await screen.findByRole("region", { name: "Editor" });
+      await findNoteHeading(preview, "Top Title");
 
       // In Preview mode, `#` lists headings and scrolls the chosen heading into view.
       pressCmdK();

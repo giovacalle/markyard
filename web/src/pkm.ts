@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import type { TemplateNote } from "./templates";
 import type { VaultNoteRef } from "./vaultDocuments";
 
-/** Vault-wide note actions shared by Preview, the editor and the info drawer. */
+/** Vault-wide note actions shared by the editor and the info drawer. */
 export interface PkmApi {
   notes: readonly VaultNoteRef[];
   currentFileId: string | null;

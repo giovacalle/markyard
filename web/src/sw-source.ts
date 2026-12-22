@@ -29,16 +29,16 @@ export type PrecacheBundleItem =
     };
 
 /**
- * Lazy modules that must work offline right after a deploy: reading (Preview) and editing
- * (Editor) a note cached in IndexedDB. Matched on the chunk's facade module path.
+ * Lazy modules that must work offline right after a deploy: opening a note cached in IndexedDB
+ * in the editor. Matched on the chunk's facade module path.
  */
-export const OFFLINE_LAZY_MODULES = ["/components/Editor.tsx", "/components/Preview.tsx"] as const;
+export const OFFLINE_LAZY_MODULES = ["/components/Editor.tsx"] as const;
 
 /**
  * Lists the URLs the service worker precaches on install: the static shell, every entry
- * chunk, the Editor and Preview chunks, the chunks they import statically (transitively),
- * and their CSS and assets. Chunks reached only through `import()` from those (Mermaid,
- * KaTeX, highlighting, merge view, rich copy) stay out, so install and update stay lean;
+ * chunk, the Editor chunk, the chunks it imports statically (transitively), and their CSS
+ * and assets. Chunks reached only through `import()` from those (Mermaid, KaTeX, merge view,
+ * rich copy) stay out, so install and update stay lean;
  * the fetch handler caches them on first use. Throws when an offline module has no chunk.
  */
 export function collectPrecacheUrls(bundle: Record<string, PrecacheBundleItem>): string[] {

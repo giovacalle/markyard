@@ -139,7 +139,7 @@ function openNote(
     ),
   );
   render(<App />);
-  return screen.findByRole("region", { name: "Preview" });
+  return screen.findByRole("region", { name: "Editor" });
 }
 
 describe("Custom CSS contract — source surface (C1a, C6, C7, C10)", () => {
@@ -192,9 +192,9 @@ describe("Custom CSS contract — source surface (C1a, C6, C7, C10)", () => {
     const noteHeaderMatches = documentView.match(/data-region="note-header"/g) ?? [];
     expect(noteHeaderMatches).toHaveLength(2);
 
-    const modeRegionMatches =
-      documentView.match(/data-region=\{[^}]*"preview"[^}]*"editor"[^}]*\}/g) ?? [];
-    expect(modeRegionMatches).toHaveLength(2);
+    // The note view is always the editor: one fixed hook per branch, no preview/editor switch.
+    expect(documentView.match(/data-region="editor"/g) ?? []).toHaveLength(2);
+    expect(documentView).not.toContain('"preview"');
   });
 
   it("routes preview body, wikilinks and html UI font through the documented variables", () => {
@@ -231,37 +231,29 @@ describe("Custom CSS contract — source surface (C1a, C6, C7, C10)", () => {
 });
 
 describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", () => {
-  it("tags sidebar, preview document-column, note-header, info-drawer, editor and palette with correct nesting", async () => {
-    const previewSection = await openNote();
-    await within(previewSection).findByRole("button", { name: "Document info" });
+  it("tags sidebar, editor document-column, note-header, info-drawer and palette with correct nesting", async () => {
+    const editorSection = await openNote();
+    await within(editorSection).findByRole("button", { name: "Document info" });
 
-    // Preview region sits on document-column div, not on the outer <section>.
-    expect(previewSection).not.toHaveAttribute("data-region");
-    const previewCol = document.querySelector<HTMLElement>('[data-region="preview"]');
-    expect(previewCol).not.toBeNull();
-    expect(previewCol?.tagName).toBe("DIV");
-    expect(previewCol).toHaveAttribute("data-slot", "document-column");
+    // The editor region sits on the document-column div, not on the outer <section>.
+    expect(editorSection).not.toHaveAttribute("data-region");
+    const editorCol = document.querySelector<HTMLElement>('[data-region="editor"]');
+    expect(editorCol).not.toBeNull();
+    expect(editorCol?.tagName).toBe("DIV");
+    expect(editorCol).toHaveAttribute("data-slot", "document-column");
+    expect(document.querySelector('[data-region="preview"]')).toBeNull();
 
     // Sidebar and note-header exist.
     expect(document.querySelector('[data-region="sidebar"]')).not.toBeNull();
     const noteHeader = document.querySelector<HTMLElement>('[data-region="note-header"]');
     expect(noteHeader).not.toBeNull();
-    expect(previewCol?.contains(noteHeader)).toBe(true);
+    expect(editorCol?.contains(noteHeader)).toBe(true);
 
-    // Open Info drawer: sibling outside preview/editor.
+    // Open Info drawer: sibling outside the editor region.
     fireEvent.click(screen.getByRole("button", { name: "Document info" }));
     const drawer = await screen.findByRole("complementary", { name: "Document info" });
     expect(drawer).toHaveAttribute("data-region", "info-drawer");
     expect(document.querySelector('[data-region="info-drawer"]')).toBe(drawer);
-    expect(previewCol?.contains(drawer)).toBe(false);
-
-    // Switch to Edit mode with Info drawer still open.
-    fireEvent.click(screen.getByTestId("editor-canvas"));
-    await screen.findByRole("region", { name: "Editor" });
-    const editorCol = document.querySelector<HTMLElement>('[data-region="editor"]');
-    expect(editorCol).not.toBeNull();
-    expect(document.querySelector('[data-region="preview"]')).toBeNull();
-    expect(editorCol?.contains(noteHeader)).toBe(true);
     expect(editorCol?.contains(drawer)).toBe(false);
 
     // Open Command Palette via Cmd+K.
@@ -275,7 +267,7 @@ describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", ()
     });
   });
 
-  it("tags the not-loaded branch wrapper with preview/editor and keeps note-header inside it", async () => {
+  it("tags the not-loaded branch wrapper as the editor region and keeps note-header inside it", async () => {
     // The App always passes a leading control (sidebar toggle), so the not-loaded header renders.
     history.replaceState(null, "", "/?file=doc-id");
     server.use(
@@ -290,19 +282,19 @@ describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", ()
 
     render(<App />);
 
-    const section = await screen.findByRole("region", { name: "Preview" });
+    const section = await screen.findByRole("region", { name: "Editor" });
     expect(section).not.toHaveAttribute("data-region");
 
     const status = await within(section).findByRole("status");
     expect(status).toHaveTextContent("Loading note…");
 
-    const previewWrapper = document.querySelector<HTMLElement>('[data-region="preview"]');
-    expect(previewWrapper).not.toBeNull();
-    expect(previewWrapper?.contains(status)).toBe(true);
+    const editorWrapper = document.querySelector<HTMLElement>('[data-region="editor"]');
+    expect(editorWrapper).not.toBeNull();
+    expect(editorWrapper?.contains(status)).toBe(true);
 
     const header = section.querySelector<HTMLElement>('[data-region="note-header"]');
     expect(header).not.toBeNull();
-    expect(previewWrapper?.contains(header)).toBe(true);
+    expect(editorWrapper?.contains(header)).toBe(true);
   });
 
   const sampleDocs: VaultDocument[] = [

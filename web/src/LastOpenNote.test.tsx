@@ -1,8 +1,9 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
 
@@ -57,15 +58,15 @@ describe("last open note", () => {
     signedIn();
     history.replaceState(null, "", "/?file=doc-2");
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { name: "Beta" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Beta");
     cleanup();
 
     history.replaceState(null, "", "/");
     const before = history.length;
     render(<App />);
-    const restored = await screen.findByRole("region", { name: "Preview" });
-    expect(await within(restored).findByRole("heading", { name: "Beta" })).toBeInTheDocument();
+    const restored = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(restored, "Beta");
     expect(new URLSearchParams(location.search).get("file")).toBe("doc-2");
     // Restoring rewrites the URL in place: Back does not land on an empty workspace.
     expect(history.length).toBe(before);
@@ -76,8 +77,8 @@ describe("last open note", () => {
     localStorage.setItem("markyard:last-open-file", "doc-2");
     history.replaceState(null, "", "/?file=doc-1");
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(await within(preview).findByRole("heading", { name: "Alpha" })).toBeInTheDocument();
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Alpha");
   });
 
   it("falls back to the empty workspace when the remembered note no longer exists", async () => {
@@ -93,6 +94,6 @@ describe("last open note", () => {
     await screen.findByRole("treeitem", { name: /a\.md/ });
     await vi.waitFor(() => expect(new URLSearchParams(location.search).get("file")).toBeNull());
     expect(localStorage.getItem("markyard:last-open-file")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Preview" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Editor" })).not.toBeInTheDocument();
   });
 });

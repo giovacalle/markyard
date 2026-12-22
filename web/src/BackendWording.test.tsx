@@ -7,7 +7,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { preloadEditor, preloadPreview } from "./components/DocumentView";
+import { preloadEditor } from "./components/DocumentView";
 import { dismissAttachmentsMoveNotices } from "./components/MoveAttachmentsDialog";
 import { updateChangesState, writeCachedSession } from "./localCache";
 
@@ -15,7 +15,7 @@ const server = setupServer();
 
 beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
-  await Promise.all([preloadPreview(), preloadEditor()]);
+  await preloadEditor();
 });
 
 afterEach(() => {
@@ -136,7 +136,7 @@ async function getEditorView(region: HTMLElement): Promise<EditorView> {
 }
 
 async function editNote(text: string): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Preview" });
+  const preview = await screen.findByRole("region", { name: "Editor" });
   fireEvent.click(await within(preview).findByTestId("editor-canvas"));
   const editor = await screen.findByRole("region", { name: "Editor" });
   const view = await getEditorView(editor);

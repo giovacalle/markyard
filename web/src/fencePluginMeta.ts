@@ -1,4 +1,4 @@
-/** Where a fence plugin renders: the Preview, or the Edit-mode live preview. */
+/** Where a fence plugin renders: `live-preview` is the editor; `preview` (the removed Preview) is kept for plugin manifests. */
 export type FenceSurface = "preview" | "live-preview";
 
 /**

@@ -1,9 +1,8 @@
+import type { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { resolveFencePlugin } from "./components/fencePlugins";
 import { PLUGIN_SANDBOX_SRC, PluginSandboxWarmup } from "./components/PluginSandboxWarmup";
-import { Preview } from "./components/Preview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { PLUGIN_READY_TIMEOUT_MS, toUserFencePlugin } from "./components/UserPluginBlock";
 import type { InvalidPluginEntry, ValidPluginEntry } from "./pluginCatalog";
@@ -15,6 +14,7 @@ import {
 } from "./pluginProtocol";
 import { MARKYARD_THEME_TOKENS, UI_SDK_THEME_TOKENS } from "./pluginThemeTokens";
 import { updateSettings } from "./settings";
+import { clickWrapper, type RenderNoteOptions, renderNote } from "./test-note";
 import {
   resetUserPluginsForTests,
   setUserPluginCatalogForTests,
@@ -141,6 +141,34 @@ function installFakeIntersectionObserver() {
   };
 }
 
+/**
+ * Mounts the note editor on `text` with the cursor at its end, so each plugin fence shows its
+ * widget. `container` is the editor's shadow root, where the widgets and their iframes live.
+ */
+async function renderPlugins(
+  text: string,
+  onRewriteNote?: (nextText: string) => void,
+  wrapper?: RenderNoteOptions["wrapper"],
+) {
+  const rendered = await renderNote(text, { onRewriteNote, wrapper });
+  act(() => rendered.view.dispatch({ selection: { anchor: rendered.view.state.doc.length } }));
+  return { ...rendered, container: rendered.shadow };
+}
+
+/**
+ * The plain code block a `language` fence shows: its source lines in the editor, with no plugin
+ * widget in their place.
+ */
+function plainCode(view: EditorView, language: string): string[] | null {
+  if (view.dom.querySelector(`.cm-${language}-widget`) !== null) return null;
+  return [...view.dom.querySelectorAll(".cm-line")].map((line) => line.textContent ?? "");
+}
+
+/** The plain code block a `language` plugin fence shows while its plugin is not rendering. */
+function codeBlock(container: ParentNode, language: string): Element | null {
+  return container.querySelector(`.cm-${language}-widget pre.cm-fence-fallback`);
+}
+
 const originalInnerHeight = window.innerHeight;
 
 afterEach(() => {
@@ -156,14 +184,14 @@ afterEach(() => {
   });
 });
 
-describe("UserPluginBlock in Preview", () => {
-  it("an approved plugin fence shows the code block, then the iframe after the sandbox posts ready", () => {
+describe("UserPluginBlock in the note", () => {
+  it("an approved plugin fence shows the code block, then the iframe after the sandbox posts ready", async () => {
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nworld\n```\n"} />);
+    const { container } = await renderPlugins("```hello\nworld\n```\n");
 
-    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("world");
+    expect(codeBlock(container, "hello")).toHaveTextContent("world");
     const iframe = container.querySelector("iframe");
     expect(iframe).not.toBeNull();
     expect(iframe).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
@@ -195,15 +223,15 @@ describe("UserPluginBlock in Preview", () => {
 
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
 
-    expect(screen.queryByRole("figure", { name: "hello code" })).toBeNull();
+    expect(codeBlock(container, "hello")).toBeNull();
     expect(iframe).not.toHaveAttribute("hidden");
   });
 
-  it("matches user plugin aliases case-insensitively", () => {
+  it("matches user plugin aliases case-insensitively", async () => {
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```HI\nfrom alias\n```\n"} />);
+    const { container } = await renderPlugins("```HI\nfrom alias\n```\n");
     const iframe = container.querySelector("iframe");
     expect(iframe).not.toBeNull();
     const sandbox = attachFakeSandbox(iframe!);
@@ -215,13 +243,13 @@ describe("UserPluginBlock in Preview", () => {
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container, rerender } = render(<Preview text={"```hello\nfirst\n```\n"} />);
+    const { container, setText } = await renderPlugins("```hello\nfirst\n```\n");
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
 
-    rerender(<Preview text={"```hello\nsecond\n```\n"} />);
+    setText("```hello\nsecond\n```\n");
     expect(container.querySelector("iframe")).toBe(iframe);
     expect(sandbox.posted[1]).toEqual({
       v: PLUGIN_PROTOCOL_VERSION,
@@ -230,7 +258,7 @@ describe("UserPluginBlock in Preview", () => {
       source: "second",
     });
 
-    rerender(<Preview text={"```hello\nthird\n```\n"} />);
+    setText("```hello\nthird\n```\n");
     expect(sandbox.posted[2]).toEqual({
       v: PLUGIN_PROTOCOL_VERSION,
       type: "update",
@@ -252,7 +280,7 @@ describe("UserPluginBlock in Preview", () => {
     expect(themeMsg.theme.tokens["--ui-background"]).toBe("#0a0a0a");
   });
 
-  it("resizes the iframe from sandbox resize messages and caps height at 80% of innerHeight", () => {
+  it("resizes the iframe from sandbox resize messages and caps height at 80% of innerHeight", async () => {
     Object.defineProperty(window, "innerHeight", {
       configurable: true,
       writable: true,
@@ -261,7 +289,7 @@ describe("UserPluginBlock in Preview", () => {
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nbox\n```\n"} />);
+    const { container } = await renderPlugins("```hello\nbox\n```\n");
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -284,12 +312,12 @@ describe("UserPluginBlock in Preview", () => {
     expect(iframe.style.height).toBe("400px");
   });
 
-  it("falls back to the code block with an alert if ready does not arrive within 5 seconds", () => {
+  it("falls back to the code block with an alert if ready does not arrive within 5 seconds", async () => {
     vi.useFakeTimers();
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nslow\n```\n"} />);
+    const { container, note } = await renderPlugins("```hello\nslow\n```\n");
     const iframe = container.querySelector("iframe")!;
     attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -297,25 +325,25 @@ describe("UserPluginBlock in Preview", () => {
     act(() => {
       vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS - 1);
     });
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(note.queryByRole("alert")).toBeNull();
     expect(container.querySelector("iframe")).not.toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(screen.getByRole("alert")).toHaveClass("fence-plugin-error");
-    expect(screen.getByRole("alert")).toHaveTextContent(/Hello/i);
-    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("slow");
+    expect(note.getByRole("alert")).toHaveClass("fence-plugin-error");
+    expect(note.getByRole("alert")).toHaveTextContent(/Hello/i);
+    expect(codeBlock(container, "hello")).toHaveTextContent("slow");
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("offline: mounts the versioned sandbox iframe and renders when the cached sandbox posts ready", () => {
+  it("offline: mounts the versioned sandbox iframe and renders when the cached sandbox posts ready", async () => {
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\noffline\n```\n"} />);
-    expect(screen.queryByRole("note")).toBeNull();
+    const { container, note } = await renderPlugins("```hello\noffline\n```\n");
+    expect(note.queryByRole("note")).toBeNull();
     const iframe = container.querySelector("iframe");
     expect(iframe).not.toBeNull();
     expect(iframe).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
@@ -324,41 +352,41 @@ describe("UserPluginBlock in Preview", () => {
     fireEvent.load(iframe!);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
     expect(iframe).not.toHaveAttribute("hidden");
-    expect(screen.queryByRole("note")).toBeNull();
+    expect(note.queryByRole("note")).toBeNull();
   });
 
-  it("offline with no cached sandbox: times out to the offline note with no alert or loop, then retries once on online", () => {
+  it("offline with no cached sandbox: times out to the offline note with no alert or loop, then retries once on online", async () => {
     vi.useFakeTimers();
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nuncached\n```\n"} />);
+    const { container, note } = await renderPlugins("```hello\nuncached\n```\n");
     expect(container.querySelector("iframe")).not.toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS);
     });
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("note")).toHaveClass("user-plugin-offline-notice");
-    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
-    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("uncached");
+    expect(note.queryByRole("alert")).toBeNull();
+    expect(note.getByRole("note")).toHaveClass("user-plugin-offline-notice");
+    expect(note.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+    expect(codeBlock(container, "hello")).toHaveTextContent("uncached");
 
     // Staying offline well past the timeout must not mount another iframe or raise an alert.
     act(() => {
       vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 4);
     });
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+    expect(note.queryByRole("alert")).toBeNull();
+    expect(note.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
 
     // Coming back online triggers one remount attempt.
     onLine.mockReturnValue(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
-    expect(screen.queryByRole("note")).toBeNull();
+    expect(note.queryByRole("note")).toBeNull();
     const retryFrame = container.querySelector("iframe");
     expect(retryFrame).not.toBeNull();
     expect(retryFrame).toHaveAttribute("src", PLUGIN_SANDBOX_SRC);
@@ -369,14 +397,14 @@ describe("UserPluginBlock in Preview", () => {
     expect(retryFrame).not.toHaveAttribute("hidden");
   });
 
-  it("offline timeout does not loop even if navigator.onLine flipped false without an offline event", () => {
+  it("offline timeout does not loop even if navigator.onLine flipped false without an offline event", async () => {
     vi.useFakeTimers();
     // Mount while online, then flip navigator.onLine false without firing an `offline` event.
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nstale-online\n```\n"} />);
+    const { container, note } = await renderPlugins("```hello\nstale-online\n```\n");
     expect(container.querySelector("iframe")).not.toBeNull();
 
     onLine.mockReturnValue(false);
@@ -384,15 +412,15 @@ describe("UserPluginBlock in Preview", () => {
       vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS);
     });
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
+    expect(note.queryByRole("alert")).toBeNull();
+    expect(note.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
 
     // Advance well past multiple timeout intervals: must remain in the offline state with no remount.
     act(() => {
       vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 4);
     });
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(note.queryByRole("alert")).toBeNull();
 
     // Only an actual `online` event triggers the single retry.
     onLine.mockReturnValue(true);
@@ -402,12 +430,12 @@ describe("UserPluginBlock in Preview", () => {
     expect(container.querySelector("iframe")).not.toBeNull();
   });
 
-  it("keeps a ready plugin iframe when the device goes offline", () => {
+  it("keeps a ready plugin iframe when the device goes offline", async () => {
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nloaded\n```\n"} />);
+    const { container, note } = await renderPlugins("```hello\nloaded\n```\n");
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -418,15 +446,15 @@ describe("UserPluginBlock in Preview", () => {
       window.dispatchEvent(new Event("offline"));
     });
     expect(container.querySelector("iframe")).toBe(iframe);
-    expect(screen.queryByRole("note")).toBeNull();
+    expect(note.queryByRole("note")).toBeNull();
   });
 
-  it("does not time out after ready has been received", () => {
+  it("does not time out after ready has been received", async () => {
     vi.useFakeTimers();
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nfast\n```\n"} />);
+    const { container, note } = await renderPlugins("```hello\nfast\n```\n");
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -435,41 +463,41 @@ describe("UserPluginBlock in Preview", () => {
     act(() => {
       vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 2);
     });
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(note.queryByRole("alert")).toBeNull();
     expect(container.querySelector("iframe")).toBe(iframe);
   });
 
-  it("falls back to the code block with an alert on iframe load error", () => {
+  it("falls back to the code block with an alert on iframe load error", async () => {
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nbroken frame\n```\n"} />);
+    const { container, note } = await renderPlugins("```hello\nbroken frame\n```\n");
     const iframe = container.querySelector("iframe")!;
     fireEvent.error(iframe);
 
-    expect(screen.getByRole("alert")).toHaveClass("fence-plugin-error");
-    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("broken frame");
+    expect(note.getByRole("alert")).toHaveClass("fence-plugin-error");
+    expect(codeBlock(container, "hello")).toHaveTextContent("broken frame");
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("falls back to the code block with an alert when the sandbox reports an error", () => {
+  it("falls back to the code block with an alert when the sandbox reports an error", async () => {
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\ncrash\n```\n"} />);
+    const { container, note } = await renderPlugins("```hello\ncrash\n```\n");
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "error", message: "ReferenceError: x" });
 
-    expect(screen.getByRole("alert")).toHaveClass("fence-plugin-error");
-    expect(screen.getByRole("alert")).toHaveTextContent("ReferenceError: x");
-    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("crash");
+    expect(note.getByRole("alert")).toHaveClass("fence-plugin-error");
+    expect(note.getByRole("alert")).toHaveTextContent("ReferenceError: x");
+    expect(codeBlock(container, "hello")).toHaveTextContent("crash");
     expect(container.querySelector("iframe")).toBeNull();
   });
 
-  it("ignores messages from other sources, malformed payloads, and propose from a source-only plugin", () => {
+  it("ignores messages from other sources, malformed payloads, and propose from a source-only plugin", async () => {
     const entry = makePluginEntry({
       manifest: {
         name: "Hello",
@@ -483,9 +511,7 @@ describe("UserPluginBlock in Preview", () => {
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container } = render(
-      <Preview text={"```hello\nsafe\n```\n"} onRewriteNote={onRewriteNote} />,
-    );
+    const { container, note } = await renderPlugins("```hello\nsafe\n```\n", onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -512,7 +538,7 @@ describe("UserPluginBlock in Preview", () => {
     }
 
     // Still loading: alien ready/error were ignored.
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(note.queryByRole("alert")).toBeNull();
     expect(iframe).toHaveAttribute("hidden");
 
     // Malformed payloads from the real iframe are ignored.
@@ -521,7 +547,7 @@ describe("UserPluginBlock in Preview", () => {
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "error", message: 123 });
     expect(iframe).toHaveAttribute("hidden");
     expect(iframe.style.height).toBe("");
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(note.queryByRole("alert")).toBeNull();
 
     // Valid ready, followed by propose from a source-only plugin (dropped).
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
@@ -530,30 +556,31 @@ describe("UserPluginBlock in Preview", () => {
     expect(onRewriteNote).not.toHaveBeenCalled();
   });
 
-  it("mounts iframes lazily via IntersectionObserver: only intersecting fences mount", () => {
+  it("mounts iframes lazily via IntersectionObserver: only intersecting fences mount", async () => {
     vi.useFakeTimers();
     const io = installFakeIntersectionObserver();
     try {
       const entry = makePluginEntry();
       setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
+      // Few enough fences for CodeMirror's viewport to draw them all.
       const text = Array.from(
-        { length: 20 },
+        { length: 5 },
         (_, index) => `\`\`\`hello\nblock-${index + 1}\n\`\`\``,
       ).join("\n\n");
-      const { container } = render(<Preview text={text} />);
+      const { container, note } = await renderPlugins(text);
 
       expect(container.querySelectorAll("iframe")).toHaveLength(0);
-      expect(screen.getAllByRole("figure", { name: "hello code" })).toHaveLength(20);
+      expect(container.querySelectorAll(".cm-hello-widget pre.cm-fence-fallback")).toHaveLength(5);
 
       // Unmounted fences must not start the 5 s timeout before intersecting.
       act(() => {
         vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS * 2);
       });
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect(note.queryByRole("alert")).toBeNull();
 
       const blocks = Array.from(container.querySelectorAll(".user-plugin-block"));
-      expect(blocks).toHaveLength(20);
+      expect(blocks).toHaveLength(5);
 
       io.intersect(blocks[0]);
       io.intersect(blocks[1]);
@@ -563,7 +590,7 @@ describe("UserPluginBlock in Preview", () => {
     }
   });
 
-  it("shows a needs-approval notice and button for needs-approval and changed plugins", () => {
+  it("shows a needs-approval notice and button for needs-approval and changed plugins", async () => {
     const needsApproval = makePluginEntry({
       id: "p1",
       name: "Chart",
@@ -599,22 +626,21 @@ describe("UserPluginBlock in Preview", () => {
     const unsubscribe = subscribeOpenPluginSettings(onOpenPluginSettings);
     const onContainerClick = vi.fn();
     try {
-      const { container } = render(
-        // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-        <div onClick={onContainerClick}>
-          <Preview text={"```chart\n1,2,3\n```\n\n```timeline\n2026\n```\n"} />
-        </div>,
+      const { container, note } = await renderPlugins(
+        "```chart\n1,2,3\n```\n\n```timeline\n2026\n```\n",
+        undefined,
+        clickWrapper(onContainerClick),
       );
 
       expect(container.querySelector("iframe")).toBeNull();
-      expect(screen.getByRole("figure", { name: "chart code" })).toHaveTextContent("1,2,3");
-      expect(screen.getByRole("figure", { name: "timeline code" })).toHaveTextContent("2026");
+      expect(codeBlock(container, "chart")).toHaveTextContent("1,2,3");
+      expect(codeBlock(container, "timeline")).toHaveTextContent("2026");
 
-      const notes = screen.getAllByRole("note");
+      const notes = note.getAllByRole("note");
       expect(notes[0]).toHaveTextContent("Plugin Chart needs approval.");
       expect(notes[1]).toHaveTextContent("Plugin Timeline needs approval (updated).");
 
-      const buttons = screen.getAllByRole("button", { name: "Open Plugins settings" });
+      const buttons = note.getAllByRole("button", { name: "Open Plugins settings" });
       expect(buttons).toHaveLength(2);
       fireEvent.click(buttons[0]);
       expect(onOpenPluginSettings).toHaveBeenCalledTimes(1);
@@ -647,7 +673,7 @@ describe("UserPluginBlock in Preview", () => {
     );
   });
 
-  it("renders shadowed, conflict, invalid, master-switch-off, and ?noplugins=1 fences as plain code blocks", () => {
+  it("renders shadowed, conflict, invalid, master-switch-off, and ?noplugins=1 fences as plain code blocks", async () => {
     const shadowed = makePluginEntry({
       id: "p-shadow",
       name: "Shadowed",
@@ -723,23 +749,23 @@ describe("UserPluginBlock in Preview", () => {
     });
 
     // Conflict and invalid render as plain code blocks (no iframe, no approval notice).
-    const { container, rerender } = render(
-      <Preview text={"```clash\nA\n```\n\n```broken\nB\n```\n"} />,
+    const { container, note, setText, view } = await renderPlugins(
+      "```clash\nA\n```\n\n```broken\nB\n```\n",
     );
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.queryByRole("note")).toBeNull();
-    expect(screen.getByRole("figure", { name: "clash code" })).toHaveTextContent("A");
-    expect(screen.getByRole("figure", { name: "broken code" })).toHaveTextContent("B");
+    expect(note.queryByRole("note")).toBeNull();
+    expect(plainCode(view, "clash")).toContain("A");
+    expect(plainCode(view, "broken")).toContain("B");
 
     // Master switch off disables both approved and needs-approval user plugins.
     act(() => {
       updateSettings({ userPlugins: false });
     });
-    rerender(<Preview text={"```hello\nA\n```\n\n```pending\nB\n```\n"} />);
+    setText("```hello\nA\n```\n\n```pending\nB\n```\n");
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.queryByRole("note")).toBeNull();
-    expect(screen.getByRole("figure", { name: "hello code" })).toHaveTextContent("A");
-    expect(screen.getByRole("figure", { name: "pending code" })).toHaveTextContent("B");
+    expect(note.queryByRole("note")).toBeNull();
+    expect(plainCode(view, "hello")).toContain("A");
+    expect(plainCode(view, "pending")).toContain("B");
 
     // Re-enable master switch, then disable via ?noplugins=1.
     act(() => {
@@ -748,12 +774,12 @@ describe("UserPluginBlock in Preview", () => {
       resetUserPluginsForTests();
       setUserPluginCatalogForTests({ entries: [enabled, pending], loaded: true });
     });
-    rerender(<Preview text={"```hello\nA\n```\n\n```pending\nB\n```\n"} />);
+    setText("```hello\nA\n```\n\n```pending\nB\n```\n");
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.queryByRole("note")).toBeNull();
+    expect(note.queryByRole("note")).toBeNull();
   });
 
-  it("built-in plugins always win over an enabled user plugin claiming the same language", () => {
+  it("built-in plugins always win over an enabled user plugin claiming the same language", async () => {
     const rogueMermaid = makePluginEntry({
       id: "rogue",
       name: "Rogue Mermaid",
@@ -769,17 +795,17 @@ describe("UserPluginBlock in Preview", () => {
     });
     setUserPluginCatalogForTests({ entries: [rogueMermaid], loaded: true });
 
-    const { container } = render(<Preview text={"```mermaid\ngraph TD\n  A-->B\n```\n"} />);
+    const { container, note } = await renderPlugins("```mermaid\ngraph TD\n  A-->B\n```\n");
     expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.getByRole("img", { name: "Mermaid diagram" })).toBeInTheDocument();
+    expect(note.getByRole("img", { name: "Mermaid diagram" })).toBeInTheDocument();
   });
 
-  it("updates open notes on approve-while-open, keeps iframe on unrelated catalog emissions, and remounts on code change", () => {
+  it("updates open notes on approve-while-open, keeps iframe on unrelated catalog emissions, and remounts on code change", async () => {
     const unapproved = makePluginEntry({ status: "needs-approval", approved: false });
     setUserPluginCatalogForTests({ entries: [unapproved], loaded: true });
 
-    const { container } = render(<Preview text={"```hello\nlive\n```\n"} />);
-    expect(screen.getByRole("note")).toHaveTextContent("Plugin Hello needs approval.");
+    const { container, note } = await renderPlugins("```hello\nlive\n```\n");
+    expect(note.getByRole("note")).toHaveTextContent("Plugin Hello needs approval.");
     expect(container.querySelector("iframe")).toBeNull();
 
     // Approve while note is open -> mounts iframe immediately.
@@ -827,7 +853,7 @@ describe("UserPluginBlock in Preview", () => {
     });
   });
 
-  it("enables both preview and live-preview surfaces on built user FencePlugins regardless of manifest surfaces", () => {
+  it("enables both preview and live-preview surfaces on built user FencePlugins regardless of manifest surfaces", async () => {
     const entry = makePluginEntry({
       manifest: {
         name: "MultiSurface",
@@ -845,25 +871,6 @@ describe("UserPluginBlock in Preview", () => {
     expect(resolveFencePlugin("multi", "live-preview", [fencePlugin])).toBe(fencePlugin);
   });
 });
-
-function EditablePreview({
-  initial,
-  onRewriteNote,
-}: {
-  initial: string;
-  onRewriteNote?: (next: string) => void;
-}) {
-  const [text, setText] = useState(initial);
-  return (
-    <Preview
-      text={text}
-      onRewriteNote={(next) => {
-        onRewriteNote?.(next);
-        setText(next);
-      }}
-    />
-  );
-}
 
 function makeRewritePluginEntry(overrides: Partial<ValidPluginEntry> = {}): ValidPluginEntry {
   return makePluginEntry({
@@ -884,13 +891,13 @@ function makeRewritePluginEntry(overrides: Partial<ValidPluginEntry> = {}): Vali
 }
 
 describe("UserPluginBlock rewrite-own-fence proposals", () => {
-  it("a valid proposal from a rewrite-own-fence plugin saves the spliced note through onRewriteNote", () => {
+  it("a valid proposal from a rewrite-own-fence plugin saves the spliced note through onRewriteNote", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
-    const note = "# Title\n\n```counter\n1\n```\n\nFooter  \n";
+    const text = "# Title\n\n```counter\n1\n```\n\nFooter  \n";
 
-    const { container } = render(<Preview text={note} onRewriteNote={onRewriteNote} />);
+    const { container } = await renderPlugins(text, onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -903,14 +910,14 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteNote).toHaveBeenCalledWith("# Title\n\n```counter\n2\n```\n\nFooter  \n");
   });
 
-  it("preserves leading BOM, CRLF line endings, and only edits its own fence when two fences exist", () => {
+  it("preserves leading BOM, CRLF line endings, and only edits its own fence when two fences exist", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
-    const note =
+    const text =
       "\uFEFF---\r\ntitle: Dual\r\n---\r\n\r\n```counter\r\n1\r\n```\r\n\r\nBetween\r\n\r\n```counter\r\n1\r\n```\r\nAfter  \r\n";
 
-    const { container } = render(<Preview text={note} onRewriteNote={onRewriteNote} />);
+    const { container } = await renderPlugins(text, onRewriteNote);
     const iframes = container.querySelectorAll("iframe");
     expect(iframes).toHaveLength(2);
     const first = attachFakeSandbox(iframes[0]);
@@ -928,14 +935,12 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     );
   });
 
-  it("after a saved proposal, sends update with the new source and rev+1 to the same iframe", () => {
+  it("after a saved proposal, sends update with the new source and rev+1 to the same iframe", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container } = render(
-      <EditablePreview initial={"Intro\n\n```counter\n0\n```\n"} onRewriteNote={onRewriteNote} />,
-    );
+    const { container } = await renderPlugins("Intro\n\n```counter\n0\n```\n", onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -966,14 +971,12 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     });
   });
 
-  it("normalizes non-empty proposals without a trailing newline, supports empty body, and skips no-op proposals", () => {
+  it("normalizes non-empty proposals without a trailing newline, supports empty body, and skips no-op proposals", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container } = render(
-      <EditablePreview initial={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
-    );
+    const { container } = await renderPlugins("```counter\n1\n```\n", onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -1001,12 +1004,10 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     });
   });
 
-  it("preserves CRLF line endings when a proposal lacks a trailing newline", () => {
+  it("preserves CRLF line endings when a proposal lacks a trailing newline", async () => {
     setUserPluginCatalogForTests({ entries: [makeRewritePluginEntry()], loaded: true });
     const onRewriteCrlf = vi.fn();
-    const crlfView = render(
-      <Preview text={"```counter\r\n1\r\n```\r\n"} onRewriteNote={onRewriteCrlf} />,
-    );
+    const crlfView = await renderPlugins("```counter\r\n1\r\n```\r\n", onRewriteCrlf);
     const crlfFrame = crlfView.container.querySelector("iframe")!;
     const crlfSandbox = attachFakeSandbox(crlfFrame);
     fireEvent.load(crlfFrame);
@@ -1015,21 +1016,19 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteCrlf).toHaveBeenCalledWith("```counter\r\n2\r\n```\r\n");
   });
 
-  it("drops proposals with a stale or mismatched rev after the fence is edited", () => {
+  it("drops proposals with a stale or mismatched rev after the fence is edited", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container, rerender } = render(
-      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
-    );
+    const { container, setText } = await renderPlugins("```counter\n1\n```\n", onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
 
     // External edit changes the fence content -> host posts update with rev 1.
-    rerender(<Preview text={"```counter\n99\n```\n"} onRewriteNote={onRewriteNote} />);
+    setText("```counter\n99\n```\n");
     expect(sandbox.posted[1]).toEqual({
       v: PLUGIN_PROTOCOL_VERSION,
       type: "update",
@@ -1048,16 +1047,14 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteNote).toHaveBeenCalledWith("```counter\n100\n```\n");
   });
 
-  it("drops a second proposal against a stale fence snapshot when spliceFence rejects it", () => {
+  it("drops a second proposal against a stale fence snapshot when spliceFence rejects it", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
     const initial = "```counter\n1\n```\n";
 
     // Parent does not update `text` yet (e.g. save still in flight).
-    const { container, rerender } = render(
-      <Preview text={initial} onRewriteNote={onRewriteNote} />,
-    );
+    const { container, setText } = await renderPlugins(initial, onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -1072,18 +1069,19 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteNote).toHaveBeenCalledTimes(1);
 
     // Even after an unrelated re-render with the same text, the accepted rewrite is not forgotten.
-    rerender(<Preview text={initial} onRewriteNote={onRewriteNote} />);
+    setText(initial);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "4\n" });
     expect(onRewriteNote).toHaveBeenCalledTimes(1);
   });
 
-  it("applies a proposal after an edit outside the fence shifted its offsets without changing rev", () => {
+  it("applies a proposal after an edit outside the fence shifted its offsets without changing rev", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container, rerender } = render(
-      <Preview text={"Intro\n\n```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
+    const { container, setText } = await renderPlugins(
+      "Intro\n\n```counter\n1\n```\n",
+      onRewriteNote,
     );
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
@@ -1091,12 +1089,7 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
 
     // Edit above the fence shifts byte offsets while leaving the fence body unchanged.
-    rerender(
-      <Preview
-        text={"Intro edited remotely\n\n```counter\n1\n```\n"}
-        onRewriteNote={onRewriteNote}
-      />,
-    );
+    setText("Intro edited remotely\n\n```counter\n1\n```\n");
     expect(sandbox.posted).toHaveLength(1);
 
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
@@ -1104,14 +1097,12 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteNote).toHaveBeenCalledWith("Intro edited remotely\n\n```counter\n2\n```\n");
   });
 
-  it("drops malformed proposals and proposals from other iframes", () => {
+  it("drops malformed proposals and proposals from other iframes", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container } = render(
-      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
-    );
+    const { container } = await renderPlugins("```counter\n1\n```\n", onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
     fireEvent.load(iframe);
@@ -1149,10 +1140,10 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteNote).not.toHaveBeenCalled();
   });
 
-  it("drops proposals from a read-only note", () => {
+  it("drops proposals from a read-only note", async () => {
     setUserPluginCatalogForTests({ entries: [makeRewritePluginEntry()], loaded: true });
     // Read-only note (no onRewriteNote).
-    const readOnlyView = render(<Preview text={"```counter\n1\n```\n"} />);
+    const readOnlyView = await renderPlugins("```counter\n1\n```\n");
     const roFrame = readOnlyView.container.querySelector("iframe")!;
     const roSandbox = attachFakeSandbox(roFrame);
     fireEvent.load(roFrame);
@@ -1162,7 +1153,7 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(roFrame).not.toHaveAttribute("hidden");
   });
 
-  it("drops proposals from a plugin without the rewrite-own-fence capability", () => {
+  it("drops proposals from a plugin without the rewrite-own-fence capability", async () => {
     const sourceOnly = makeRewritePluginEntry({
       hash: HASH_C,
       manifest: {
@@ -1176,9 +1167,7 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     });
     setUserPluginCatalogForTests({ entries: [sourceOnly], loaded: true });
     const onRewriteSourceOnly = vi.fn();
-    const soView = render(
-      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteSourceOnly} />,
-    );
+    const soView = await renderPlugins("```counter\n1\n```\n", onRewriteSourceOnly);
     const soFrame = soView.container.querySelector("iframe")!;
     const soSandbox = attachFakeSandbox(soFrame);
     fireEvent.load(soFrame);
@@ -1187,7 +1176,7 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     expect(onRewriteSourceOnly).not.toHaveBeenCalled();
   });
 
-  it("drops proposals for fences that cannot be spliced (indented, blockquote, list, unclosed)", () => {
+  it("drops proposals for fences that cannot be spliced (indented, blockquote, list, unclosed)", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
@@ -1195,12 +1184,11 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
       "  ```counter\n  1\n  ```\n",
       "> ```counter\n> 1\n> ```\n",
       "- ```counter\n  1\n  ```\n",
-      "```counter\n1\n",
     ];
 
-    for (const note of unspliceableNotes) {
+    for (const text of unspliceableNotes) {
       const onRewriteNote = vi.fn();
-      const { container, unmount } = render(<Preview text={note} onRewriteNote={onRewriteNote} />);
+      const { container, unmount } = await renderPlugins(text, onRewriteNote);
       const iframe = container.querySelector("iframe")!;
       const sandbox = attachFakeSandbox(iframe);
       fireEvent.load(iframe);
@@ -1209,16 +1197,18 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
       expect(onRewriteNote).not.toHaveBeenCalled();
       unmount();
     }
+
+    // An unclosed fence stays source in the editor: no plugin runs, so nothing can propose.
+    const unclosed = await renderPlugins("```counter\n1\n", vi.fn());
+    expect(unclosed.container.querySelector("iframe")).toBeNull();
   });
 
-  it("drops proposals sent before init or after a sandbox error", () => {
+  it("drops proposals sent before init or after a sandbox error", async () => {
     const entry = makeRewritePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
     const onRewriteNote = vi.fn();
 
-    const { container } = render(
-      <Preview text={"```counter\n1\n```\n"} onRewriteNote={onRewriteNote} />,
-    );
+    const { container, note } = await renderPlugins("```counter\n1\n```\n", onRewriteNote);
     const iframe = container.querySelector("iframe")!;
     const sandbox = attachFakeSandbox(iframe);
 
@@ -1230,7 +1220,7 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
     fireEvent.load(iframe);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "error", message: "boom" });
-    expect(screen.getByRole("alert")).toHaveTextContent("boom");
+    expect(note.getByRole("alert")).toHaveTextContent("boom");
 
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "propose", rev: 0, body: "2\n" });
     expect(onRewriteNote).not.toHaveBeenCalled();

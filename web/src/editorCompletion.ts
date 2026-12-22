@@ -370,7 +370,6 @@ class CompletionPopup implements PluginValue {
       this.dom.hidden = true;
       this.dom.replaceChildren();
       content.removeAttribute("aria-activedescendant");
-      content.setAttribute("aria-expanded", "false");
       this.templatesRequested = false;
       return;
     }
@@ -387,7 +386,6 @@ class CompletionPopup implements PluginValue {
       this.dom.hidden = true;
       this.dom.replaceChildren();
       content.removeAttribute("aria-activedescendant");
-      content.setAttribute("aria-expanded", "false");
       return;
     }
     this.dom.setAttribute(
@@ -416,7 +414,6 @@ class CompletionPopup implements PluginValue {
       }),
     );
     this.dom.hidden = false;
-    content.setAttribute("aria-expanded", "true");
     content.setAttribute("aria-activedescendant", `${this.dom.id}-${active.selected}`);
     this.dom.children[active.selected]?.scrollIntoView?.({ block: "nearest" });
     this.view.requestMeasure({

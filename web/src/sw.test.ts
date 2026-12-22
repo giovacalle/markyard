@@ -180,7 +180,7 @@ describe("collectPrecacheUrls", () => {
     "assets/vendor-b.js": chunk(false, [], [], ["assets/logo-c.svg"]),
     "assets/index-a.css": { type: "asset" },
     "assets/logo-c.svg": { type: "asset" },
-    // Lazy, but needed to read and edit cached notes offline right after a deploy.
+    // Lazy, but needed to open cached notes offline right after a deploy.
     "assets/Editor-d.js": chunk(
       false,
       ["assets/vendor-b.js", "assets/codemirror-h.js"],
@@ -189,16 +189,7 @@ describe("collectPrecacheUrls", () => {
       `${SRC}/components/Editor.tsx`,
     ),
     "assets/codemirror-h.js": chunk(false),
-    "assets/Preview-i.js": chunk(
-      false,
-      ["assets/markdown-j.js"],
-      ["assets/Preview-i.css"],
-      [],
-      `${SRC}/components/Preview.tsx`,
-    ),
-    "assets/markdown-j.js": chunk(false),
-    "assets/Preview-i.css": { type: "asset" },
-    // Reached only through import() from those chunks: cached by the fetch handler on first use.
+    // Reached only through import() from that chunk: cached by the fetch handler on first use.
     "assets/ConflictMerge-e.js": chunk(
       false,
       ["assets/codemirror-h.js"],
@@ -207,21 +198,20 @@ describe("collectPrecacheUrls", () => {
       `${SRC}/components/ConflictMerge.tsx`,
     ),
     "assets/mermaidRender-f.js": chunk(false, [], [], [], `${SRC}/mermaidRender.ts`),
-    "assets/mathPlugins-g.js": chunk(
+    "assets/editorKatex-g.js": chunk(
       false,
       [],
-      ["assets/mathPlugins-g.css"],
+      ["assets/editorKatex-g.css"],
       ["assets/KaTeX_Main.woff2"],
-      `${SRC}/mathPlugins.ts`,
+      `${SRC}/editorKatex.ts`,
     ),
-    "assets/mathPlugins-g.css": { type: "asset" },
+    "assets/editorKatex-g.css": { type: "asset" },
     "assets/KaTeX_Main.woff2": { type: "asset" },
-    "assets/highlightPlugin-k.js": chunk(false, [], [], [], `${SRC}/highlightPlugin.ts`),
     "assets/richHtml-l.js": chunk(false, [], [], [], `${SRC}/richHtml.ts`),
     "assets/index-a.js.map": { type: "asset" },
   };
 
-  it("precaches the shell, entry chunks, sandbox runtime, and the Editor and Preview chunks with their static deps", () => {
+  it("precaches the shell, entry chunks, sandbox runtime, and the Editor chunk with its static deps", () => {
     expect(STATIC_SHELL_URLS).toContain("/");
     expect(STATIC_SHELL_URLS).not.toContain("/index.html");
     expect(STATIC_SHELL_URLS).toContain("/plugin-sandbox/");
@@ -230,28 +220,25 @@ describe("collectPrecacheUrls", () => {
       [
         ...STATIC_SHELL_URLS,
         "/assets/Editor-d.js",
-        "/assets/Preview-i.css",
-        "/assets/Preview-i.js",
         "/assets/codemirror-h.js",
         "/assets/index-a.css",
         "/assets/index-a.js",
         "/assets/logo-c.svg",
-        "/assets/markdown-j.js",
         "/assets/plugin-sandbox-a1b2c3d4.js",
         "/assets/vendor-b.js",
       ].sort(),
     );
   });
 
-  it("leaves Mermaid, KaTeX, highlighting, the merge view and rich copy out of the precache", () => {
+  it("leaves Mermaid, KaTeX, the merge view and rich copy out of the precache", () => {
     const urls = collectPrecacheUrls(bundle).join("\n");
-    expect(urls).not.toMatch(/mermaid|mathPlugins|KaTeX|highlightPlugin|ConflictMerge|richHtml/);
+    expect(urls).not.toMatch(/mermaid|editorKatex|KaTeX|ConflictMerge|richHtml/);
   });
 
-  it("fails the build when the Editor, Preview, or sandbox runtime asset cannot be found", () => {
-    const withoutPreview = { ...bundle };
-    delete withoutPreview["assets/Preview-i.js"];
-    expect(() => collectPrecacheUrls(withoutPreview)).toThrow(/Preview/);
+  it("fails the build when the Editor or sandbox runtime asset cannot be found", () => {
+    const withoutEditor = { ...bundle };
+    delete withoutEditor["assets/Editor-d.js"];
+    expect(() => collectPrecacheUrls(withoutEditor)).toThrow(/Editor/);
 
     const withoutSandboxRuntime = { ...bundle };
     delete withoutSandboxRuntime["assets/plugin-sandbox-a1b2c3d4.js"];

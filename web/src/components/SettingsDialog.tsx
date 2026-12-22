@@ -45,7 +45,6 @@ import {
 } from "../pluginCatalog";
 import {
   DEFAULT_SETTINGS,
-  type DefaultMode,
   getSettings,
   type LayoutPreference,
   MAX_APPROVED_PLUGINS,
@@ -507,11 +506,6 @@ const LAYOUTS: readonly { value: LayoutPreference; label: string }[] = [
   { value: "borderless", label: "Borderless" },
 ];
 
-const MODES: readonly { value: DefaultMode; label: string }[] = [
-  { value: "preview", label: "Preview" },
-  { value: "edit", label: "Edit" },
-];
-
 const VIEW_TOGGLES: readonly { key: ViewPrefKey; label: string; description: string }[] = [
   {
     key: "readOnly",
@@ -853,12 +847,6 @@ function SettingsBody({
 
   const editorControls = (
     <>
-      <Segmented
-        label="Default mode"
-        value={settings.defaultMode}
-        options={MODES}
-        onChange={(defaultMode) => updateSettings({ defaultMode })}
-      />
       <SwitchRow
         label="URL link previews"
         description="Hover cards and bookmark cards for web links."

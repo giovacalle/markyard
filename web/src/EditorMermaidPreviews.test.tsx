@@ -106,7 +106,21 @@ describe("Editor inline Mermaid previews", () => {
     expect(lines).toContain("  A-->B");
   });
 
-  it("shows the Preview error alert when Mermaid fails to render", async () => {
+  it("resolves the fence language case-insensitively", async () => {
+    const doc = "intro\n\n```MERMAID\ngraph TD\n```\n\nafter\n";
+    const { getByTestId } = render(<Editor initialText={doc} onChange={vi.fn()} />);
+    const { view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      view.dispatch({ selection: EditorSelection.cursor(0) });
+    });
+    const diagram = await waitFor(() =>
+      within(view.dom).getByRole("img", { name: "Mermaid diagram" }),
+    );
+    await waitFor(() => expect(diagram).toHaveAttribute("data-rendered", "graph TD"));
+  });
+
+  it("shows the error alert when Mermaid fails to render", async () => {
     renderMermaidInto.mockRejectedValueOnce(new Error("Parse error on line 1"));
     const doc = "intro\n\n```mermaid\nnot a diagram\n```\n\nafter\n";
     const { getByTestId } = render(<Editor initialText={doc} onChange={vi.fn()} />);

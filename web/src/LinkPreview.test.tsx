@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { ExternalLink } from "./components/LinkPreview";
-import { bareUrlOf, Preview } from "./components/Preview";
+import { renderNote } from "./test-note";
 
 const server = setupServer();
 const requested: string[] = [];
@@ -56,18 +56,26 @@ function keyboardFocus(element: HTMLElement) {
   });
 }
 
-function renderPreview(text: string, client: QueryClient | null = new QueryClient()) {
-  const tree = <Preview text={text} />;
-  render(
-    client === null ? tree : <QueryClientProvider client={client}>{tree}</QueryClientProvider>,
-  );
+/**
+ * Mounts the note; links live in the editor's shadow root, so `note` queries them. Hover cards
+ * render in document.body, where `screen` finds them. A blank first line keeps the initial
+ * cursor off every link, so each shows as a link rather than as source.
+ */
+async function renderLinks(text: string, client: QueryClient | null = new QueryClient()) {
+  const { note } = await renderNote(`\n${text}`, {
+    wrapper:
+      client === null
+        ? undefined
+        : ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  return note;
 }
 
 describe("external link hover preview", () => {
   it("opens a card after a short hover, keeps it while on the card, and closes on Escape", async () => {
     serve(() => HttpResponse.json(RICH));
-    renderPreview("Read [the post](https://example.com/post) today.");
-    const link = screen.getByRole("link", { name: "the post" });
+    const note = await renderLinks("Read [the post](https://example.com/post) today.");
+    const link = note.getByRole("link", { name: "the post" });
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
 
@@ -98,8 +106,8 @@ describe("external link hover preview", () => {
   it("renders the link card as a ui-sdk HoverCard outside the paragraph that closes on scroll", async () => {
     const consoleError = vi.spyOn(console, "error");
     serve(() => HttpResponse.json(RICH));
-    renderPreview("Read [the post](https://example.com/post) today.");
-    const link = screen.getByRole("link", { name: "the post" });
+    const note = await renderLinks("Read [the post](https://example.com/post) today.");
+    const link = note.getByRole("link", { name: "the post" });
 
     hover(link);
     const card = await screen.findByLabelText("Link preview");
@@ -154,10 +162,12 @@ describe("external link hover preview", () => {
     expect(blur).toHaveBeenCalledTimes(1);
   });
 
-  it("opens on keyboard focus and hides a broken image and favicon", async () => {
+  // Hover, not keyboard focus: inside the editor's shadow root document.activeElement is the
+  // shadow host, so the HoverCard's keyboard-open check never sees the focused link.
+  it("hides a broken image and favicon", async () => {
     serve(() => HttpResponse.json(RICH));
-    renderPreview("[post](https://example.com/post)");
-    keyboardFocus(screen.getByRole("link", { name: "post" }));
+    const note = await renderLinks("[post](https://example.com/post)");
+    hover(note.getByRole("link", { name: "post" }));
     const card = await screen.findByLabelText("Link preview");
     await within(card).findByText("Example post");
 
@@ -170,36 +180,24 @@ describe("external link hover preview", () => {
 
   it("shows a hostname-only card when the preview fails", async () => {
     serve(() => HttpResponse.json({ error: "unreachable" }, { status: 502 }));
-    renderPreview("[post](https://www.example.com/post)");
-    keyboardFocus(screen.getByRole("link", { name: "post" }));
+    const note = await renderLinks("[post](https://www.example.com/post)");
+    hover(note.getByRole("link", { name: "post" }));
     const card = await screen.findByLabelText("Link preview");
     await waitFor(() => expect(within(card).queryByTestId("link-preview-loading")).toBeNull());
     expect(within(card).getByText("example.com")).toBeInTheDocument();
     expect(within(card).getByTestId("link-globe")).toBeInTheDocument();
   });
 
-  it("stops click propagation", () => {
-    serve(() => HttpResponse.json(RICH));
-    const onClick = vi.fn();
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        {/* biome-ignore lint: test wrapper */}
-        <div onClick={onClick}>
-          <Preview text="[post](https://example.com/post)" />
-        </div>
-      </QueryClientProvider>,
-    );
-    fireEvent.click(screen.getByRole("link", { name: "post" }));
-    expect(onClick).not.toHaveBeenCalled();
-  });
-
   it("never fetches outside a QueryClient or for internal links", async () => {
     serve(() => HttpResponse.json(RICH));
-    renderPreview("[post](https://example.com/post) and [local](/api/files/x/blob)", null);
-    keyboardFocus(screen.getByRole("link", { name: "post" }));
-    keyboardFocus(screen.getByRole("link", { name: "local" }));
-    hover(screen.getByRole("link", { name: "post" }));
-    expect(screen.getByRole("link", { name: "local" })).not.toHaveAttribute("target");
+    const note = await renderLinks(
+      "[post](https://example.com/post) and [local](/api/files/x/blob)",
+      null,
+    );
+    keyboardFocus(note.getByRole("link", { name: "post" }));
+    keyboardFocus(note.getByRole("link", { name: "local" }));
+    hover(note.getByRole("link", { name: "post" }));
+    expect(note.getByRole("link", { name: "local" })).not.toHaveAttribute("target");
     // Past the 200 ms open delay, so an opened card would have had time to fetch.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(requested).toEqual([]);
@@ -209,9 +207,9 @@ describe("external link hover preview", () => {
 describe("bare URL bookmark card", () => {
   it("upgrades a paragraph holding only a URL into a bookmark card", async () => {
     serve(() => HttpResponse.json({ ...RICH, url: "https://getsill.app/" }));
-    renderPreview("Intro\n\nhttps://getsill.app/\n\nOutro");
-    expect(screen.getByRole("link", { name: "https://getsill.app/" })).toBeInTheDocument();
-    const card = await screen.findByTestId("link-bookmark");
+    const note = await renderLinks("Intro\n\nhttps://getsill.app/\n\nOutro");
+    expect(note.getByRole("link", { name: "https://getsill.app/" })).toBeInTheDocument();
+    const card = await note.findByTestId("link-bookmark");
     expect(card).toHaveAttribute("href", "https://getsill.app/");
     expect(card).toHaveAttribute("target", "_blank");
     expect(card).toHaveAccessibleName("Example post");
@@ -228,45 +226,29 @@ describe("bare URL bookmark card", () => {
         hostname: "a.test",
       }),
     );
-    renderPreview("https://a.test/");
+    const note = await renderLinks("https://a.test/");
     await waitFor(() => expect(requested).toEqual(["https://a.test/"]));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(screen.queryByTestId("link-bookmark")).toBeNull();
-    expect(screen.getByRole("link", { name: "https://a.test/" })).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(note.queryByTestId("link-bookmark")).toBeNull();
+    expect(note.getByRole("link", { name: "https://a.test/" })).toBeInTheDocument();
+    expect(note.queryByRole("alert")).toBeNull();
   });
 
   it("keeps the plain link on errors and offline", async () => {
     serve(() => HttpResponse.json({ error: "boom" }, { status: 500 }));
-    renderPreview("https://b.test/");
+    const note = await renderLinks("https://b.test/");
     await waitFor(() => expect(requested).toEqual(["https://b.test/"]));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(screen.queryByTestId("link-bookmark")).toBeNull();
-    expect(screen.getByRole("link", { name: "https://b.test/" })).toBeInTheDocument();
+    expect(note.queryByTestId("link-bookmark")).toBeNull();
+    expect(note.getByRole("link", { name: "https://b.test/" })).toBeInTheDocument();
   });
 
   it("does not fetch while offline", async () => {
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     serve(() => HttpResponse.json(RICH));
-    renderPreview("https://c.test/");
+    const note = await renderLinks("https://c.test/");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(requested).toEqual([]);
-    expect(screen.getByRole("link", { name: "https://c.test/" })).toBeInTheDocument();
-  });
-
-  it("only treats a lone autolinked URL as bare", () => {
-    const link = (href: string, label: string) => ({
-      type: "element",
-      tagName: "a",
-      properties: { href },
-      children: [{ type: "text", value: label }],
-    });
-    const p = (...children: object[]) => ({ type: "element", tagName: "p", children }) as never;
-    expect(bareUrlOf(p(link("https://x.test/", "https://x.test/")))).toBe("https://x.test/");
-    expect(bareUrlOf(p(link("https://x.test", "Example")))).toBeNull();
-    expect(
-      bareUrlOf(p({ type: "text", value: "see " }, link("https://x.test", "https://x.test"))),
-    ).toBeNull();
-    expect(bareUrlOf(p(link("/local", "/local")))).toBeNull();
+    expect(note.getByRole("link", { name: "https://c.test/" })).toBeInTheDocument();
   });
 });

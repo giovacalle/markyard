@@ -207,7 +207,7 @@ describe("access-code sign-in", () => {
     );
     render(<App />);
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const view = await getEditorView(editor);

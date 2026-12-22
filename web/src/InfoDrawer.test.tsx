@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-p
 import { App } from "./App";
 import { resetSettings, updateSettings } from "./settings";
 import { getViewPrefs, setViewPref, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
+import { findNoteHeading, parseNote } from "./test-editor";
 
 const server = setupServer();
 
@@ -71,7 +72,7 @@ function openNote(text = NOTE, sessionOverride: Record<string, unknown> = {}) {
     ),
   );
   render(<App />);
-  return screen.findByRole("region", { name: "Preview" });
+  return screen.findByRole("region", { name: "Editor" });
 }
 
 function mockNarrowViewport(narrow: boolean) {
@@ -122,7 +123,7 @@ async function runPaletteCommand(name: RegExp) {
 
 describe("Info Drawer", () => {
   it("opens from the header and shows the outline, stats and frontmatter properties", async () => {
-    const scrolled = mockScrollIntoView();
+    mockScrollIntoView();
     const preview = await openNote();
     const toggle = await within(preview).findByRole("button", { name: "Document info" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -151,9 +152,11 @@ describe("Info Drawer", () => {
     );
     expect(within(properties).getByText("tags").nextElementSibling).toHaveTextContent("work, q4");
 
-    const tasksHeading = await within(preview).findByRole("heading", { name: "Tasks" });
+    // The jump moves the editor cursor to the heading's line (frontmatter lines excluded).
+    const view = await findNoteHeading(preview, "Tasks");
     fireEvent.click(within(outline).getByRole("button", { name: "Tasks" }));
-    expect(scrolled.at(-1)).toBe(tasksHeading);
+    expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe("## Tasks");
+    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(5);
     // Docked on desktop: the drawer stays open after a jump.
     expect(screen.getByRole("complementary", { name: "Document info" })).toBeInTheDocument();
   });
@@ -305,25 +308,27 @@ function editorViewIn(region: HTMLElement): EditorView {
 }
 
 describe("Read-only lock", () => {
-  it("opens a read-only editor on click, blocks task toggles, shows a lock badge, and persists", async () => {
-    const preview = await openNote();
-    const lock = await within(preview).findByRole("button", { name: "Read-only mode" });
+  it("locks the editor read-only, blocks task toggles, shows a lock badge, and persists", async () => {
+    const editor = await openNote();
+    const view = await vi.waitFor(() => editorViewIn(editor));
+    parseNote(view);
+    const lock = await within(editor).findByRole("button", { name: "Read-only mode" });
     expect(lock).toHaveAttribute("aria-pressed", "false");
     expect(lock).toHaveAttribute("data-slot", "toggle");
-    expect(await within(preview).findByRole("checkbox", { name: "build it" })).toBeEnabled();
+    const tasks = () => view.contentDOM.querySelectorAll<HTMLInputElement>("input.cm-md-task");
+    await vi.waitFor(() => expect(tasks()).toHaveLength(2));
+    expect(tasks()[1].disabled).toBe(false);
 
     fireEvent.click(lock);
     expect(lock).toHaveAttribute("aria-pressed", "true");
-    expect(within(preview).getByText("Read-only")).toBeInTheDocument();
+    expect(within(editor).getByText("Read-only")).toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "{}").readOnly).toBe(true);
-    expect(within(preview).getByRole("checkbox", { name: "build it" })).toBeDisabled();
-
-    fireEvent.click(within(preview).getByTestId("editor-canvas"));
-    const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await vi.waitFor(() => editorViewIn(editor));
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
+    expect(editorViewIn(editor)).toBe(view);
     expect(view.state.readOnly).toBe(true);
-    const task = view.contentDOM.querySelector<HTMLInputElement>("input.cm-md-task");
-    expect(task?.disabled).toBe(true);
+    expect(tasks()[1].disabled).toBe(true);
+    fireEvent.click(tasks()[1]);
+    expect(view.state.doc.toString()).toContain("- [ ] build it");
 
     fireEvent.click(within(editor).getByRole("button", { name: "Read-only mode" }));
     expect(view.state.readOnly).toBe(false);
@@ -332,10 +337,8 @@ describe("Read-only lock", () => {
     );
   });
 
-  it("keeps the editor, read-only, when locked from the command palette while editing", async () => {
-    const preview = await openNote();
-    fireEvent.click(await within(preview).findByTestId("editor-canvas"));
-    const editor = await screen.findByRole("region", { name: "Editor" });
+  it("keeps the editor, read-only, when locked from the command palette", async () => {
+    const editor = await openNote();
     const view = await vi.waitFor(() => editorViewIn(editor));
 
     await runPaletteCommand(/Toggle Read-Only Mode/);
@@ -345,10 +348,11 @@ describe("Read-only lock", () => {
     expect(view.state.readOnly).toBe(true);
   });
 
-  it("opens notes in Preview when the lock was left on", async () => {
+  it("opens notes in a read-only editor when the lock was left on", async () => {
     setViewPref("readOnly", true);
-    const preview = await openNote();
-    expect(await within(preview).findByText("Read-only")).toBeInTheDocument();
+    const editor = await openNote();
+    expect(await within(editor).findByText("Read-only")).toBeInTheDocument();
+    expect((await vi.waitFor(() => editorViewIn(editor))).state.readOnly).toBe(true);
   });
 });
 
@@ -601,7 +605,7 @@ describe("Info Drawer attachments", () => {
 
     // Return to the note and open the Document info sidebar.
     fireEvent.click(screen.getByRole("treeitem", { name: /plan\.md/ }));
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByRole("button", { name: "Document info" }));
     const drawer = screen.getByRole("complementary", { name: "Document info" });
     const section = within(drawer).getByRole("region", { name: "Attachments" });
@@ -661,7 +665,7 @@ describe("Info Drawer attachments", () => {
     await screen.findByRole("list", { name: "Attachment list" });
 
     fireEvent.click(screen.getByRole("treeitem", { name: /plan\.md/ }));
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByRole("button", { name: "Document info" }));
     const drawer = screen.getByRole("complementary", { name: "Document info" });
     const section = within(drawer).getByRole("region", { name: "Attachments" });

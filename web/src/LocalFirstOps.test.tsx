@@ -6,7 +6,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
-import { preloadEditor, preloadPreview } from "./components/DocumentView";
+import { preloadEditor } from "./components/DocumentView";
 import {
   clearLocalCache,
   enqueueOrCoalesceOp,
@@ -22,12 +22,13 @@ import {
 } from "./localCache";
 import { isLocalId } from "./localIds";
 import { updateSettings } from "./settings";
+import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
 
 beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
-  await Promise.all([preloadPreview(), preloadEditor()]);
+  await preloadEditor();
 });
 
 afterEach(async () => {
@@ -101,7 +102,7 @@ async function getEditorView(region: HTMLElement): Promise<EditorView> {
 }
 
 async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Preview" });
+  const preview = await screen.findByRole("region", { name: "Editor" });
   const canvas = await within(preview).findByTestId("editor-canvas");
   fireEvent.click(canvas);
   return screen.findByRole("region", { name: "Editor" });
@@ -286,10 +287,8 @@ describe("local-first structural vault operations (App integration)", () => {
 
     render(<App />);
 
-    const reloadedPreview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(reloadedPreview).findByRole("heading", { level: 3, name: "Offline draft" }),
-    ).toBeInTheDocument();
+    const reloadedPreview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(reloadedPreview, "Offline draft");
     expect(await within(reloadedPreview).findByText("Saved locally")).toBeInTheDocument();
 
     // Enter Edit mode and verify VersionHistoryDialog on a local: note shows the friendly message
@@ -510,8 +509,8 @@ describe("local-first structural vault operations (App integration)", () => {
     setOnline(false);
     mockNetworkOffline();
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Alpha");
 
     // Op 1: Rename alpha.md -> renamed.md.
     fireEvent.click(within(preview).getByRole("button", { name: "alpha.md" }));
@@ -575,7 +574,7 @@ describe("local-first structural vault operations (App integration)", () => {
     mockNetworkOffline();
 
     render(<App />);
-    expect(await screen.findByRole("region", { name: "Preview" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Editor" })).toBeInTheDocument();
     expect(screen.queryByText("trash-me.md")).not.toBeInTheDocument();
     expect(await readAllPendingOps()).toHaveLength(3);
 
@@ -801,8 +800,8 @@ describe("local-first structural vault operations (App integration)", () => {
 
     render(<App />);
     fireEvent.click(await screen.findByText("alpha.md"));
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await within(preview).findByRole("heading", { level: 3, name: "Alpha" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Alpha");
 
     // Rename offline to a name that will collide on Drive.
     setOnline(false);
@@ -890,7 +889,7 @@ describe("local-first structural vault operations (App integration)", () => {
     // Rename inline to "resolved.md": folds into create_file and auto-syncs cleanly!
     const region =
       screen.queryByRole("region", { name: "Editor" }) ??
-      screen.getByRole("region", { name: "Preview" });
+      screen.getByRole("region", { name: "Editor" });
     fireEvent.click(within(region).getByRole("button", { name: "clash.md" }));
     const input = within(region).getByRole("textbox", { name: "File name" });
     fireEvent.change(input, { target: { value: "resolved" } });

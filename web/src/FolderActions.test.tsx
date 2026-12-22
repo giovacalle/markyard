@@ -13,6 +13,7 @@ import { getOpenFileId } from "./openDocument";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 import { readExpandedFolders, writeExpandedFolders } from "./treeExpanded";
+import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
 
@@ -179,7 +180,7 @@ describe("folder actions popover and dialogs", () => {
     // Expand Projects and open spec.md inside it.
     fireEvent.click(await screen.findByText("Projects"));
     fireEvent.click(await screen.findByText("spec.md"));
-    expect(await screen.findByRole("heading", { name: "Spec" })).toBeInTheDocument();
+    await findNoteHeading(document.body, "Spec");
 
     // Open folder popover -> Delete -> Cancel keeps everything intact.
     fireEvent.click(screen.getByRole("button", { name: "Actions for Projects" }));

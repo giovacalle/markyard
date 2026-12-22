@@ -179,7 +179,7 @@ describe("reveal the open note in the file tree", () => {
     fireEvent.click(within(driveNotes).getByText("drive-notes"));
     const deep = await screen.findByRole("treeitem", { name: /deep\.md/ });
     fireEvent.click(within(deep).getByText("deep.md"));
-    const docRegion = await screen.findByRole("region", { name: "Preview" });
+    const docRegion = await screen.findByRole("region", { name: "Editor" });
     // Collapse both folders after opening the note: the plain reveal does not undo that.
     fireEvent.click(within(driveNotes).getByText("drive-notes"));
     fireEvent.click(within(projects).getByText("Projects"));
@@ -209,7 +209,7 @@ describe("reveal the open note in the file tree", () => {
     fireEvent.click(within(driveNotes).getByText("drive-notes"));
     const deep = await screen.findByRole("treeitem", { name: /deep\.md/ });
     fireEvent.click(within(deep).getByText("deep.md"));
-    const docRegion = await screen.findByRole("region", { name: "Preview" });
+    const docRegion = await screen.findByRole("region", { name: "Editor" });
 
     fireEvent.click(within(sidebar).getByRole("button", { name: "Collapse sidebar" }));
     expect(sidebar).toHaveAttribute("hidden");
@@ -226,7 +226,7 @@ describe("reveal the open note in the file tree", () => {
     render(<App />);
     const top = await screen.findByRole("treeitem", { name: /top\.md/ });
     fireEvent.click(within(top).getByText("top.md"));
-    await screen.findByRole("region", { name: "Preview" });
+    await screen.findByRole("region", { name: "Editor" });
     expect(top).toHaveAttribute("aria-selected", "true");
     expect(scrolled).not.toContain(top);
   });

@@ -7,12 +7,13 @@ import type { ComponentProps } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
-import { Preview } from "./components/Preview";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getCustomCssSheet, resetCustomCssForTests } from "./customCss";
 import { getSettings, resetSettings, updateSettings } from "./settings";
 import { resetUserPluginsForTests } from "./userPlugins";
 import { getViewPrefs } from "./viewPrefs";
+import { findNoteHeading } from "./test-editor";
+import { renderNote } from "./test-note";
 
 const server = setupServer();
 let linkPreviewRequests = 0;
@@ -129,7 +130,6 @@ const SECTION_CONTROLS: Record<string, ((dialog: HTMLElement) => HTMLElement | n
     (d) => within(d).queryByTestId("settings-custom-css-status"),
   ],
   Editor: [
-    (d) => within(d).queryByRole("radiogroup", { name: "Default mode" }),
     (d) => within(d).queryByRole("switch", { name: "URL link previews" }),
     (d) => within(d).queryByRole("switch", { name: "Read-only mode" }),
     (d) => within(d).queryByRole("switch", { name: "Focus mode" }),
@@ -462,7 +462,7 @@ describe("Settings dialog", () => {
     expect(daily).toHaveValue("");
   });
 
-  it("toggles theme, default mode, link previews and view modes", async () => {
+  it("toggles theme, link previews and view modes, with no default mode setting", async () => {
     vault();
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
@@ -485,13 +485,8 @@ describe("Settings dialog", () => {
     expect(document.documentElement.dataset.layout).toBeUndefined();
 
     showSection(dialog, "Editor");
-    const mode = within(dialog).getByRole("radiogroup", { name: "Default mode" });
-    expect(within(mode).getByRole("radio", { name: "Preview" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-    fireEvent.click(within(mode).getByRole("radio", { name: "Edit" }));
-    expect(getSettings().defaultMode).toBe("edit");
+    // The editor is the only note view: there is no default mode to choose.
+    expect(within(dialog).queryByRole("radiogroup", { name: "Default mode" })).toBeNull();
 
     showSection(dialog, "Vault");
     const showAttachments = within(dialog).getByRole("switch", {
@@ -522,8 +517,8 @@ describe("Settings dialog", () => {
     expect(getViewPrefs().readOnly).toBe(true);
   });
 
-  it("opens notes in the default mode chosen in Settings", async () => {
-    updateSettings({ defaultMode: "edit" });
+  it("ignores a stored legacy defaultMode and opens notes in the editor", async () => {
+    updateSettings({ defaultMode: "preview" });
     vault();
     render(<App />);
     fireEvent.click(await screen.findByRole("treeitem", { name: /a\.md/ }));
@@ -842,21 +837,25 @@ describe("link previews setting", () => {
       ),
     );
     updateSettings({ linkPreviewsEnabled: false });
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <Preview text={"Read [the post](https://example.com/post).\n\nhttps://example.com/bare"} />
-      </QueryClientProvider>,
+    // A blank first line keeps the initial cursor off both links.
+    const { note } = await renderNote(
+      "\nRead [the post](https://example.com/post).\n\nhttps://example.com/bare",
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+        ),
+      },
     );
 
-    const link = screen.getByRole("link", { name: "the post" });
+    const link = note.getByRole("link", { name: "the post" });
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     fireEvent.mouseEnter(link);
     fireEvent.focus(link);
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(screen.queryByRole("tooltip")).toBeNull();
-    expect(screen.getByRole("link", { name: "https://example.com/bare" })).toBeInTheDocument();
-    expect(screen.queryByTestId("link-bookmark")).toBeNull();
+    expect(note.getByRole("link", { name: "https://example.com/bare" })).toBeInTheDocument();
+    expect(note.queryByTestId("link-bookmark")).toBeNull();
     expect(linkPreviewRequests).toBe(0);
   });
 });
@@ -916,10 +915,8 @@ describe("daily notes folder", () => {
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">today" } });
     fireEvent.click(within(palette).getByRole("option", { name: /Today's note/ }));
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(preview).findByRole("heading", { name: "Already here" }),
-    ).toBeInTheDocument();
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Already here");
     expect(new URLSearchParams(location.search).get("file")).toBe("today-id");
   });
 
@@ -989,10 +986,8 @@ describe("daily notes folder", () => {
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">today" } });
     fireEvent.click(within(palette).getByRole("option", { name: /Today's note/ }));
 
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    expect(
-      await within(preview).findByRole("heading", { name: "Nested daily" }),
-    ).toBeInTheDocument();
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Nested daily");
     expect(new URLSearchParams(location.search).get("file")).toBe("today-nested");
   });
 });
@@ -1676,7 +1671,7 @@ describe("Settings Plugins section", () => {
     // Open chart.md in the tree, switch to Edit mode, change the JS block, and save with Cmd+S.
     fireEvent.click(await screen.findByRole("treeitem", { name: /_plugins/ }));
     fireEvent.click(await screen.findByRole("treeitem", { name: /chart\.md/ }));
-    const preview = await screen.findByRole("region", { name: "Preview" });
+    const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
     const view = await vi.waitFor(() => {

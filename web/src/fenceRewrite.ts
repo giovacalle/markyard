@@ -1,10 +1,3 @@
-/** A fence as seen when it was rendered: raw-text offsets (opening to closing line) and its bytes. */
-export interface FenceSnapshot {
-  start: number;
-  end: number;
-  text: string;
-}
-
 const OPENING = /^(`{3,}|~{3,})[^\r\n]*\r?\n/;
 
 /**
@@ -32,17 +25,4 @@ export function fenceBodyRange(
     return null;
   }
   return { start: start + opening[0].length, end: start + closingStart };
-}
-
-/**
- * Replaces the body of `fence` in `text` with `nextSource` and returns the whole note, or `null`
- * when the fence changed since `fence` was taken (stale), cannot be spliced byte-exactly, or
- * `nextSource` would leave the closing fence line joined to the last body line.
- */
-export function spliceFence(text: string, fence: FenceSnapshot, nextSource: string): string | null {
-  if (text.slice(fence.start, fence.end) !== fence.text) return null;
-  if (nextSource !== "" && !nextSource.endsWith("\n")) return null;
-  const body = fenceBodyRange(text, fence.start, fence.end);
-  if (body === null) return null;
-  return text.slice(0, body.start) + nextSource + text.slice(body.end);
 }

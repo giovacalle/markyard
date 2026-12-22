@@ -6,7 +6,7 @@ import { setupServer } from "msw/node";
 import type { ReactNode } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { preloadEditor, preloadPreview } from "./components/DocumentView";
+import { preloadEditor } from "./components/DocumentView";
 import {
   AttachmentsMoveNotices,
   dismissAttachmentsMoveNotices,
@@ -22,12 +22,13 @@ import { useMoveNode } from "./moveItem";
 import { OpsQueue } from "./opsQueue";
 import { updateSettings } from "./settings";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
+import { findNoteImage } from "./test-editor";
 
 const server = setupServer();
 
 beforeAll(async () => {
   server.listen({ onUnhandledFrame: "error" });
-  await Promise.all([preloadPreview(), preloadEditor()]);
+  await preloadEditor();
 });
 
 afterEach(() => {
@@ -301,7 +302,7 @@ describe("moving notes and folders", () => {
     const patches = vault();
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    await screen.findByRole("region", { name: "Preview" });
+    await screen.findByRole("region", { name: "Editor" });
     await screen.findAllByText("a.md");
 
     act(() => {
@@ -448,12 +449,9 @@ describe("moving notes and folders", () => {
 
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() =>
-      expect(within(preview).getByRole("img", { name: "shot" })).toHaveAttribute(
-        "src",
-        "/api/files/img-1/blob",
-      ),
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    expect((await findNoteImage(preview, "shot")).getAttribute("src")).toMatch(
+      /^\/api\/files\/img-1\//,
     );
 
     const dialog = await openMovePicker("a.md");
@@ -464,9 +462,8 @@ describe("moving notes and folders", () => {
         { id: "note-a", ifMatch: '"moved"', text: "![shot](../_attachments/shot.png)\n" },
       ]),
     );
-    expect(within(preview).getByRole("img", { name: "shot" })).toHaveAttribute(
-      "src",
-      "/api/files/img-1/blob",
+    expect((await findNoteImage(preview, "shot")).getAttribute("src")).toMatch(
+      /^\/api\/files\/img-1\//,
     );
   });
 
@@ -503,9 +500,6 @@ describe("moving notes and folders", () => {
 
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-
-    fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     await screen.findByRole("region", { name: "Editor" });
     const editorHost = await screen.findByTestId("editor-host");
     let view: EditorView | null = null;
@@ -580,12 +574,9 @@ describe("moving notes and folders", () => {
 
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() =>
-      expect(within(preview).getByRole("img", { name: "shot" })).toHaveAttribute(
-        "src",
-        "/api/files/img-1/blob",
-      ),
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    expect((await findNoteImage(preview, "shot")).getAttribute("src")).toMatch(
+      /^\/api\/files\/img-1\//,
     );
 
     // Go offline, then move a.md into Projects.
@@ -666,7 +657,7 @@ describe("moving notes and folders", () => {
     );
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    await screen.findByRole("region", { name: "Preview" });
+    await screen.findByRole("region", { name: "Editor" });
 
     const dialog = await openMovePicker("a.md");
     fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Projects" }));
@@ -698,7 +689,7 @@ describe("moving notes and folders", () => {
 
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    await screen.findByRole("region", { name: "Preview" });
+    await screen.findByRole("region", { name: "Editor" });
 
     fireEvent.click(await screen.findByTitle("Click to rename"));
     const renameInput = await screen.findByRole("textbox", { name: "File name" });
@@ -771,7 +762,7 @@ describe("moving notes and folders", () => {
 
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    await screen.findByRole("region", { name: "Preview" });
+    await screen.findByRole("region", { name: "Editor" });
     // Expand Projects so b.md is known in the tree cache.
     fireEvent.click(await screen.findByText("Projects"));
     await screen.findByText("b.md");
@@ -857,12 +848,9 @@ describe("moving notes and folders", () => {
 
     history.replaceState(null, "", "/?file=note-a");
     render(<App />);
-    const preview = await screen.findByRole("region", { name: "Preview" });
-    await vi.waitFor(() =>
-      expect(within(preview).getByRole("img", { name: "shot" })).toHaveAttribute(
-        "src",
-        "/api/files/img-1/blob",
-      ),
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    expect((await findNoteImage(preview, "shot")).getAttribute("src")).toMatch(
+      /^\/api\/files\/img-1\//,
     );
 
     const dialog = await openMovePicker("a.md");
