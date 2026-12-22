@@ -54,6 +54,7 @@ import {
   type SentPlan,
 } from "./localCache";
 import { isLocalId, makeLocalId, makeOpId } from "./localIds";
+import { remapLockedNote, setNoteLocked } from "./lockedNotes";
 import { remapOpenFileId } from "./openDocument";
 import { withOpLock } from "./opLock";
 import {
@@ -1441,6 +1442,7 @@ export class OpsQueue {
       removeFromVaultIndex(this.queryClient, id);
       this.queryClient.removeQueries({ queryKey: ["files", id, "content"], exact: true });
       removeRecentFile(id);
+      setNoteLocked(id, false);
     };
 
     const queueLocally = async (transientError?: unknown): Promise<DeleteResult> => {
@@ -1549,6 +1551,7 @@ export class OpsQueue {
         void this.syncQueue.cancelDeletedFile(fileId);
         this.queryClient.removeQueries({ queryKey: ["files", fileId, "content"], exact: true });
         removeRecentFile(fileId);
+        setNoteLocked(fileId, false);
       }
     };
 
@@ -2552,6 +2555,7 @@ export class OpsQueue {
       node: remap.displayNode,
       kind: "file",
     });
+    remapLockedNote(op.targetId, realNode.id);
     remapOpenFileId(op.targetId, realNode.id);
     remapRecentFile(op.targetId, realNode.id);
 
@@ -2603,6 +2607,7 @@ export class OpsQueue {
       node: remap.displayNode,
       kind: "file",
     });
+    remapLockedNote(oldId, node.id);
     remapOpenFileId(oldId, node.id);
     remapRecentFile(oldId, node.id);
 
@@ -2744,6 +2749,7 @@ export class OpsQueue {
         removeFromVaultIndex(this.queryClient, fid);
         this.queryClient.removeQueries({ queryKey: ["files", fid, "content"], exact: true });
         removeRecentFile(fid);
+        setNoteLocked(fid, false);
       }
     } else if (discarded.kind === "create_folder") {
       for (const moved of outcome.restoredMoves) {
@@ -2769,6 +2775,7 @@ export class OpsQueue {
         void this.syncQueue.cancelDeletedFile(fileId);
         this.queryClient.removeQueries({ queryKey: ["files", fileId, "content"], exact: true });
         removeRecentFile(fileId);
+        setNoteLocked(fileId, false);
       }
     } else if (discarded.kind === "rename_file" || discarded.kind === "rename_folder") {
       const hasOtherRename = outcome.remainingOps.some(

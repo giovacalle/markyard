@@ -5,6 +5,7 @@ import { afterEach, beforeEach } from "vite-plus/test";
 import { resetCustomCssForTests } from "./customCss";
 import { resetUserPluginsForTests } from "./userPlugins";
 import { clearLocalCache } from "./localCache";
+import { resetLockedNotes } from "./lockedNotes";
 import { resetSettings } from "./settings";
 import { resetViewPrefs } from "./viewPrefs";
 
@@ -117,6 +118,7 @@ afterEach(async () => {
   resetUserPluginsForTests();
   localStorage.clear();
   resetViewPrefs();
+  resetLockedNotes();
   resetSettings();
   document.documentElement.classList.remove("dark");
   document.documentElement.removeAttribute("data-layout");

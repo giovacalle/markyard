@@ -17,6 +17,7 @@ import {
   type DriveNode,
 } from "../api";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
+import { setNoteLocked } from "../lockedNotes";
 import { useOptionalOpsQueue } from "../opsQueue";
 
 function deleteErrorMessage(error: unknown, driveWording: boolean): string {
@@ -74,6 +75,7 @@ function OpenDeleteFileDialog({
         return;
       }
       await deleteFile(file.id);
+      setNoteLocked(file.id, false);
     },
     onMutate: () => setPending(true),
     onSettled: () => setPending(false),

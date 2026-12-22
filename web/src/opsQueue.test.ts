@@ -27,7 +27,13 @@ import {
   type PendingOp,
 } from "./localCache";
 import { isLocalId, makeLocalId, makeOpId } from "./localIds";
-import { getOpenFileId, readLastOpenFile, rememberLastOpenFile } from "./openDocument";
+import { isNoteLocked, setNoteLocked } from "./lockedNotes";
+import {
+  getOpenFileId,
+  readLastOpenFile,
+  rememberLastOpenFile,
+  subscribeOpenDocument,
+} from "./openDocument";
 import {
   countTotalPendingSync,
   FolderMutationBlockedError,
@@ -641,6 +647,12 @@ describe("Atomic localId -> realId remap & SyncQueue coordination", () => {
     window.history.replaceState(null, "", `/?file=${encodeURIComponent(note.node.id)}`);
     rememberLastOpenFile(note.node.id);
     recordRecentFile(note.node.id);
+    setNoteLocked(note.node.id, true);
+    const lockDuringOpenEvent: Array<{ id: string | null; locked: boolean }> = [];
+    const unsubOpen = subscribeOpenDocument(() => {
+      const id = getOpenFileId();
+      lockDuringOpenEvent.push({ id, locked: id !== null && isNoteLocked(id) });
+    });
 
     syncQueue.enqueueSave(note.node.id, "edited offline", "", "initial");
     await vi.waitFor(async () => {
@@ -711,6 +723,9 @@ describe("Atomic localId -> realId remap & SyncQueue coordination", () => {
     expect(window.history.length).toBe(historyLengthBefore);
     expect(getRecentFileIds()).toContain("real-note");
     expect(getRecentFileIds()).not.toContain(note.node.id);
+    expect(lockDuringOpenEvent).toEqual([{ id: "real-note", locked: true }]);
+    expect(isNoteLocked("real-note")).toBe(true);
+    expect(isNoteLocked(note.node.id)).toBe(false);
     expect(readExpandedFolders("root")).toEqual(["real-dir"]);
     expect(expandedEvents).toContainEqual(["real-dir"]);
     expect(syncQueue.getFileState(note.node.id).status).toBe("idle");
@@ -720,6 +735,7 @@ describe("Atomic localId -> realId remap & SyncQueue coordination", () => {
       ["file", note.node.id, "real-note"],
     ]);
 
+    unsubOpen();
     unsubExpanded();
     opsQueue.dispose();
     syncQueue.dispose();
@@ -1366,6 +1382,14 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
       remaps.push({ localId: ev.localId, realId: ev.realId });
     });
 
+    window.history.replaceState(null, "", "/?file=s3-a");
+    setNoteLocked("s3-a", true);
+    const lockDuringOpenEvent: Array<{ id: string | null; locked: boolean }> = [];
+    const unsubOpen = subscribeOpenDocument(() => {
+      const id = getOpenFileId();
+      lockDuringOpenEvent.push({ id, locked: id !== null && isNoteLocked(id) });
+    });
+
     // Queue an unsaved edit, an offline move, and a follow-up rename on the same note.
     syncQueue.enqueueSave("s3-a", "# Unsaved body", '"etag-1"', "# Old");
     await vi.waitFor(async () => {
@@ -1405,10 +1429,49 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
       { localId: "s3-a", realId: "s3-b" },
       { localId: "s3-b", realId: "s3-c" },
     ]);
+    expect(lockDuringOpenEvent).toEqual([
+      { id: "s3-b", locked: true },
+      { id: "s3-c", locked: true },
+    ]);
+    expect(isNoteLocked("s3-a")).toBe(false);
+    expect(isNoteLocked("s3-b")).toBe(false);
+    expect(isNoteLocked("s3-c")).toBe(true);
     expect(await readPendingWrite("s3-a")).toBeUndefined();
     expect(await readPendingWrite("s3-b")).toBeUndefined();
     expect((await readPendingWrite("s3-c"))?.text).toBe("# Unsaved body");
     expect(syncQueue.getFileState("s3-c").status).toBe("pending");
+
+    unsubOpen();
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("clears locked notes when a file or folder is deleted", async () => {
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    const keep = makeNode("s3:keep.md", "keep.md", "markdown");
+    const doomed = makeNode("s3:doomed.md", "doomed.md", "markdown");
+    const folder = makeNode("s3:proj", "Projects", "folder");
+    const nested = makeNode("s3:proj/nested.md", "nested.md", "markdown");
+    queryClient.setQueryData(childrenKey("root"), [keep, doomed, folder]);
+    queryClient.setQueryData(childrenKey("s3:proj"), [nested]);
+
+    setNoteLocked("s3:keep.md", true);
+    setNoteLocked("s3:doomed.md", true);
+    setNoteLocked("s3:proj/nested.md", true);
+
+    server.use(
+      http.delete("/api/files/:id", () => new HttpResponse(null, { status: 204 })),
+      http.delete("/api/folders/:id", () => new HttpResponse(null, { status: 204 })),
+    );
+
+    await opsQueue.deleteFile("s3:doomed.md", "root", doomed);
+    expect(isNoteLocked("s3:doomed.md")).toBe(false);
+    expect(isNoteLocked("s3:keep.md")).toBe(true);
+    expect(isNoteLocked("s3:proj/nested.md")).toBe(true);
+
+    await opsQueue.deleteFolder("s3:proj", "root", folder);
+    expect(isNoteLocked("s3:proj/nested.md")).toBe(false);
+    expect(isNoteLocked("s3:keep.md")).toBe(true);
 
     opsQueue.dispose();
     syncQueue.dispose();
@@ -1524,6 +1587,12 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     window.history.replaceState(null, "", "/?file=s3%3Aproj%2Fsub%2Fnote.md");
     rememberLastOpenFile("s3:proj/sub/note.md");
     recordRecentFile("s3:proj/sub/note.md");
+    setNoteLocked("s3:proj/sub/note.md", true);
+    const lockDuringOpenEvent: Array<{ id: string | null; locked: boolean }> = [];
+    const unsubOpen = subscribeOpenDocument(() => {
+      const id = getOpenFileId();
+      lockDuringOpenEvent.push({ id, locked: id !== null && isNoteLocked(id) });
+    });
 
     // 1. S3 folder rename returning a new folder ID and refreshed index.
     const renamedIndex: VaultIndex = {
@@ -1576,6 +1645,8 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     expect(readLastOpenFile()).toBe("s3:archive/sub/note.md");
     expect(getRecentFileIds()).toContain("s3:archive/sub/note.md");
     expect(getRecentFileIds()).not.toContain("s3:proj/sub/note.md");
+    expect(isNoteLocked("s3:archive/sub/note.md")).toBe(true);
+    expect(isNoteLocked("s3:proj/sub/note.md")).toBe(false);
     expect((await readCachedFile("s3:archive/sub/note.md"))?.text).toBe("# Body");
     expect(await readCachedFile("s3:proj/sub/note.md")).toBeUndefined();
     const dbFoldersAfterRename = new Map(
@@ -1633,10 +1704,17 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     );
     expect(readExpandedFolders("root")).toEqual(["s3:dest/archive", "s3:dest/archive/sub"]);
     expect(getOpenFileId()).toBe("s3:dest/archive/sub/note.md");
+    expect(isNoteLocked("s3:dest/archive/sub/note.md")).toBe(true);
+    expect(isNoteLocked("s3:archive/sub/note.md")).toBe(false);
+    expect(lockDuringOpenEvent).toEqual([
+      { id: "s3:archive/sub/note.md", locked: true },
+      { id: "s3:dest/archive/sub/note.md", locked: true },
+    ]);
     expect((await readCachedVaultIndex())?.files.map((f) => f.id)).toEqual([
       "s3:dest/archive/sub/note.md",
     ]);
 
+    unsubOpen();
     opsQueue.dispose();
     syncQueue.dispose();
   });

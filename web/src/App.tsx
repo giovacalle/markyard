@@ -50,6 +50,7 @@ import {
 } from "./commandSearch";
 import { useCloudStateSync } from "./cloudState";
 import { setCustomCss, setCustomCssLoadedNotes, useCustomCss } from "./customCss";
+import { clearLockedNotes } from "./lockedNotes";
 import {
   clearPluginApprovalSeen,
   subscribeOpenPluginSettings,
@@ -761,6 +762,7 @@ function SessionContent({
         driveChanges.reset();
         vaultSync?.reset();
         clearRecentFiles();
+        clearLockedNotes();
         forgetLastOpenFile();
         clearExpandedFolders();
         openFile(null, { replace: true });
@@ -805,6 +807,9 @@ function SessionContent({
     driveChanges.reset();
     vaultSync?.reset();
     clearRecentFiles();
+    if (root !== undefined) {
+      clearLockedNotes();
+    }
     forgetLastOpenFile();
     openFile(null, { replace: true });
     setOpenPanel(null);

@@ -9,6 +9,7 @@ import {
   type PendingOp,
   type RemapItemIdResult,
 } from "./localCache";
+import { remapLockedNote } from "./lockedNotes";
 import { remapOpenFileId } from "./openDocument";
 import type { SyncQueue } from "./syncQueue";
 import {
@@ -345,6 +346,7 @@ export async function remapFolderSubtreeIds(
       node: remap.displayNode,
       kind: "file",
     });
+    remapLockedNote(descFile.oldId, matched.id);
     remapOpenFileId(descFile.oldId, matched.id);
     remapRecentFile(descFile.oldId, matched.id);
   }

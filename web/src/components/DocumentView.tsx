@@ -51,6 +51,7 @@ import {
   writeCachedRemoteFile,
 } from "../localCache";
 import { isLocalId } from "../localIds";
+import { remapLockedNote } from "../lockedNotes";
 import { registerOpenDocument, remapOpenFileId } from "../openDocument";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
@@ -552,6 +553,7 @@ function RenameableTitle({
         await remapItemIdInDb(fileId, res.node, { revision: res.revision });
         remapNodeId(queryClient, fileId, res.node);
         await updateCachedVaultIndex((index) => remappedInIndex(index, fileId, res.node));
+        remapLockedNote(fileId, res.node.id);
         remapOpenFileId(fileId, res.node.id);
         remapRecentFile(fileId, res.node.id);
       }

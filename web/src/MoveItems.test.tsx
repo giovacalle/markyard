@@ -19,6 +19,8 @@ import {
   writeCachedVaultIndex,
 } from "./localCache";
 import { useMoveNode } from "./moveItem";
+import { isNoteLocked, setNoteLocked } from "./lockedNotes";
+import { getOpenFileId, subscribeOpenDocument } from "./openDocument";
 import { OpsQueue } from "./opsQueue";
 import { updateSettings } from "./settings";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
@@ -739,6 +741,32 @@ describe("moving notes and folders", () => {
       expect(persisted?.files.find((file) => file.id === "note-a")?.parentId).toBe("projects");
     });
 
+    // When a move returns a new id (S3 path ids), the direct move path carries the lock over
+    // before notifying open-document subscribers.
+    server.use(
+      http.patch("/api/files/:id", () =>
+        HttpResponse.json(node("s3:Projects/a.md", "a.md", "markdown"), {
+          headers: { ETag: '"moved-s3"' },
+        }),
+      ),
+    );
+    history.replaceState(null, "", "/?file=s3%3Aa.md");
+    setNoteLocked("s3:a.md", true);
+    const lockDuringOpenEvent: Array<{ id: string | null; locked: boolean }> = [];
+    const unsubOpen = subscribeOpenDocument(() => {
+      const id = getOpenFileId();
+      lockDuringOpenEvent.push({ id, locked: id !== null && isNoteLocked(id) });
+    });
+
+    await act(async () => {
+      await result.current(node("s3:a.md", "a.md", "markdown"), "projects");
+    });
+
+    expect(lockDuringOpenEvent).toEqual([{ id: "s3:Projects/a.md", locked: true }]);
+    expect(isNoteLocked("s3:a.md")).toBe(false);
+    expect(isNoteLocked("s3:Projects/a.md")).toBe(true);
+
+    unsubOpen();
     queryClient.clear();
   });
 

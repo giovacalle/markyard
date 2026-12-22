@@ -24,6 +24,7 @@ import { useBackend } from "./capabilities";
 import { showMoveQueued } from "./components/MoveAttachmentsDialog";
 import { remapFolderSubtreeIds } from "./folderRemap";
 import { makeOpId } from "./localIds";
+import { remapLockedNote } from "./lockedNotes";
 import { knownVaultNotes, updateNoteLinksAfterMove } from "./linkIndex";
 import {
   moveCachedChild,
@@ -277,6 +278,7 @@ export function useMoveNode(options?: {
           await remapItemIdInDb(node.id, updated, { revision: res.revision });
           remapNodeId(queryClient, node.id, updated);
           await updateCachedVaultIndex((index) => remappedInIndex(index, node.id, updated));
+          remapLockedNote(node.id, updated.id);
           remapOpenFileId(node.id, updated.id);
           remapRecentFile(node.id, updated.id);
         }
