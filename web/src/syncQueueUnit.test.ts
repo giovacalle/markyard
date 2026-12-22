@@ -171,31 +171,48 @@ describe("SyncQueue unit tests", () => {
     queue.dispose();
   });
 
-  it("updates db.files and React Query revision when renaming a clean file", async () => {
-    const { queryClient, queue } = makeQueue();
-    await writeCachedFile("doc-1", "clean", '"etag-1"');
-    queryClient.setQueryData(["files", "doc-1", "content"], {
-      text: "clean",
-      revision: '"etag-1"',
-    });
-
-    server.use(
-      http.patch("/api/files/doc-1", () =>
-        HttpResponse.json(node("doc-1", "renamed.md", "markdown"), {
-          status: 200,
-          headers: { ETag: '"etag-2"' },
+  it.each([
+    { change: "rename", remoteText: "remote edit", saved: false },
+    { change: "move", remoteText: "remote edit", saved: false },
+    { change: "rename", remoteText: "clean", saved: true },
+    { change: "move", remoteText: "clean", saved: true },
+  ])(
+    "after a $change, an edit is saved only over the text it was made on ($remoteText)",
+    async ({ change, remoteText, saved }) => {
+      const { queryClient, queue } = makeQueue();
+      const known = { text: "clean", revision: '"etag-1"' };
+      await writeCachedFile("doc-1", known.text, known.revision);
+      queryClient.setQueryData(["files", "doc-1", "content"], known);
+      queue.observeRemoteRevision("doc-1", known.revision, known.text);
+      let remote = remoteText;
+      server.use(
+        http.patch("/api/files/doc-1", () =>
+          HttpResponse.json(node("doc-1", "a.md", "markdown"), { headers: { ETag: '"etag-3"' } }),
+        ),
+        http.get("/api/files/doc-1/content", () => contentResponse(remote, '"etag-3"')),
+        http.put("/api/files/doc-1/content", async ({ request }) => {
+          if (request.headers.get("If-Match") !== '"etag-3"') {
+            return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+          }
+          remote = await request.text();
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-4"' } });
         }),
-      ),
-    );
+      );
 
-    await queue.renameFile("doc-1", "renamed.md");
-    expect(await readCachedFile("doc-1")).toEqual({ text: "clean", revision: '"etag-2"' });
-    expect(queryClient.getQueryData(["files", "doc-1", "content"])).toEqual({
-      text: "clean",
-      revision: '"etag-2"',
-    });
-    queue.dispose();
-  });
+      await (change === "rename"
+        ? queue.renameFile("doc-1", "renamed.md")
+        : queue.moveFile("doc-1", "folder-2"));
+      expect(await readCachedFile("doc-1")).toEqual(known);
+      expect(queryClient.getQueryData(["files", "doc-1", "content"])).toEqual(known);
+
+      queue.enqueueSave("doc-1", "mine", known.revision, known.text);
+      await vi.waitFor(() =>
+        expect(queue.getFileState("doc-1").status).toBe(saved ? "synced" : "error"),
+      );
+      expect(remote).toBe(saved ? "mine" : "remote edit");
+      queue.dispose();
+    },
+  );
 
   it("reverts db.files and React Query on discardFile (and deletes when baseText is missing)", async () => {
     const { queryClient, queue } = makeQueue();

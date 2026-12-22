@@ -160,7 +160,6 @@ export interface CreateFolderResult {
 export interface RenameResult {
   status: "synced" | "queued";
   node: DriveNode;
-  revision?: string;
   opId?: string;
 }
 
@@ -176,7 +175,6 @@ export interface MoveNodeInput {
 export interface MoveResult {
   status: "synced" | "queued";
   node: DriveNode;
-  revision?: string;
   opId?: string;
 }
 
@@ -1003,7 +1001,7 @@ export class OpsQueue {
       if (this.isEpochCurrent(epoch)) {
         const idChanged = result.node.id !== fileId;
         if (idChanged) {
-          const remap = await this.commitItemIdRemap(fileId, result.node, result.revision);
+          const remap = await this.commitItemIdRemap(fileId, result.node);
           if (remap.hasOutbox && isOnline()) {
             void this.syncQueue.flushFile(result.node.id);
           }
@@ -1016,7 +1014,7 @@ export class OpsQueue {
           renamedInIndex(index, targetId, result.node.name, result.node.modifiedTime),
         );
       }
-      return { status: "synced", node: result.node, revision: result.revision };
+      return { status: "synced", node: result.node };
     } catch (err) {
       if (isTransientError(err)) {
         if (err instanceof TypeError) {
@@ -1322,7 +1320,6 @@ export class OpsQueue {
       let checkpointOpId: string | null = null;
       try {
         let updated: DriveNode;
-        let revision: string | undefined;
         if (isFolder) {
           updated = await apiMoveFolder(input.id, input.toParentId, {
             idempotencyKey,
@@ -1354,7 +1351,6 @@ export class OpsQueue {
         } else {
           const res = await this.syncQueue.moveFile(input.id, input.toParentId);
           updated = res.node;
-          revision = res.revision;
         }
         this.onNetworkSuccess?.();
         if (this.isEpochCurrent(epoch)) {
@@ -1368,7 +1364,7 @@ export class OpsQueue {
             await this.clearOnlineCheckpoint(epoch, checkpointOpId);
             checkpointOpId = null;
             if (!isFolder && updated.id !== input.id) {
-              const remap = await this.commitItemIdRemap(input.id, updated, revision);
+              const remap = await this.commitItemIdRemap(input.id, updated);
               if (remap.hasOutbox && isOnline()) {
                 void this.syncQueue.flushFile(updated.id);
               }
@@ -1381,7 +1377,7 @@ export class OpsQueue {
         } else if (checkpointOpId !== null) {
           this.activeOnlineOpIds.delete(checkpointOpId);
         }
-        return { kind: "synced", result: { status: "synced", node: updated, revision } };
+        return { kind: "synced", result: { status: "synced", node: updated } };
       } catch (err) {
         if (!this.isEpochCurrent(epoch)) {
           if (checkpointOpId !== null) {
@@ -1979,12 +1975,7 @@ export class OpsQueue {
           }
           this.onNetworkSuccess?.();
           if (res.node.id !== op.targetId) {
-            const remap = await this.commitItemIdRemap(
-              op.targetId,
-              res.node,
-              res.revision,
-              op.opId,
-            );
+            const remap = await this.commitItemIdRemap(op.targetId, res.node, op.opId);
             const hasNewerRename = remap.rewrittenOps.some(
               (o) => o.kind === "rename_file" && o.targetId === res.node.id,
             );
@@ -2101,12 +2092,7 @@ export class OpsQueue {
           }
           this.onNetworkSuccess?.();
           if (res.node.id !== op.targetId) {
-            const remap = await this.commitItemIdRemap(
-              op.targetId,
-              res.node,
-              res.revision,
-              op.opId,
-            );
+            const remap = await this.commitItemIdRemap(op.targetId, res.node, op.opId);
             const hasNewerMove = remap.rewrittenOps.some(
               (o) => o.kind === "move_file" && o.targetId === res.node.id,
             );
@@ -2562,15 +2548,8 @@ export class OpsQueue {
     this.emit();
   }
 
-  private async commitItemIdRemap(
-    oldId: string,
-    node: DriveNode,
-    revision?: string,
-    completedOpId?: string,
-  ) {
-    const remap = await this.runSerialized(() =>
-      remapItemIdInDb(oldId, node, { completedOpId, revision }),
-    );
+  private async commitItemIdRemap(oldId: string, node: DriveNode, completedOpId?: string) {
+    const remap = await this.runSerialized(() => remapItemIdInDb(oldId, node, { completedOpId }));
 
     if (completedOpId !== undefined) {
       this.retryAttempts.delete(completedOpId);
@@ -2581,17 +2560,9 @@ export class OpsQueue {
     remapNodeId(this.queryClient, oldId, remap.displayNode, {
       preserveName: remap.hasFollowUpRename,
     });
-    const prevContent = this.queryClient.getQueryData<{ text: string; revision: string }>([
-      "files",
-      oldId,
-      "content",
-    ]);
+    const prevContent = this.queryClient.getQueryData(["files", oldId, "content"]);
     if (prevContent !== undefined) {
-      this.queryClient.setQueryData(["files", node.id, "content"], {
-        ...prevContent,
-        revision:
-          !remap.hasOutbox && revision && revision.length > 0 ? revision : prevContent.revision,
-      });
+      this.queryClient.setQueryData(["files", node.id, "content"], prevContent);
       this.queryClient.removeQueries({ queryKey: ["files", oldId, "content"], exact: true });
     }
     await updateCachedVaultIndex((index) =>

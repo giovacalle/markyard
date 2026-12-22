@@ -96,7 +96,6 @@ export async function rewriteAttachmentRefsAfterMove(
   noteId: string,
   fromDir: readonly string[],
   toDir: readonly string[],
-  moveRevision?: string,
   noteName?: string,
 ): Promise<number> {
   if (sameSegments(fromDir, toDir)) {
@@ -202,22 +201,18 @@ export async function rewriteAttachmentRefsAfterMove(
     if (finalRewrite.count === 0) {
       return 0;
     }
-    liveOpenDoc.applyRewrite(finalRewrite.text, moveRevision);
+    liveOpenDoc.applyRewrite(finalRewrite.text);
     return finalRewrite.count;
   }
 
-  const effectiveRevision =
-    moveRevision !== undefined && moveRevision.length > 0 && !syncQueue.hasPendingForFile(noteId)
-      ? moveRevision
-      : baseRevision;
-  syncQueue.enqueueSave(noteId, rewritten.text, effectiveRevision, baseText);
+  syncQueue.enqueueSave(noteId, rewritten.text, baseRevision, baseText);
   return rewritten.count;
 }
 
 /**
  * Moves a note or folder into `targetId` on Drive, then updates every cache: the folder listings
  * (old parent out, destination in), Dexie, and the vault index. File moves go through the sync
- * queue so a save in flight and the move's new ETag never race into a false 412, and relative
+ * queue so a save in flight never races the move into a false 412, and relative
  * attachment links inside moved Markdown notes are rewritten through the normal save queue.
  */
 export function useMoveNode(options?: {
@@ -238,7 +233,6 @@ export function useMoveNode(options?: {
           : null;
 
       let updated: DriveNode;
-      let moveRevision: string | undefined;
       if (opsQueue !== null) {
         const result = await opsQueue.moveNode({
           id: node.id,
@@ -248,7 +242,6 @@ export function useMoveNode(options?: {
           node,
         });
         updated = result.node;
-        moveRevision = result.revision;
         if (result.status === "queued") {
           showMoveQueued(opsQueue, result.opId, updated.name);
         }
@@ -273,9 +266,8 @@ export function useMoveNode(options?: {
       } else {
         const res = await syncQueue.moveFile(node.id, targetId);
         updated = res.node;
-        moveRevision = res.revision;
         if (updated.id !== node.id) {
-          await remapItemIdInDb(node.id, updated, { revision: res.revision });
+          await remapItemIdInDb(node.id, updated);
           remapNodeId(queryClient, node.id, updated);
           await updateCachedVaultIndex((index) => remappedInIndex(index, node.id, updated));
           remapLockedNote(node.id, updated.id);
@@ -302,7 +294,6 @@ export function useMoveNode(options?: {
               updated.id,
               fromDir,
               toDir,
-              moveRevision,
               updated.name,
             );
           } catch {

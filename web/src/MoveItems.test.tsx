@@ -417,8 +417,8 @@ describe("moving notes and folders", () => {
     );
   });
 
-  it("rewrites relative image refs on a clean open note move using the post-move ETag", async () => {
-    vault();
+  it("rewrites relative image refs on a clean open note move", async () => {
+    const patches = vault();
     const puts: Array<{ id: string; ifMatch: string | null; text: string }> = [];
     server.use(
       http.get("/api/vault/index", () =>
@@ -436,15 +436,18 @@ describe("moving notes and folders", () => {
       ),
       http.get(
         "/api/files/note-a/content",
-        () => new HttpResponse("![shot](_attachments/shot.png)\n", { headers: { ETag: '"r1"' } }),
+        () =>
+          new HttpResponse("![shot](_attachments/shot.png)\n", {
+            headers: { ETag: patches.length > 0 ? '"moved"' : '"r1"' },
+          }),
       ),
       http.put("/api/files/:id/content", async ({ params, request }) => {
         const text = await request.text();
         const ifMatch = request.headers.get("If-Match");
-        puts.push({ id: String(params.id), ifMatch, text });
         if (ifMatch !== '"moved"') {
           return HttpResponse.json({ code: "conflict", message: "Stale ETag" }, { status: 412 });
         }
+        puts.push({ id: String(params.id), ifMatch, text });
         return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
       }),
     );
@@ -470,7 +473,7 @@ describe("moving notes and folders", () => {
   });
 
   it("preserves unsaved edits and updates the open editor when moving a dirty note", async () => {
-    vault();
+    const patches = vault();
     const puts: Array<{ ifMatch: string | null; text: string }> = [];
     server.use(
       http.get("/api/vault/index", () =>
@@ -487,15 +490,18 @@ describe("moving notes and folders", () => {
       ),
       http.get(
         "/api/files/note-a/content",
-        () => new HttpResponse("![shot](_attachments/shot.png)", { headers: { ETag: '"r1"' } }),
+        () =>
+          new HttpResponse("![shot](_attachments/shot.png)", {
+            headers: { ETag: patches.length > 0 ? '"moved"' : '"r1"' },
+          }),
       ),
       http.put("/api/files/note-a/content", async ({ request }) => {
         const text = await request.text();
         const ifMatch = request.headers.get("If-Match");
-        puts.push({ ifMatch, text });
         if (ifMatch !== '"moved"') {
           return HttpResponse.json({ code: "conflict", message: "Stale ETag" }, { status: 412 });
         }
+        puts.push({ ifMatch, text });
         return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
       }),
     );
@@ -771,14 +777,20 @@ describe("moving notes and folders", () => {
   });
 
   it("rewrites outgoing relative note links on move even when the note has no image refs", async () => {
-    vault();
+    const patches = vault();
     const puts: Array<{ id: string; ifMatch: string | null; text: string }> = [];
     server.use(
       http.get(
         "/api/files/note-a/content",
-        () => new HttpResponse("See [b](Projects/b.md#Goals).\n", { headers: { ETag: '"r1"' } }),
+        () =>
+          new HttpResponse("See [b](Projects/b.md#Goals).\n", {
+            headers: { ETag: patches.length > 0 ? '"moved"' : '"r1"' },
+          }),
       ),
       http.put("/api/files/:id/content", async ({ params, request }) => {
+        if (request.headers.get("If-Match") !== '"moved"') {
+          return HttpResponse.json({ code: "conflict", message: "Stale ETag" }, { status: 412 });
+        }
         puts.push({
           id: String(params.id),
           ifMatch: request.headers.get("If-Match"),
@@ -837,8 +849,49 @@ describe("moving notes and folders", () => {
     );
   });
 
+  it("does not save a moved note over an edit made elsewhere that it has not read", async () => {
+    let remote = "See [b](Projects/b.md).\n";
+    let etag = '"r1"';
+    const patches = vault(() => {
+      etag = '"moved"';
+      return undefined;
+    });
+    const refused: string[] = [];
+    server.use(
+      http.get(
+        "/api/files/note-a/content",
+        () => new HttpResponse(remote, { headers: { ETag: etag } }),
+      ),
+      http.put("/api/files/note-a/content", async ({ request }) => {
+        const text = await request.text();
+        if (request.headers.get("If-Match") !== etag) {
+          refused.push(text);
+          return HttpResponse.json({ code: "conflict", message: "Stale ETag" }, { status: 412 });
+        }
+        remote = text;
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"r3"' } });
+      }),
+    );
+
+    history.replaceState(null, "", "/?file=note-a");
+    render(<App />);
+    await screen.findByRole("region", { name: "Editor" });
+    fireEvent.click(await screen.findByText("Projects"));
+    await screen.findByText("b.md");
+
+    remote = "Edited on another device.\n";
+    etag = '"r2"';
+    const dialog = await openMovePicker("a.md");
+    fireEvent.click(within(dialog).getByRole("option", { name: "Notes / Archive" }));
+
+    await vi.waitFor(() => expect(refused).toEqual(["See [b](../Projects/b.md).\n"]));
+    expect(patches).toHaveLength(1);
+    expect(await screen.findByText(/changed on Drive|conflict/i)).toBeInTheDocument();
+    expect(remote).toBe("Edited on another device.\n");
+  });
+
   it("saves a moved note once when it holds both image refs and relative note links", async () => {
-    vault();
+    const patches = vault();
     const puts: Array<{ id: string; ifMatch: string | null; text: string }> = [];
     server.use(
       http.get("/api/vault/index", () =>
@@ -861,10 +914,13 @@ describe("moving notes and folders", () => {
         "/api/files/note-a/content",
         () =>
           new HttpResponse("![shot](_attachments/shot.png)\n\nSee [b](Projects/b.md).\n", {
-            headers: { ETag: '"r1"' },
+            headers: { ETag: patches.length > 0 ? '"moved"' : '"r1"' },
           }),
       ),
       http.put("/api/files/:id/content", async ({ params, request }) => {
+        if (request.headers.get("If-Match") !== '"moved"') {
+          return HttpResponse.json({ code: "conflict", message: "Stale ETag" }, { status: 412 });
+        }
         puts.push({
           id: String(params.id),
           ifMatch: request.headers.get("If-Match"),

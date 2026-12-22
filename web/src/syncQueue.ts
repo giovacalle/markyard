@@ -21,7 +21,6 @@ import {
   readAllPendingWrites,
   readPendingWrite,
   rebasePendingWrite,
-  updateCachedFileRevision,
   upsertPendingWrite,
   writeCachedFile,
   type PendingWrite,
@@ -537,18 +536,13 @@ export class SyncQueue {
   }
 
   /**
-   * Renames a file while serialized against any in-flight content upload for the same file, then
-   * propagates Drive's refreshed ETag for clean files. Files with pending/errored edits keep their
-   * outbox `baseRevision` so `reconcile()` verifies Drive's text before rebasing.
+   * Renames a file while serialized against any in-flight content upload for the same file.
    */
   renameFile(fileId: string, name: string): Promise<{ node: DriveNode; revision: string }> {
     return this.patchMetadata(fileId, () => apiRenameFile(fileId, name));
   }
 
-  /**
-   * Moves a file to another folder, serialized like a rename: clean files adopt Drive's fresh ETag,
-   * while queued/conflicted files keep their outbox `baseRevision` for safe reconciliation.
-   */
+  /** Moves a file to another folder, serialized like a rename. */
   moveFile(fileId: string, parentId: string): Promise<{ node: DriveNode; revision: string }> {
     return this.patchMetadata(fileId, () => apiMoveFile(fileId, parentId));
   }
@@ -576,60 +570,18 @@ export class SyncQueue {
         await activePut.catch(() => undefined);
       }
 
-      const epoch = this.captureEpoch(fileId);
       const result = await call();
       const nextId = result.node.id;
-      const idChanged = nextId !== fileId;
 
-      if (idChanged) {
+      // The answer carries a new revision but not Drive's text, which may have changed since this
+      // device read it. The known text keeps its own revision, so the next save checks it first.
+      if (nextId !== fileId) {
         this.transferFileId(fileId, nextId);
-        const state = this.states.get(nextId);
-        const hasQueued =
-          state?.status === "pending" || state?.status === "syncing" || state?.status === "error";
-        const prevContent = this.queryClient.getQueryData<{ text: string; revision: string }>([
-          "files",
-          fileId,
-          "content",
-        ]);
-        if (prevContent !== undefined) {
-          const nextRevision =
-            !hasQueued && result.revision.length > 0 ? result.revision : prevContent.revision;
-          this.queryClient.setQueryData(["files", nextId, "content"], {
-            ...prevContent,
-            revision: nextRevision,
-          });
-          this.queryClient.removeQueries({ queryKey: ["files", fileId, "content"], exact: true });
-        }
-        if (!hasQueued && result.revision.length > 0) {
-          this.setSynced(nextId, result.revision, undefined, false);
-        }
-      } else if (this.isCurrent(fileId, epoch) && result.revision.length > 0) {
-        const state = this.states.get(fileId);
-        const hasQueued =
-          state?.status === "pending" || state?.status === "syncing" || state?.status === "error";
-        if (!hasQueued) {
-          const updatedClean = await this.chainWrite(fileId, async () => {
-            if (!this.isCurrent(fileId, epoch)) {
-              return false;
-            }
-            return updateCachedFileRevision(fileId, result.revision);
-          });
-          if (updatedClean && this.isCurrent(fileId, epoch)) {
-            const latest = this.states.get(fileId);
-            const stillClean =
-              latest?.status !== "pending" &&
-              latest?.status !== "syncing" &&
-              latest?.status !== "error";
-            if (stillClean) {
-              // PATCH does not return Drive's current text: clear `syncedTexts` so a dirty draft
-              // on an unseen remote edit still reconciles against Drive instead of clobbering it.
-              this.setSynced(fileId, result.revision, undefined, false);
-              this.queryClient.setQueryData<{ text: string; revision: string }>(
-                ["files", fileId, "content"],
-                (prev) => (prev === undefined ? prev : { ...prev, revision: result.revision }),
-              );
-            }
-          }
+        const contentKey = (id: string) => ["files", id, "content"];
+        const content = this.queryClient.getQueryData(contentKey(fileId));
+        if (content !== undefined) {
+          this.queryClient.setQueryData(contentKey(nextId), content);
+          this.queryClient.removeQueries({ queryKey: contentKey(fileId), exact: true });
         }
       }
       return result;
