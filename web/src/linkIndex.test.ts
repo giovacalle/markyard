@@ -1,7 +1,23 @@
-import { describe, expect, it } from "vite-plus/test";
-import { relativeReference, formatDestination } from "./attachmentResolver";
-import { findBacklinks, findHeading, planLinkRewrites, planMoveLinkRewrites } from "./linkIndex";
+import { QueryClient } from "@tanstack/react-query";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import type { DriveNode } from "./api";
+import {
+  findMarkdownDestinations,
+  formatDestination,
+  relativeReference,
+} from "./attachmentResolver";
+import {
+  findBacklinks,
+  findHeading,
+  planLinkRewrites,
+  planMoveLinkRewrites,
+  updateLinksAfterRename,
+  updateNoteLinksAfterMove,
+} from "./linkIndex";
 import { resolveNoteLink, rewriteIncomingNoteLinks, rewriteOutgoingNoteLinks } from "./noteLinks";
+import { registerOpenDocument } from "./openDocument";
+import type { SyncQueue } from "./syncQueue";
+import { childrenKey } from "./treeCache";
 import type { VaultDocument } from "./vaultDocuments";
 import type { VaultNote } from "./wikilinks";
 
@@ -21,6 +37,13 @@ const DOCS = [
   doc("b", "Beta.md", ["Work"], "Intro\r\n  * [[plan#Risks]] matters\r\n"),
   doc("c", "Gamma.md", [], "`[[Work/Plan]]` only in code"),
 ];
+
+/** The ids of the notes the Markdown links of `text` resolve to. */
+const linkedNotes = (text: string, notes: readonly VaultNote[], dir: readonly string[]) =>
+  findMarkdownDestinations(text, text, "link").map(({ rawDest }) => {
+    const link = resolveNoteLink(rawDest, notes, dir);
+    return link.status === "resolved" ? link.note.id : link.status;
+  });
 
 describe("findBacklinks", () => {
   it("lists every other note linking to the target with the linking lines", () => {
@@ -83,6 +106,38 @@ describe("planLinkRewrites", () => {
       ],
       ["both", "See [[Work/My Roadmap|the plan]] and [md link](<Work/My Roadmap.md#Intro>).\r\n"],
     ]);
+  });
+});
+
+describe("links to names with reserved URL characters (#226)", () => {
+  const before = [
+    doc("target", "Old.md", ["Work"], "# Old\n"),
+    doc("a", "A.md", [], "[x](Work/Old.md#Intro) [y](/Work/Old.md)\n"),
+  ];
+
+  it.each(["C# notes.md", "Why?.md", "50%25.md", "a%20b.md", "a#b?c%d<e>.md"])(
+    "still resolves rewritten links after a rename to %s",
+    (name) => {
+      const after = before.map((d) => (d.id === "target" ? { ...d, name } : d));
+      const [edit] = planLinkRewrites("target", name, before, before);
+      expect(linkedNotes(edit.text, after, [])).toEqual(["target", "target"]);
+      expect(edit.text).toContain("#Intro");
+    },
+  );
+
+  it("still resolves links inside a note moved away from a folder and a note with such names", () => {
+    const notes = [
+      doc("target", "C#.md", ["50%25 done?"], ""),
+      doc("moved", "M.md", ["50%25 done?"], "[x](C%23.md)\n"),
+    ];
+    const { text, count } = rewriteOutgoingNoteLinks(notes[1].text, {
+      noteId: "moved",
+      fromDir: notes[1].path,
+      toDir: ["Other"],
+      notes,
+    });
+    expect(count).toBe(1);
+    expect(linkedNotes(text, notes, ["Other"])).toEqual(["target"]);
   });
 });
 
@@ -272,6 +327,55 @@ describe("planMoveLinkRewrites", () => {
     }
 
     expect(checked).toBeGreaterThan(400);
+  });
+});
+
+describe("links in an open note (#226)", () => {
+  /** An open note at the root, holding `draft` over the cached "[[Old]]", and its sibling `target`. */
+  const openNote = (draft: string) => {
+    const queryClient = new QueryClient();
+    const node = (id: string, name: string, kind: DriveNode["kind"] = "markdown"): DriveNode => ({
+      id,
+      name,
+      kind,
+      modifiedTime: "2026-01-01T00:00:00.000Z",
+    });
+    queryClient.setQueryData(["root"], node("root", "Notes", "folder"));
+    queryClient.setQueryData(childrenKey("root"), [node("target", "New.md"), node("a", "A.md")]);
+    queryClient.setQueryData(["files", "a", "content"], { text: "[[Old]]", revision: '"r1"' });
+    const handle = { text: draft };
+    onTestFinished(
+      registerOpenDocument("a", {
+        getText: () => handle.text,
+        applyRewrite: (next) => {
+          handle.text = next;
+        },
+      }),
+    );
+    const enqueueSave = vi.fn();
+    return { queryClient, handle, enqueueSave, queue: { enqueueSave } as unknown as SyncQueue };
+  };
+
+  it("updates links in the unsaved draft after a rename, and keeps the rest of it", async () => {
+    const { queryClient, handle, enqueueSave, queue } = openNote("typed [[Old]] more");
+    expect(await updateLinksAfterRename(queryClient, queue, "target", "Old.md", "New.md")).toBe(1);
+    expect(handle.text).toBe("typed [[New]] more");
+    expect(enqueueSave).not.toHaveBeenCalled();
+  });
+
+  it("updates a link that only the draft has after a move", async () => {
+    const { queryClient, handle, enqueueSave, queue } = openNote("typed [x](Work/New.md)");
+    const count = await updateNoteLinksAfterMove(
+      queryClient,
+      queue,
+      "target",
+      "New.md",
+      ["Work"],
+      [],
+    );
+    expect(count).toBe(1);
+    expect(handle.text).toBe("typed [x](New.md)");
+    expect(enqueueSave).not.toHaveBeenCalled();
   });
 });
 

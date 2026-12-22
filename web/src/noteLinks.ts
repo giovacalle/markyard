@@ -251,9 +251,7 @@ export function rewriteIncomingNoteLinks(
       const cut = unwrapped.search(/[?#]/);
       const suffix = cut === -1 ? "" : unwrapped.slice(cut);
       const nextPath =
-        (unwrapped.startsWith("/")
-          ? `/${targetAfterSegments.join("/")}`
-          : relativeReference(docDir, targetAfterSegments)) + suffix;
+        relativeReference(unwrapped.startsWith("/") ? null : docDir, targetAfterSegments) + suffix;
       const nextDest = formatDestination(nextPath);
       if (nextDest !== dest.rawDest) {
         replacements.push({

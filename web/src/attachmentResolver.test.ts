@@ -444,6 +444,7 @@ describe("formatImageReference and relativeReference", () => {
     expect(relativeReference(["Notes", "2026"], ["Notes", "pic.png"])).toBe("../pic.png");
     expect(relativeReference(["Notes"], ["Notes", "pic.png"])).toBe("pic.png");
     expect(relativeReference(null, ["_attachments", "x.png"])).toBe("/_attachments/x.png");
+    expect(relativeReference(null, ["a#", "b?%.png"])).toBe("/a%23/b%3F%25.png");
   });
 
   it("wraps paths containing spaces or parentheses in angle brackets", () => {
@@ -547,6 +548,23 @@ describe("parseImageEmbed and hasImageEmbed", () => {
 });
 
 describe("rewriteAttachmentRefs", () => {
+  it("keeps a reference to an image with #, ? or % in its name working after a move (#226)", () => {
+    const index = makeIndex({
+      folders: [
+        { id: "att", name: "_attachments", parentId: "root" },
+        { id: "notes", name: "Notes", parentId: "root" },
+      ],
+      images: [{ id: "img", name: "C# 50%25?.png", parentId: "att" }],
+    });
+    const result = rewriteAttachmentRefs("![x](<_attachments/C%23 50%2525%3F.png>)", {
+      fromDir: [],
+      toDir: ["Notes"],
+      index,
+      attachmentsFolder: "_attachments",
+    });
+    expect(result.text).toBe("![x](<../_attachments/C%23 50%2525%3F.png>)");
+  });
+
   it("rewrites note-relative refs on folder move, preserves titles, and skips /, legacy, external, and code", () => {
     const text = [
       '![x](_attachments/x.png "Hero")',

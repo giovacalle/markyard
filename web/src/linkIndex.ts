@@ -162,10 +162,37 @@ export function findHeading(markdown: string, heading: string): HeadingItem | un
   return extractHeadings(markdown).find((item) => item.text.trim().toLowerCase() === wanted);
 }
 
+/** The cached notes, each with its unsaved draft as text while it is open. */
+async function readCurrentDocuments(queryClient: QueryClient): Promise<VaultDocument[]> {
+  const docs = await readVaultDocuments(queryClient);
+  return docs.map((doc) => {
+    const text = getOpenDocument(doc.id)?.getText();
+    return text === undefined ? doc : { ...doc, text };
+  });
+}
+
+/**
+ * Edits the draft of an open note and saves the others through the sync queue. Call it without
+ * awaiting after `readCurrentDocuments`, so no typing is lost. Answers how many notes changed.
+ */
+function applyLinkRewrites(
+  syncQueue: SyncQueue,
+  edits: readonly { doc: VaultDocument; text: string }[],
+): number {
+  for (const { doc, text } of edits) {
+    const open = getOpenDocument(doc.id);
+    if (open !== undefined) {
+      open.applyRewrite(text);
+    } else {
+      saveVaultDocument(syncQueue, doc, text);
+    }
+  }
+  return edits.length;
+}
+
 /**
  * After `renamedId` was renamed from `oldName` (the tree cache already holds the new name),
- * rewrites every cached note's links to it and saves them through the sync queue. Answers how
- * many notes changed.
+ * rewrites every cached note's links to it. Answers how many notes changed.
  */
 export async function updateLinksAfterRename(
   queryClient: QueryClient,
@@ -180,18 +207,13 @@ export async function updateLinksAfterRename(
   const notesBefore = knownVaultNotes(queryClient).map((note) =>
     note.id === renamedId ? { ...note, name: oldName } : note,
   );
-  const docs = await readVaultDocuments(queryClient);
-  const edits = planLinkRewrites(renamedId, newName, docs, notesBefore);
-  for (const { doc, text } of edits) {
-    saveVaultDocument(syncQueue, doc, text);
-  }
-  return edits.length;
+  const docs = await readCurrentDocuments(queryClient);
+  return applyLinkRewrites(syncQueue, planLinkRewrites(renamedId, newName, docs, notesBefore));
 }
 
 /**
  * After `movedId` moved from `fromDir` to `toDir` (the tree cache already holds the new folder),
- * rewrites every other cached note's relative note links to it and saves them through the sync
- * queue. Answers how many notes changed.
+ * rewrites every other cached note's relative note links to it. Answers how many notes changed.
  */
 export async function updateNoteLinksAfterMove(
   queryClient: QueryClient,
@@ -207,27 +229,6 @@ export async function updateNoteLinksAfterMove(
   const others = knownVaultNotes(queryClient).filter((note) => note.id !== movedId);
   const notesBefore: VaultNote[] = [...others, { id: movedId, name: movedName, path: fromDir }];
   const notesAfter: VaultNote[] = [...others, { id: movedId, name: movedName, path: toDir }];
-  const docs = await readVaultDocuments(queryClient);
-  const edits = planMoveLinkRewrites(movedId, docs, notesBefore, notesAfter);
-  for (const { doc, text } of edits) {
-    const liveOpenDoc = getOpenDocument(doc.id);
-    if (liveOpenDoc !== undefined) {
-      const latestText = liveOpenDoc.getText();
-      const finalText =
-        latestText === doc.text
-          ? text
-          : rewriteIncomingNoteLinks(latestText, {
-              targetId: movedId,
-              docDir: doc.path,
-              notesBefore,
-              notesAfter,
-            }).text;
-      if (finalText !== latestText) {
-        liveOpenDoc.applyRewrite(finalText);
-      }
-    } else {
-      saveVaultDocument(syncQueue, doc, text);
-    }
-  }
-  return edits.length;
+  const docs = await readCurrentDocuments(queryClient);
+  return applyLinkRewrites(syncQueue, planMoveLinkRewrites(movedId, docs, notesBefore, notesAfter));
 }
