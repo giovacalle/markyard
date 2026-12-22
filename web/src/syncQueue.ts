@@ -88,6 +88,8 @@ export class SyncQueue {
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly inFlightControllers = new Map<string, AbortController>();
   private readonly renaming = new Map<string, Promise<void>>();
+  /** The upload attempt running for a file. A rename waits for it, not for the whole flush. */
+  private readonly uploading = new Map<string, Promise<unknown>>();
   private readonly writeChains = new Map<string, Promise<unknown>>();
   private readonly syncedRevisions = new Map<string, string>();
   /** Drive text that `syncedRevisions` names, when known (it becomes a queued edit's base text). */
@@ -518,14 +520,14 @@ export class SyncQueue {
 
   /**
    * Records a freshly loaded remote revision (e.g. from GET /content or POST /files) when no
-   * local save or rename is currently in progress, preventing an older in-memory revision from
+   * local save is currently in progress, preventing an older in-memory revision from
    * overriding it later.
    */
   observeRemoteRevision(fileId: string, revision: string, text?: string): void {
     if (this.disposed || this.deletedFiles.has(fileId) || revision.length === 0) {
       return;
     }
-    if (this.inFlight.has(fileId) || this.renaming.has(fileId)) {
+    if (this.inFlight.has(fileId)) {
       return;
     }
     const state = this.states.get(fileId);
@@ -552,9 +554,10 @@ export class SyncQueue {
     call: () => Promise<{ node: DriveNode; revision: string }>,
   ): Promise<{ node: DriveNode; revision: string }> {
     // Wait for any previous rename or move on the same file to settle.
-    const prevRename = this.renaming.get(fileId);
-    if (prevRename !== undefined) {
+    let prevRename = this.renaming.get(fileId);
+    while (prevRename !== undefined) {
       await prevRename.catch(() => undefined);
+      prevRename = this.renaming.get(fileId);
     }
 
     let release!: () => void;
@@ -564,11 +567,9 @@ export class SyncQueue {
     this.renaming.set(fileId, gate);
 
     try {
-      // Wait for any active PUT to finish so PATCH never invalidates its If-Match mid-flight.
-      const activePut = this.inFlight.get(fileId);
-      if (activePut !== undefined) {
-        await activePut.catch(() => undefined);
-      }
+      // Wait for any active PUT to finish so PATCH never invalidates its If-Match mid-flight. The
+      // flush it belongs to waits for this rename before it sends more.
+      await this.uploading.get(fileId)?.catch(() => undefined);
 
       const result = await call();
       const nextId = result.node.id;
@@ -627,11 +628,13 @@ export class SyncQueue {
     this.inFlightControllers.set(fileId, controller);
 
     const run = (async () => {
-      let reconciledSeq: number | null = null;
+      const reconciled: { seq: number | null } = { seq: null };
       while (this.isCurrent(fileId, epoch)) {
         const pendingRename = this.renaming.get(fileId);
         if (pendingRename !== undefined) {
           await pendingRename.catch(() => undefined);
+          // The rename moved the revision, so the next save may have to be checked again.
+          reconciled.seq = null;
           continue;
         }
         const pendingWrite = this.writeChains.get(fileId);
@@ -645,108 +648,14 @@ export class SyncQueue {
         if (this.renaming.has(fileId)) {
           continue;
         }
-        const entry = await readPendingWrite(fileId);
-        if (entry === undefined || !this.isCurrent(fileId, epoch)) {
-          return;
-        }
-        const currentState = this.states.get(fileId);
-        if (
-          !force &&
-          currentState?.status === "error" &&
-          isPermanentSyncError(currentState.error)
-        ) {
-          return;
-        }
-        if (!isOnline()) {
-          this.setFileState(fileId, { status: "pending" });
-          return;
-        }
-
-        this.setFileState(fileId, { status: "syncing" });
-        try {
-          let newRevision: string;
-          let syncedText = entry.text;
-          try {
-            if (entry.baseRevision.length === 0) {
-              // No usable tag (the BFF would answer 428): reconcile against Drive instead.
-              throw new ApiError(428, "precondition_required", "Missing revision tag.");
-            }
-            newRevision = await saveContent(
-              entry.fileId,
-              entry.text,
-              entry.baseRevision,
-              controller.signal,
-            );
-          } catch (error) {
-            if (!this.isCurrent(fileId, epoch)) {
-              return;
-            }
-            if (
-              reconciledSeq === entry.seq ||
-              !(isConflict(error) || isPreconditionRequired(error))
-            ) {
-              throw error;
-            }
-            reconciledSeq = entry.seq;
-            const outcome = await this.reconcile(entry, epoch, controller.signal);
-            if (!this.isCurrent(fileId, epoch)) {
-              return;
-            }
-            if (outcome.kind === "rebased") {
-              continue;
-            }
-            if (outcome.kind === "unreachable") {
-              // Propagate the read error (401, 404, 429, 5xx, network) instead of masking it as 412.
-              throw outcome.error;
-            }
-            if (outcome.kind !== "done") {
-              throw isConflict(error)
-                ? error
-                : new ApiError(
-                    412,
-                    "conflict",
-                    "The vault did not confirm which version this edit is based on.",
-                  );
-            }
-            newRevision = outcome.remote.revision;
-            syncedText = outcome.remote.text;
+        const upload = this.uploadOnce(fileId, epoch, controller.signal, force, reconciled);
+        this.uploading.set(fileId, upload);
+        const outcome = await upload.finally(() => {
+          if (this.uploading.get(fileId) === upload) {
+            this.uploading.delete(fileId);
           }
-          if (!this.isCurrent(fileId, epoch)) {
-            return;
-          }
-          this.onNetworkSuccess?.();
-          this.retryAttempts.delete(fileId);
-          this.bumpGeneration(fileId);
-          this.setSynced(fileId, newRevision, syncedText, true);
-          const next = await this.chainWrite(fileId, async () => {
-            if (!this.isCurrent(fileId, epoch)) {
-              return undefined;
-            }
-            return completePendingWrite(fileId, entry.seq, entry.text, newRevision);
-          });
-          if (next === undefined || !this.isCurrent(fileId, epoch)) {
-            return;
-          }
-          this.queryClient.setQueryData(["files", fileId, "content"], {
-            text: next !== null ? next.text : entry.text,
-            revision: newRevision,
-          });
-          if (next === null) {
-            this.setFileState(fileId, { status: "synced" });
-            return;
-          }
-          // A newer local edit arrived while the PUT was in flight: loop immediately with the new ETag.
-        } catch (error) {
-          if (!this.isCurrent(fileId, epoch)) {
-            return;
-          }
-          if (error instanceof TypeError) {
-            this.onNetworkError?.();
-          }
-          if (isUnauthenticated(error)) {
-            void this.queryClient.invalidateQueries({ queryKey: ["session"] });
-          }
-          this.fail(fileId, error);
+        });
+        if (outcome === "stop") {
           return;
         }
       }
@@ -761,6 +670,109 @@ export class SyncQueue {
 
     this.inFlight.set(fileId, run);
     return run;
+  }
+
+  /** One upload attempt of the queued text: `again` when there is more to send, else `stop`. */
+  private async uploadOnce(
+    fileId: string,
+    epoch: EpochToken,
+    signal: AbortSignal,
+    force: boolean,
+    reconciled: { seq: number | null },
+  ): Promise<"again" | "stop"> {
+    const entry = await readPendingWrite(fileId);
+    if (entry === undefined || !this.isCurrent(fileId, epoch)) {
+      return "stop";
+    }
+    const currentState = this.states.get(fileId);
+    if (!force && currentState?.status === "error" && isPermanentSyncError(currentState.error)) {
+      return "stop";
+    }
+    if (!isOnline()) {
+      this.setFileState(fileId, { status: "pending" });
+      return "stop";
+    }
+
+    this.setFileState(fileId, { status: "syncing" });
+    try {
+      let newRevision: string;
+      let syncedText = entry.text;
+      try {
+        if (entry.baseRevision.length === 0) {
+          // No usable tag (the BFF would answer 428): reconcile against Drive instead.
+          throw new ApiError(428, "precondition_required", "Missing revision tag.");
+        }
+        newRevision = await saveContent(entry.fileId, entry.text, entry.baseRevision, signal);
+      } catch (error) {
+        if (!this.isCurrent(fileId, epoch)) {
+          return "stop";
+        }
+        if (reconciled.seq === entry.seq || !(isConflict(error) || isPreconditionRequired(error))) {
+          throw error;
+        }
+        reconciled.seq = entry.seq;
+        const outcome = await this.reconcile(entry, epoch, signal);
+        if (!this.isCurrent(fileId, epoch)) {
+          return "stop";
+        }
+        if (outcome.kind === "rebased") {
+          return "again";
+        }
+        if (outcome.kind === "unreachable") {
+          // Propagate the read error (401, 404, 429, 5xx, network) instead of masking it as 412.
+          throw outcome.error;
+        }
+        if (outcome.kind !== "done") {
+          throw isConflict(error)
+            ? error
+            : new ApiError(
+                412,
+                "conflict",
+                "The vault did not confirm which version this edit is based on.",
+              );
+        }
+        newRevision = outcome.remote.revision;
+        syncedText = outcome.remote.text;
+      }
+      if (!this.isCurrent(fileId, epoch)) {
+        return "stop";
+      }
+      this.onNetworkSuccess?.();
+      this.retryAttempts.delete(fileId);
+      this.bumpGeneration(fileId);
+      this.setSynced(fileId, newRevision, syncedText, true);
+      const next = await this.chainWrite(fileId, async () => {
+        if (!this.isCurrent(fileId, epoch)) {
+          return undefined;
+        }
+        return completePendingWrite(fileId, entry.seq, entry.text, newRevision);
+      });
+      if (next === undefined || !this.isCurrent(fileId, epoch)) {
+        return "stop";
+      }
+      this.queryClient.setQueryData(["files", fileId, "content"], {
+        text: next !== null ? next.text : entry.text,
+        revision: newRevision,
+      });
+      if (next === null) {
+        this.setFileState(fileId, { status: "synced" });
+        return "stop";
+      }
+      // A newer local edit arrived while the PUT was in flight: go again at once with the new ETag.
+      return "again";
+    } catch (error) {
+      if (!this.isCurrent(fileId, epoch)) {
+        return "stop";
+      }
+      if (error instanceof TypeError) {
+        this.onNetworkError?.();
+      }
+      if (isUnauthenticated(error)) {
+        void this.queryClient.invalidateQueries({ queryKey: ["session"] });
+      }
+      this.fail(fileId, error);
+      return "stop";
+    }
   }
 
   retryFile(fileId: string): Promise<void> {

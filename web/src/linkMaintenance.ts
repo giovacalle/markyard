@@ -348,6 +348,7 @@ async function saveNotesThroughQueue(
       message: `Saving notes (${i + 1}/${saves.length})…`,
     });
 
+    ctx.syncQueue.observeRemoteRevision(item.id, item.revision, item.baseText);
     const state = await ctx.syncQueue.saveAndSettle(
       item.id,
       item.nextText,

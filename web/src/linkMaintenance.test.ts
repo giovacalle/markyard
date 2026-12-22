@@ -352,6 +352,41 @@ describe("linkMaintenance", () => {
     }
   });
 
+  it("updates a note saved here and then edited on another device", async () => {
+    const { queryClient, syncQueue } = makeHarness();
+    const index: VaultIndex = {
+      rootId: "root",
+      folders: [{ id: "f-att", name: "_attachments", parentId: "root", modifiedTime: T }],
+      files: [{ id: "n-1", name: "Note.md", parentId: "root", modifiedTime: T }],
+      images: [{ id: "img-1", name: "a.png", parentId: "f-att", modifiedTime: T }],
+      truncated: false,
+    };
+    let remote = { text: "old", etag: '"e1"' };
+    server.use(
+      http.get("/api/vault/index", () => HttpResponse.json(index)),
+      http.get("/api/files/n-1/content", () => contentResponse(remote.text, remote.etag)),
+      http.put("/api/files/n-1/content", async ({ request }) => {
+        if (request.headers.get("If-Match") !== remote.etag) {
+          return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+        }
+        remote = { text: await request.text(), etag: `${remote.etag.slice(0, -1)}+"` };
+        return new HttpResponse(null, { status: 204, headers: { ETag: remote.etag } });
+      }),
+    );
+    expect((await syncQueue.saveAndSettle("n-1", "mine", '"e1"', "old")).status).toBe("synced");
+    remote = { text: "theirs ![a](/api/files/img-1/blob)", etag: '"e9"' };
+
+    const result = await runConvertLegacyLinks({
+      queryClient,
+      syncQueue,
+      attachmentsFolder: "_attachments",
+    });
+
+    expect(result).toMatchObject({ status: "completed", notesUpdated: 1, skippedConflicts: [] });
+    expect(remote.text).toBe("theirs ![a](_attachments/a.png)");
+    syncQueue.dispose();
+  });
+
   it("stops on non-conflict save error, leaves write in outbox, and skips it on rerun", async () => {
     const { queryClient, syncQueue } = makeHarness();
     const index: VaultIndex = {
