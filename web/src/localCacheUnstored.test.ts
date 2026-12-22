@@ -296,3 +296,53 @@ it("keeps the text of a new note when storage is full", async () => {
   expect(await readCachedFile(created.node.id)).toMatchObject({ text: "from the template" });
   dispose();
 });
+
+it("does not get stuck on a listing that could not be updated while storage was full", async () => {
+  const names = new Map([
+    ["dir-p", "Parent"],
+    ["dir-x", "Doomed"],
+    ["dir-s", "Sub"],
+    ["dir-i", "Inner"],
+  ]);
+  const { queryClient, opsQueue, dispose } = makeHarness();
+  for (const [parentId, id] of [
+    ["root", "dir-p"],
+    ["dir-p", "dir-x"],
+    ["dir-x", "dir-s"],
+    ["dir-s", "dir-i"],
+  ]) {
+    const nodes = [makeNode(id, names.get(id)!, "folder")];
+    queryClient.setQueryData(childrenKey(parentId), nodes);
+    await writeCachedFolder(parentId, nodes);
+  }
+  let deleteFails = true;
+  server.use(
+    http.patch("/api/folders/:id", async ({ request, params }) => {
+      const id = String(params.id);
+      const { name } = (await request.json()) as { name?: string };
+      return HttpResponse.json(makeNode(id, name ?? names.get(id)!, "folder"));
+    }),
+    http.delete("/api/folders/:id", () =>
+      deleteFails
+        ? HttpResponse.json({ code: "failed", message: "Failed" }, { status: 500 })
+        : new HttpResponse(null, { status: 204 }),
+    ),
+  );
+
+  setOnline(false);
+  const storage = fillStorage("folders", "ops");
+  await opsQueue.moveNode({ id: "dir-s", kind: "folder", toParentId: "root" });
+  await opsQueue.deleteFolder("dir-x", "dir-p");
+  setOnline(true);
+  await opsQueue.flushAll();
+  setOnline(false);
+  storage.free();
+  await opsQueue.moveNode({ id: "dir-i", kind: "folder", toParentId: "dir-p" });
+  await opsQueue.renameFolder("dir-i", "Doomed");
+
+  deleteFails = false;
+  setOnline(true);
+  await opsQueue.flushAll({ force: true });
+  expect(opsQueue.getSnapshot().ops).toEqual([]);
+  dispose();
+});

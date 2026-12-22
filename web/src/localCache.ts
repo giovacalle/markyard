@@ -1365,61 +1365,58 @@ function opHasParentId(
 }
 
 /**
- * Op ids of the queued moves whose item still sits under `folderId` on the backend, where a move
- * or a delete has no effect until its op is sent. `localParents` holds the parents known locally.
- * `deleteSeq` is the queue position of the folder's delete.
+ * Op ids of the queued ops that put an item in `folderId`, take one out, or delete one there, at any
+ * depth. An item can have several parents here: each place that a queued op moves it from or to.
+ * `localParents` holds the parents known locally, which may disagree when a listing is out of date.
  */
-function queuedMovesOutOf(
+function opsMovingThrough(
   folderId: string,
   ops: readonly PendingOp[],
-  localParents: ReadonlyMap<string, string>,
-  deleteSeq = Infinity,
+  localParents: Iterable<readonly [id: string, parentId: string]>,
 ): string[] {
-  const moves = ops.filter(
-    (o): o is Extract<PendingOp, { kind: "move_file" | "move_folder" }> =>
-      o.kind === "move_file" || o.kind === "move_folder",
-  );
-  if (moves.length === 0) {
-    return [];
+  const parents = new Map<string, Set<string>>();
+  const addParent = (id: string, parentId: string | undefined) => {
+    if (parentId !== undefined) {
+      parents.set(id, (parents.get(id) ?? new Set()).add(parentId));
+    }
+  };
+  const placesOf = (o: PendingOp) => [
+    "parentId" in o ? o.parentId : undefined,
+    "previousParentId" in o ? o.previousParentId : undefined,
+  ];
+  for (const [id, parentId] of localParents) {
+    addParent(id, parentId);
   }
-  const backendParents = new Map(localParents);
   for (const o of ops) {
-    if (o.kind !== "delete_folder") {
-      continue;
+    for (const place of placesOf(o)) {
+      addParent(o.targetId, place);
     }
-    if (o.previousParentId !== undefined) {
-      backendParents.set(o.targetId, o.previousParentId);
-    }
-    for (const folder of o.previousSubtree?.folders ?? []) {
+    for (const folder of o.kind === "delete_folder" ? (o.previousSubtree?.folders ?? []) : []) {
       for (const child of folder.nodes) {
-        backendParents.set(child.id, folder.folderId);
+        addParent(child.id, folder.folderId);
       }
     }
   }
-  // Latest first, so the earliest move of an item sets the parent it still has on the backend.
-  for (const move of moves.toReversed()) {
-    if (move.previousParentId !== undefined) {
-      backendParents.set(move.targetId, move.previousParentId);
-    }
-  }
-  const isUnderFolder = (start: string): boolean => {
-    const seen = new Set<string>();
-    let cur: string | undefined = start;
-    while (cur !== undefined && !seen.has(cur)) {
-      if (cur === folderId) {
+  const isInside = (start: string): boolean => {
+    const reached = new Set([start]);
+    for (const id of reached) {
+      if (id === folderId) {
         return true;
       }
-      seen.add(cur);
-      cur = backendParents.get(cur);
+      for (const parentId of parents.get(id) ?? []) {
+        reached.add(parentId);
+      }
     }
     return false;
   };
-  // A move with no recorded source could come from anywhere, but not from a folder already deleted.
-  return moves
-    .filter((o) =>
-      o.previousParentId === undefined
-        ? (o.seq ?? 0) < deleteSeq
-        : isUnderFolder(o.previousParentId),
+  return ops
+    .filter(
+      (o) =>
+        !("onlyIfEmpty" in o && o.onlyIfEmpty === true) &&
+        // A move with no recorded source could come from anywhere.
+        (((o.kind === "move_file" || o.kind === "move_folder") &&
+          o.previousParentId === undefined) ||
+          placesOf(o).some((place) => place !== undefined && isInside(place))),
     )
     .map((o) => o.opId);
 }
@@ -1432,9 +1429,17 @@ export function opsHoldingBack(op: PendingOp, ops: readonly PendingOp[]): string
   if (op.kind !== "delete_folder" || op.onlyIfEmpty === true) {
     return [];
   }
-  const recorded = ops.filter((o) => op.waitsForOpIds?.includes(o.opId)).map((o) => o.opId);
-  // Worked out again for a delete queued by an earlier version, which recorded nothing.
-  return [...new Set([...recorded, ...queuedMovesOutOf(op.targetId, ops, new Map(), op.seq)])];
+  if (op.waitsForOpIds !== undefined) {
+    const recorded = op.waitsForOpIds;
+    return ops.filter((o) => recorded.includes(o.opId)).map((o) => o.opId);
+  }
+  // Queued by an earlier version, which recorded nothing and could queue the move after the delete.
+  const moves = ops.filter(
+    (o) =>
+      (o.kind === "move_file" || o.kind === "move_folder") &&
+      (o.previousParentId !== undefined || (o.seq ?? 0) < (op.seq ?? 0)),
+  );
+  return opsMovingThrough(op.targetId, [...moves, op], []).filter((id) => id !== op.opId);
 }
 
 /**
@@ -1456,42 +1461,17 @@ export function holdsFolderName(
 }
 
 /**
- * Makes the folder deletes that waited for a cancelled move wait for the delete that replaced it.
- * Discarding that delete puts the item back in its folder, which must then still be there.
+ * Whether an op queued after `op`, on an item outside `deletedIds`, may need `op` to be sent first:
+ * a folder delete that waits for it, or an op that reuses the name or place it frees.
  */
-async function waitForReplacingDeletes(
-  db: CacheDb,
-  before: readonly PendingOp[],
-  cancelledOpIds: readonly string[],
-  deletes: readonly PendingOp[],
-): Promise<void> {
-  const cancelledMoves = before.filter(
-    (o) => (o.kind === "move_file" || o.kind === "move_folder") && cancelledOpIds.includes(o.opId),
+function isNeededLater(
+  op: PendingOp,
+  ops: readonly PendingOp[],
+  deletedIds: ReadonlySet<string>,
+): boolean {
+  return ops.some(
+    (o) => (o.seq ?? 0) > (op.seq ?? 0) && o.kind !== "delete_file" && !deletedIds.has(o.targetId),
   );
-  if (cancelledMoves.length === 0 || deletes.length === 0) {
-    return;
-  }
-  for (const op of await db.ops.toArray()) {
-    const old = before.find((o) => o.opId === op.opId);
-    if (old === undefined || op.kind !== "delete_folder") {
-      continue;
-    }
-    const held = opsHoldingBack(old, before);
-    const replacing = cancelledMoves
-      .filter((move) => held.includes(move.opId))
-      .flatMap((move) => {
-        const own = deletes.filter((d) => d.targetId === move.targetId);
-        return own.length > 0 ? own : deletes;
-      })
-      .map((d) => d.opId)
-      .filter((opId) => opId !== op.opId);
-    if (replacing.length > 0) {
-      await db.ops.put({
-        ...op,
-        waitsForOpIds: [...new Set([...(op.waitsForOpIds ?? []), ...replacing])],
-      });
-    }
-  }
 }
 
 function parentCreatedAfter(all: readonly PendingOp[], parentId: string, seq: number): boolean {
@@ -1877,7 +1857,13 @@ export function enqueueOrCoalesceOp(
             activeOp = null;
           } else {
             // Real file OR create_file is currently in-flight.
-            const mutableOps = all.filter((o) => o.targetId === targetId && isMutable(o));
+            const deletedIds = new Set([targetId]);
+            const mutableOps = all.filter(
+              (o) =>
+                o.targetId === targetId &&
+                isMutable(o) &&
+                (o.kind === "delete_file" || !isNeededLater(o, all, deletedIds)),
+            );
             let previousParentId = incoming.previousParentId;
             let previousNode = incoming.previousNode;
             let alreadyHasDelete = false;
@@ -2041,7 +2027,32 @@ export function enqueueOrCoalesceOp(
           const createRootOp = all.find(
             (o) => o.kind === "create_folder" && o.targetId === rootFolderId,
           );
-          const isUnflushedLocalRoot = createRootOp !== undefined && isMutable(createRootOp);
+          const deletedIds = new Set([...folderSet, ...fileSet]);
+          // A folder never sent is dropped with its ops, unless something queued later needs them.
+          const isUnflushedLocalRoot =
+            createRootOp !== undefined &&
+            isMutable(createRootOp) &&
+            !all.some(
+              (o) =>
+                deletedIds.has(o.targetId) &&
+                /^(move|rename)_/.test(o.kind) &&
+                isNeededLater(o, all, deletedIds),
+            );
+          const isUnsentLocalFile = (id: string) =>
+            all.some((o) => o.kind === "create_file" && o.targetId === id && isMutable(o));
+          // Otherwise the ops that build the folder stay queued before its delete, so that other
+          // deletes can rely on them, and discarding this one leaves nothing out.
+          const isDropped = (o: PendingOp): boolean => {
+            if (!isMutable(o) || !deletedIds.has(o.targetId)) {
+              return false;
+            }
+            if (isUnflushedLocalRoot || isUnsentLocalFile(o.targetId)) {
+              return true;
+            }
+            const isRename = o.kind === "rename_file" || o.kind === "rename_folder";
+            const isRootMove = o.kind === "move_folder" && o.targetId === rootFolderId;
+            return (isRename || isRootMove) && !isNeededLater(o, all, deletedIds);
+          };
 
           const folderIdsArr = Array.from(folderSet);
           const fileIdsArr = Array.from(fileSet);
@@ -2050,6 +2061,17 @@ export function enqueueOrCoalesceOp(
           const subtreeSnapshot =
             incoming.previousSubtree ??
             (await readSubtreeSnapshotInTx(db, folderIdsArr, fileIdsArr));
+          // The items whose rename is dropped still have their old name if this delete is discarded.
+          const oldNames = new Map<string, string>();
+          for (const o of all.toReversed()) {
+            if ((o.kind === "rename_file" || o.kind === "rename_folder") && isDropped(o)) {
+              oldNames.set(o.targetId, o.previousName);
+            }
+          }
+          const withOldName = (n: DriveNode) => ({ ...n, name: oldNames.get(n.id) ?? n.name });
+          for (const folder of subtreeSnapshot.folders) {
+            folder.nodes = folder.nodes.map(withOldName);
+          }
 
           // Identify real items that must receive their own `delete_file` / `delete_folder` op
           // because they live outside any real folder being deleted on Drive (either moved into a
@@ -2063,9 +2085,6 @@ export function enqueueOrCoalesceOp(
               if (realIdsNeedingDelete.has(cur)) {
                 return true;
               }
-              if (!isUnflushedLocalRoot && cur === rootFolderId) {
-                return true;
-              }
               if (!folderSet.has(cur)) {
                 return false;
               }
@@ -2075,7 +2094,7 @@ export function enqueueOrCoalesceOp(
           };
 
           // First check real folders inside `folderSet` (excluding rootFolderId), then real files.
-          for (const fid of folderIdsArr) {
+          for (const fid of isUnflushedLocalRoot ? folderIdsArr : []) {
             if (fid === rootFolderId || isLocalId(fid)) {
               continue;
             }
@@ -2090,7 +2109,7 @@ export function enqueueOrCoalesceOp(
               realIdsNeedingDelete.set(fid, "folder");
             }
           }
-          for (const fileId of fileIdsArr) {
+          for (const fileId of isUnflushedLocalRoot ? fileIdsArr : []) {
             if (isLocalId(fileId)) {
               continue;
             }
@@ -2116,6 +2135,7 @@ export function enqueueOrCoalesceOp(
           // and emit a follow-up `delete_*` for it so Drive trashes it once it remaps.
           for (const o of all) {
             if (
+              isUnflushedLocalRoot &&
               !isMutable(o) &&
               o.targetId !== rootFolderId &&
               (o.kind === "create_file" || o.kind === "create_folder") &&
@@ -2188,17 +2208,18 @@ export function enqueueOrCoalesceOp(
           // Preserve original pre-rename/move snapshot for `rootFolderId` if deleting a real folder.
           let rootPreviousParentId = incoming.previousParentId;
           let rootPreviousNode = incoming.previousNode;
-          const rootEarliestRename = earliestRenameByTarget.get(rootFolderId);
-          if (rootEarliestRename !== undefined && rootPreviousNode !== undefined) {
-            rootPreviousNode = { ...rootPreviousNode, name: rootEarliestRename.previousName };
+          if (rootPreviousNode !== undefined) {
+            rootPreviousNode = withOldName(rootPreviousNode);
           }
-          const rootEarliestMove = earliestMoveByTarget.get(rootFolderId);
-          if (rootEarliestMove?.previousParentId !== undefined) {
-            rootPreviousParentId = rootEarliestMove.previousParentId;
+          const rootMove = all.find(
+            (o) => o.kind === "move_folder" && o.targetId === rootFolderId && isDropped(o),
+          );
+          if (rootMove?.kind === "move_folder" && rootMove.previousParentId !== undefined) {
+            rootPreviousParentId = rootMove.previousParentId;
           }
 
-          // Cancel all mutable ops targeting any folder or file inside the deleted subtree.
           let alreadyHasRootDelete = false;
+          let conditionalDelete: PendingOp | undefined;
           for (const o of all) {
             if (!isMutable(o) || o.seq === undefined) {
               continue;
@@ -2208,17 +2229,18 @@ export function enqueueOrCoalesceOp(
               o.kind === "delete_folder" &&
               !isUnflushedLocalRoot
             ) {
-              alreadyHasRootDelete = true;
-              activeOp = o;
               if (o.onlyIfEmpty === true && incoming.onlyIfEmpty !== true) {
                 // An explicit delete outranks a trash-only-if-empty one queued earlier.
                 const { onlyIfEmpty: _conditional, ...unconditional } = o;
-                await db.ops.put(unconditional);
-                activeOp = unconditional;
+                conditionalDelete = unconditional;
+                await db.ops.delete(o.seq);
+              } else {
+                alreadyHasRootDelete = true;
+                activeOp = o;
               }
               continue;
             }
-            if (folderSet.has(o.targetId) || fileSet.has(o.targetId)) {
+            if (isDropped(o)) {
               await db.ops.delete(o.seq);
               cancelledOpIds.push(o.opId);
             }
@@ -2248,18 +2270,18 @@ export function enqueueOrCoalesceOp(
           await removeIdsFromDbFolders(db, new Set([rootFolderId]), now);
 
           const remainingOps = await db.ops.orderBy("seq").toArray();
-          const localParents = new Map(cachedParentById);
-          for (const fid of options?.knownDescendantFolderIds ?? []) {
-            if (fid !== rootFolderId && !localParents.has(fid)) {
-              localParents.set(fid, rootFolderId);
-            }
-          }
+          const localParents = [
+            ...cachedParentById,
+            ...(options?.knownDescendantFolderIds ?? []).map((id) => [id, rootFolderId] as const),
+          ];
           const withWaits = (op: PendingOp): PendingOp => {
             if (op.kind !== "delete_folder") {
               return op;
             }
-            const waitsForOpIds = queuedMovesOutOf(op.targetId, remainingOps, localParents);
-            return waitsForOpIds.length === 0 ? op : { ...op, waitsForOpIds };
+            return {
+              ...op,
+              waitsForOpIds: opsMovingThrough(op.targetId, remainingOps, localParents),
+            };
           };
 
           // Insert emitted delete ops for real items moved into the deleted subtree.
@@ -2272,19 +2294,16 @@ export function enqueueOrCoalesceOp(
 
           if (!isUnflushedLocalRoot && !alreadyHasRootDelete) {
             activeOp = await addOp(
-              withWaits({
-                ...incoming,
-                previousParentId: rootPreviousParentId,
-                previousNode: rootPreviousNode,
-                previousSubtree: subtreeSnapshot,
-              }),
+              withWaits(
+                conditionalDelete ?? {
+                  ...incoming,
+                  previousParentId: rootPreviousParentId,
+                  previousNode: rootPreviousNode,
+                  previousSubtree: subtreeSnapshot,
+                },
+              ),
             );
           }
-        }
-
-        if (incoming.kind === "delete_file" || incoming.kind === "delete_folder") {
-          const deletes = activeOp === null ? emittedDeleteOps : [activeOp, ...emittedDeleteOps];
-          await waitForReplacingDeletes(db, all, cancelledOpIds, deletes);
         }
 
         const claimReleases = await recordClaimReleasesInTx(db, all, now);
@@ -2896,8 +2915,17 @@ export function discardPendingOpInDb(opId: string): Promise<{
                 o.targetId === target.targetId &&
                 o.kind === target.kind,
             );
+            const laterDelete = all.find(
+              (o) => o.targetId === target.targetId && o.kind.startsWith("delete_"),
+            );
             if (laterRename !== undefined) {
               await db.ops.put({ ...laterRename, previousName: target.previousName } as PendingOp);
+            } else if (laterDelete !== undefined && "previousNode" in laterDelete) {
+              const node = laterDelete.previousNode && {
+                ...laterDelete.previousNode,
+                name: target.previousName,
+              };
+              await db.ops.put({ ...laterDelete, previousNode: node });
             }
           } else if (target.kind === "move_file" || target.kind === "move_folder") {
             const laterMove = all.find(
@@ -2905,7 +2933,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
                 o.seq !== undefined &&
                 o.seq > target.seq! &&
                 o.targetId === target.targetId &&
-                o.kind === target.kind,
+                (o.kind === target.kind || o.kind === "delete_file"),
             );
             if (laterMove !== undefined) {
               await db.ops.put({

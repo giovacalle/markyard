@@ -243,39 +243,6 @@ function reusesDeletedName(
   return holdsFolderName(deleted, parentId, name);
 }
 
-/**
- * Whether `op` can only be sent after `first`, directly or through other queued ops. `parentOf`
- * gives the folder that holds an item now.
- */
-function mustFollow(
-  op: PendingOp,
-  first: PendingOp,
-  ops: readonly PendingOp[],
-  parentOf: (id: string) => string | undefined,
-): boolean {
-  const reached = new Set([op]);
-  for (const current of reached) {
-    if (current.opId === first.opId) {
-      return true;
-    }
-    const holding = opsHoldingBack(current, ops);
-    const parentId = "parentId" in current ? current.parentId : parentOf(current.targetId);
-    for (const o of ops) {
-      const isEarlier = (o.seq ?? 0) < (current.seq ?? 0);
-      if (
-        holding.includes(o.opId) ||
-        (isEarlier &&
-          (o.targetId === current.targetId ||
-            ("parentId" in current && o.targetId === parentId) ||
-            reusesDeletedName(current, parentId, [o])))
-      ) {
-        reached.add(o);
-      }
-    }
-  }
-  return false;
-}
-
 export function isPermanentOpError(error: unknown): boolean {
   return !isTransientError(error) && !(error instanceof NotStoredError);
 }
@@ -330,10 +297,13 @@ function nowIso(ts = Date.now()): string {
   return new Date(ts).toISOString();
 }
 
-/** Whether a later op of the same kind, such as a second move, decides where `op`'s item ends. */
+/** Whether a later op, such as a second move or a delete, decides where `op`'s item ends. */
 function isSuperseded(op: PendingOp, ops: readonly PendingOp[]): boolean {
   return ops.some(
-    (o) => o.kind === op.kind && o.targetId === op.targetId && (o.seq ?? 0) > (op.seq ?? 0),
+    (o) =>
+      (o.kind === op.kind || o.kind === "delete_file" || o.kind === "delete_folder") &&
+      o.targetId === op.targetId &&
+      (o.seq ?? 0) > (op.seq ?? 0),
   );
 }
 
@@ -1864,21 +1834,6 @@ export class OpsQueue {
     return run;
   }
 
-  /** Whether a folder delete must wait for the move, or for the delete that replaced it. */
-  private isHeldBack(op: PendingOp, ops: readonly PendingOp[]): boolean {
-    const holding = opsHoldingBack(op, ops);
-    return ops.some(
-      (o) =>
-        holding.includes(o.opId) &&
-        // Waiting for a replacing delete only keeps undo possible, so it must not stop the queue
-        // when that delete is itself behind `op`. The item is meant to be trashed either way.
-        !(
-          (o.kind === "delete_file" || o.kind === "delete_folder") &&
-          mustFollow(o, op, ops, (id) => knownParentId(this.queryClient, id))
-        ),
-    );
-  }
-
   private async drainOnce(epoch: number, force: boolean): Promise<void> {
     await this.ensureHydrated(epoch);
     const blockedIds = new Set<string>();
@@ -1914,7 +1869,7 @@ export class OpsQueue {
         const isHeld =
           heldIds.has(op.targetId) ||
           ("parentId" in op && heldIds.has(op.parentId)) ||
-          this.isHeldBack(op, ops) ||
+          opsHoldingBack(op, ops).length > 0 ||
           reusesDeletedName(op, parentId, skipped);
         if (isHeld) {
           heldIds.add(op.targetId);
