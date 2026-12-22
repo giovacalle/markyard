@@ -42,6 +42,7 @@ import {
   conditionalWritesUnsupported,
   conflict,
   Conflict,
+  folderMarkerMetadataUnsupported,
   invalidMove,
   invalidRequest,
   nameExists,
@@ -95,6 +96,8 @@ const NAME_TAKEN = "An item with this name already exists in this folder.";
 const INVALID_CURSOR = "Invalid continuation cursor.";
 const BAD_IDEMPOTENCY_KEY = "Invalid Idempotency-Key header.";
 const PROBE_NAME = "conditional-write-probe";
+const MARKER_PROBE_NAME = "folder-marker-probe";
+const MARKER_PROBE_CLAIM = "probe";
 const PROBE_WRONG_ETAG_A = '"00000000000000000000000000000000"';
 const PROBE_WRONG_ETAG_B = '"11111111111111111111111111111111"';
 const ACCOUNT_ROOT_NAME = "My files";
@@ -377,6 +380,19 @@ export const s3VaultStore = (
       };
     };
 
+    /** Folder rename, move and trash resume from the claim on the destination marker (#239). */
+    const probeFolderMarker = (acctPrefix: string): Effect.Effect<void, StoreFailure, S3.S3R> =>
+      Effect.gen(function* () {
+        const key = `${acctPrefix}${HIDDEN_DIR_NAME}/${MARKER_PROBE_NAME}/`;
+        yield* S3.putObject(config, key, new Uint8Array(0), NON_NATIVE_FILE_MIME, {
+          [CLAIM_META_KEY]: MARKER_PROBE_CLAIM,
+        });
+        const marker = yield* S3.headObject(config, key);
+        if (marker.metadata[CLAIM_META_KEY] !== MARKER_PROBE_CLAIM) {
+          return yield* Effect.fail(folderMarkerMetadataUnsupported());
+        }
+      });
+
     const selfTestImpl: Effect.Effect<void, StoreFailure> = run(
       Effect.gen(function* () {
         const acctPrefix = yield* requirePrefix();
@@ -394,7 +410,7 @@ export const s3VaultStore = (
           contentType: NON_NATIVE_FILE_MIME,
           ifMatch: wrongEtag,
         });
-        if (probe.status === 412) return;
+        if (probe.status === 412) return yield* probeFolderMarker(acctPrefix);
         if ((probe.status >= 200 && probe.status < 300) || probe.status === 501) {
           return yield* Effect.fail(conditionalWritesUnsupported());
         }

@@ -33,6 +33,8 @@ export interface FakeS3Options {
   readonly omitListEtag?: boolean;
   /** How conditional write headers are handled (`enforce` by default). */
   readonly conditional?: "enforce" | "ignore" | "reject501";
+  /** Drops user metadata on keys ending in `/`, like SeaweedFS (#239). */
+  readonly dropMarkerMetadata?: boolean;
   /**
    * Weakens read ETags like Cloudflare R2 reached through Node's `fetch` (#161): GET and HEAD
    * answers for objects over 100 bytes carry `W/"…"` because R2 gzips them for the
@@ -87,6 +89,7 @@ export class FakeS3 {
   readonly forcePathStyle: boolean;
   readonly maxKeysCap: number;
   readonly omitListEtag: boolean;
+  readonly dropMarkerMetadata: boolean;
   readonly weakReadEtags: "unless-identity" | "always" | undefined;
   conditional: "enforce" | "ignore" | "reject501";
   failNext:
@@ -110,6 +113,7 @@ export class FakeS3 {
     this.forcePathStyle = options.forcePathStyle ?? true;
     this.maxKeysCap = options.maxKeysCap ?? 1000;
     this.omitListEtag = options.omitListEtag ?? false;
+    this.dropMarkerMetadata = options.dropMarkerMetadata ?? false;
     this.weakReadEtags = options.weakReadEtags;
     this.conditional = options.conditional ?? "enforce";
     this.failNext = options.failNext;
@@ -333,7 +337,7 @@ export class FakeS3 {
     const metadata: Record<string, string> = {};
     headers.forEach((value, name) => {
       const lower = name.toLowerCase();
-      if (lower.startsWith("x-amz-meta-")) {
+      if (lower.startsWith("x-amz-meta-") && !(this.dropMarkerMetadata && key.endsWith("/"))) {
         metadata[lower.slice("x-amz-meta-".length)] = value;
       }
     });

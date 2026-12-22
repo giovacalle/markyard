@@ -177,3 +177,11 @@ export const conditionalWritesUnsupported = (): UpstreamError =>
     message:
       "The configured storage does not enforce conditional writes (If-Match). Use AWS S3, Cloudflare R2, or MinIO RELEASE.2025-09-07 or later.",
   });
+
+/** The configured S3 store loses user metadata on keys ending in `/` (such as SeaweedFS). */
+export const folderMarkerMetadataUnsupported = (): UpstreamError =>
+  new UpstreamError({
+    code: "backend_unsupported",
+    message:
+      "The configured storage does not keep metadata on folder markers (keys ending in /), so folders could not be renamed, moved or deleted. Use AWS S3, Cloudflare R2, or MinIO RELEASE.2025-09-07 or later.",
+  });

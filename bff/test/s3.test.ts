@@ -414,6 +414,52 @@ describe("S3 conditional-write self-test (AC2)", () => {
   });
 });
 
+describe("S3 folder-marker metadata self-test (#239)", () => {
+  const chooseRoot = async (s3: FakeS3) =>
+    send(
+      request("PUT", "/api/vault/root", {
+        cookie: await oidcCookieHeader({ email: EMAIL, iat: NOW, ep: 0 }),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ folderId: "root" }),
+      }),
+      { env: s3Env(), upstream: s3 },
+    );
+
+  it("refuses_a_backend_that_drops_metadata_on_folder_markers", async () => {
+    const res = await chooseRoot(new FakeS3({ dropMarkerMetadata: true }));
+    expect(res.status).toBe(502);
+    expect(res.headers.get("set-cookie")).toBeNull();
+    const body = (await res.json()) as { code: string; message: string };
+    expect(body.code).toBe("backend_unsupported");
+    expect(body.message).toMatch(/metadata on folder markers/i);
+  });
+
+  it("accepts_a_backend_that_keeps_it_and_leaves_no_visible_folder", async () => {
+    const s3 = new FakeS3();
+    expect((await chooseRoot(s3)).status).toBe(200);
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    const children = await send(get("/api/folders/root/children", { cookie }), {
+      env: s3Env(),
+      upstream: s3,
+    });
+    expect(await children.json()).toEqual({ nodes: [] });
+    const index = await send(get("/api/vault/index", { cookie }), { env: s3Env(), upstream: s3 });
+    expect(await index.json()).toMatchObject({ folders: [], files: [] });
+  });
+
+  it("reports_an_unreachable_store_when_the_marker_probe_fails", async () => {
+    const s3 = new FakeS3();
+    s3.failOnceOn = {
+      method: "HEAD",
+      key: `vaults/${EMAIL}/.markyard/folder-marker-probe/`,
+      status: 500,
+    };
+    const res = await chooseRoot(s3);
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { code: string }).code).toBe("upstream_error");
+  });
+});
+
 describe("S3 streaming and error mapping (AC5)", () => {
   it("streams_save_with_exact_content_length_and_downloads_unread_stream", async () => {
     const s3 = new FakeS3();
