@@ -18,7 +18,7 @@ import {
   Prec,
   Transaction,
 } from "@codemirror/state";
-import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { EditorView, keymap, placeholder, ViewPlugin } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { Toggle } from "@ui-sdk/react/toggle";
 import { ToolbarButton } from "@ui-sdk/react/toolbar";
@@ -325,7 +325,7 @@ const MARKDOWN_HIGHLIGHT = HighlightStyle.define([
   { tag: t.propertyName, color: "var(--cm-yaml-key, #0369a1)" },
   { tag: t.string, color: "var(--cm-yaml-string, #047857)" },
   { tag: [t.number, t.bool, t.null, t.atom], color: "var(--cm-yaml-atom, #b45309)" },
-  { tag: t.comment, color: "var(--cm-yaml-comment, #737373)", fontStyle: "italic" },
+  { tag: t.comment, color: "var(--cm-yaml-comment, #666666)", fontStyle: "italic" },
   {
     tag: [t.meta, t.separator, t.punctuation, t.squareBracket, t.brace],
     color: "var(--cm-yaml-fence, var(--cm-muted, #737373))",
@@ -367,6 +367,33 @@ const YAML_HIGHLIGHT = HighlightStyle.define(
   { scope: yamlLanguage },
 );
 
+/**
+ * Marks the editor while the last press was a pointer's, so a click shows no focus outline. The app
+ * focuses the text from script (CodeMirror, a table cell, a press on the margin), which Chrome
+ * reports as `:focus-visible` even for a mouse. A key pressed elsewhere or the text losing focus
+ * clears the mark; the latter covers keys pressed in a plugin's iframe, which never reach the page.
+ */
+const pointerFocus = ViewPlugin.define((view) => {
+  const { ownerDocument } = view.dom;
+  const mark = () => view.dom.toggleAttribute("data-pointer-focus", true);
+  // Switching window also blurs the text, but it stays the active element and gets focus back.
+  const clearUnlessActive = () => {
+    if (view.root.activeElement !== view.contentDOM) {
+      view.dom.removeAttribute("data-pointer-focus");
+    }
+  };
+  ownerDocument.addEventListener("mousedown", mark, true);
+  ownerDocument.addEventListener("keydown", clearUnlessActive, true);
+  view.contentDOM.addEventListener("blur", clearUnlessActive);
+  return {
+    destroy: () => {
+      ownerDocument.removeEventListener("mousedown", mark, true);
+      ownerDocument.removeEventListener("keydown", clearUnlessActive, true);
+      view.contentDOM.removeEventListener("blur", clearUnlessActive);
+    },
+  };
+});
+
 const EDITOR_THEME = EditorView.theme({
   "&": {
     minHeight: "60vh",
@@ -386,6 +413,11 @@ const EDITOR_THEME = EditorView.theme({
     outline: "none",
     padding: "0.25rem 0 4rem",
     caretColor: "var(--cm-caret, #171717)",
+  },
+  // A locked note has no caret, so keyboard focus needs an outline; a click shows none.
+  '&:not([data-pointer-focus]) .cm-content[contenteditable="false"]:focus-visible': {
+    outline: "2px solid var(--markyard-accent, var(--cm-link, #2563eb))",
+    outlineOffset: "4px",
   },
   ".cm-cursor, .cm-dropCursor": {
     borderLeftColor: "var(--cm-caret, #171717)",
@@ -826,6 +858,7 @@ export function Editor({
         // Permanent tabindex="0" keeps the editor focusable when locked (contenteditable="false")
         // and avoids a brief unfocusable gap when unlocking, which otherwise blurs in Chrome.
         EditorView.contentAttributes.of({ "aria-label": "Note text", tabindex: "0" }),
+        pointerFocus,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const serialized = update.state.doc.sliceString(0, undefined, separator);

@@ -811,7 +811,7 @@ export interface ImageReference {
 
 /**
  * Every Markdown image and `![[…]]` image embed in `text`, in source order, skipping fenced code,
- * inline code and (for embeds, as the preview does) frontmatter. Targets are not resolved.
+ * inline code and (for embeds, as the editor does) frontmatter. Targets are not resolved.
  */
 export function findImageReferences(text: string): ImageReference[] {
   if (!text.includes("![")) {

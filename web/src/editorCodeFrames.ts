@@ -161,6 +161,9 @@ const EDITOR_CODE_FRAMES_THEME = EditorView.theme({
     textTransform: "lowercase",
   },
   ".cm-md-codeblock-copy": {
+    // A 24px target (WCAG 2.5.8) that does not grow the header line.
+    minHeight: "1.5rem",
+    marginBlock: "-0.1875rem",
     padding: "0.125rem 0.375rem",
     borderRadius: "0.375rem",
     border: "0",

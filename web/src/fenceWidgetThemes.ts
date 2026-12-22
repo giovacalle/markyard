@@ -110,7 +110,8 @@ export function kanbanBoardRules(prefix: string): ThemeSpec {
     [`${prefix} .kanban-card-actions`]: {
       display: "inline-flex",
       flexShrink: "0",
-      padding: "0.125rem",
+      margin: "-3px",
+      padding: "5px",
       borderRadius: "0.25rem",
       backgroundColor: "transparent",
       color: "var(--cm-quote, #525252)",

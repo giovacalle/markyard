@@ -254,7 +254,7 @@ describe("local-first writes and background sync queue", () => {
       expect(await within(editor).findByText("Saving…")).toBeInTheDocument();
 
       // Switch immediately to b.md while a.md is still syncing: no confirm prompt needed,
-      // and b.md opens in rendered Markdown preview.
+      // and b.md opens rendered in the editor.
       fireEvent.click(screen.getByRole("treeitem", { name: /b\.md/ }));
       expect(confirmSpy).not.toHaveBeenCalled();
       const bPreview = await screen.findByRole("region", { name: "Editor" });

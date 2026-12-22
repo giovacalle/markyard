@@ -104,6 +104,13 @@ describe("commandSearch unit helpers", () => {
       { level: 2, text: "Bold Section", line: 11, index: 1 },
       { level: 3, text: "Details", line: 12, index: 2 },
     ]);
+    expect(
+      extractHeadings("# Fix user_id **now** _soon_\n## __init__ a__b *_x_*\n### e\u0301_x\n"),
+    ).toEqual([
+      { level: 1, text: "Fix user_id now soon", line: 1, index: 0 },
+      { level: 2, text: "init a__b x", line: 2, index: 1 },
+      { level: 3, text: "e\u0301_x", line: 3, index: 2 },
+    ]);
   });
 
   it("extracts clean full-text snippets skipping frontmatter (including `...` closing fence)", () => {

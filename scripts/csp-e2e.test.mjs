@@ -145,6 +145,17 @@ const AXE_TARGETS = [
 ];
 const AXE_RULES = ["color-contrast", "label-content-name-mismatch"];
 
+const WCAG_AA_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
+
+async function lockViaPalette(page) {
+  await page.keyboard.press("ControlOrMeta+k");
+  const dialog = page.getByRole("dialog", { name: /command palette/i });
+  await dialog.waitFor({ state: "visible" });
+  await dialog.getByRole("combobox").fill(">lock");
+  await dialog.getByRole("option", { name: /^Lock note$/ }).click();
+  await dialog.waitFor({ state: "hidden" });
+}
+
 function describeAxeResults(results) {
   return results
     .flatMap((rule) =>
@@ -813,6 +824,162 @@ describe("CSP end-to-end check against the built app", () => {
     );
   });
 
+  it("editor and file tree meet WCAG 2.2 AA in axe, light and dark, unlocked and locked", async () => {
+    const note = [
+      "# Axe **note**",
+      "",
+      "- A bullet",
+      "- [ ] Fix user_id",
+      "",
+      "```yaml",
+      "# a comment",
+      "key: value",
+      "```",
+      "",
+      "```kanban",
+      "## Todo",
+      "- One",
+      "```",
+      "",
+    ].join("\n");
+    await withMockBrowser(
+      async ({ server, page }) => {
+        const fileId = resolveFixturePathId(server.fixture, "Axe.md");
+        await page.goto(`${server.baseUrl}/?file=${fileId}`, { waitUntil: "domcontentloaded" });
+        const editor = page.locator('[data-testid="editor-host"]');
+        await editor.getByRole("button", { name: "Actions for One" }).waitFor({ state: "visible" });
+        await page.evaluate(axeCore.source);
+
+        for (const locked of [false, true]) {
+          if (locked) {
+            await lockViaPalette(page);
+            await editor.locator('.cm-content[contenteditable="false"]').waitFor();
+          }
+          assert.equal(
+            await editor.getByRole("button", { name: "Edit kanban" }).count(),
+            locked ? 0 : 1,
+          );
+          for (const colorScheme of ["light", "dark"]) {
+            await page.emulateMedia({ colorScheme });
+            await page.waitForFunction(
+              (expectDark) => document.documentElement.classList.contains("dark") === expectDark,
+              colorScheme === "dark",
+            );
+            // Buttons fade between schemes, and axe would measure a colour halfway.
+            await editor.evaluate((host) =>
+              Promise.allSettled(
+                [document, host.shadowRoot ?? document]
+                  .flatMap((root) => root.getAnimations())
+                  .filter((animation) => animation instanceof CSSTransition)
+                  .map((animation) => animation.finished),
+              ),
+            );
+            const results = await page.evaluate(
+              (tags) =>
+                window.axe.run(
+                  { include: [['[data-testid="editor-host"]'], ['nav[aria-label="Files"]']] },
+                  // `target-size` is off by default, even when its tag is asked for.
+                  {
+                    runOnly: { type: "tag", values: tags },
+                    rules: { "target-size": { enabled: true } },
+                  },
+                ),
+              WCAG_AA_TAGS,
+            );
+            assert.deepEqual(
+              results.violations.map((rule) => rule.id),
+              [],
+              `Expected zero axe violations (${colorScheme}, locked: ${locked}), got:\n${describeAxeResults(results.violations)}`,
+            );
+            const measured = results.passes.find((rule) => rule.id === "target-size")?.nodes ?? [];
+            assert.ok(
+              measured.some((node) => node.html.includes("cm-md-codeblock-copy")),
+              "Expected target-size to measure the code block Copy button",
+            );
+          }
+        }
+
+        // The spacing exception lets axe pass a small target, so measure the ones we size.
+        for (const target of [
+          editor.locator(".cm-md-codeblock-copy"),
+          editor.locator(".kanban-card-actions"),
+          page.getByRole("button", { name: "Actions for Axe.md" }),
+        ]) {
+          const box = await target.boundingBox();
+          assert.ok(
+            box && box.width >= 24 && box.height >= 24,
+            `Expected a 24px target for ${target}, got ${JSON.stringify(box)}`,
+          );
+        }
+      },
+      { extraFiles: { "Axe.md": note } },
+    );
+  });
+
+  it("a locked note shows a focus outline for the keyboard but not for a mouse click", async () => {
+    const note = "# Locked\n\nPlain words.\n\n| Name |\n| --- |\n| Cell |\n\n```js\nlet a;\n```\n";
+    await withMockBrowser(
+      async ({ server, page }) => {
+        const fileId = resolveFixturePathId(server.fixture, "Locked.md");
+        await page.goto(`${server.baseUrl}/?file=${fileId}`, { waitUntil: "domcontentloaded" });
+        const editor = page.getByRole("region", { name: "Editor" });
+        await editor.locator('.cm-content[contenteditable="true"]').waitFor({ state: "visible" });
+        await lockViaPalette(page);
+        const content = editor.locator('.cm-content[contenteditable="false"]');
+        await content.waitFor({ state: "visible" });
+        const outline = () =>
+          content.evaluate((el) =>
+            el.matches(":focus") ? getComputedStyle(el).outlineStyle : "unfocused",
+          );
+        const tabIntoContent = async () => {
+          await page.getByRole("button", { name: "Read-only: Unlock note" }).focus();
+          for (let i = 0; i < 20 && (await outline()) === "unfocused"; i++) {
+            await page.keyboard.press("Tab");
+          }
+        };
+
+        const clickMargin = async () => {
+          const box = await content.boundingBox();
+          await page.mouse.click(box.x - 20, box.y + 40);
+        };
+        for (const [target, click] of [
+          ["text", () => content.getByText("Plain words.").click()],
+          ["a table cell", () => content.getByRole("cell", { name: "Cell" }).click()],
+          ["the margin", clickMargin],
+        ]) {
+          await content.evaluate((el) => el.blur());
+          await click();
+          await page.waitForFunction(
+            () =>
+              document
+                .querySelector('[data-testid="editor-host"]')
+                ?.shadowRoot?.activeElement?.classList.contains("cm-content") === true,
+          );
+          assert.equal(await outline(), "none", `after clicking ${target}`);
+          await click();
+          assert.equal(await outline(), "none", `after clicking ${target} again`);
+          await tabIntoContent();
+          assert.equal(await outline(), "solid", `keyboard focus after clicking ${target}`);
+        }
+
+        // Keys pressed inside a plugin's iframe never reach the page, so no keydown is seen here.
+        await content.getByText("Plain words.").click();
+        await content.evaluate((el) => {
+          el.blur();
+          el.focus();
+        });
+        assert.equal(await outline(), "solid", "focus returning without a press or a key");
+
+        // A press that leaves the focus elsewhere must not hide the next keyboard outline.
+        await content.evaluate((el) => el.blur());
+        await editor.locator(".cm-md-codeblock-copy").click();
+        await tabIntoContent();
+        assert.equal(await outline(), "solid", "keyboard focus after pressing Copy");
+      },
+      { extraFiles: { "Locked.md": note } },
+    );
+  });
+
   it("unlocking a read-only note from the header pill by keyboard keeps focus in the editor", async () => {
     await withMockBrowser(async ({ server, page }) => {
       const welcomeFileId = resolveFixturePathId(server.fixture, "Welcome.md");
@@ -825,15 +992,6 @@ describe("CSP end-to-end check against the built app", () => {
       const editor = page.getByRole("region", { name: "Editor" });
       await editor.waitFor({ state: "visible" });
       await editor.locator('.cm-content[contenteditable="true"]').waitFor({ state: "visible" });
-
-      const lockViaPalette = async () => {
-        await page.keyboard.press("ControlOrMeta+k");
-        const dialog = page.getByRole("dialog", { name: /command palette/i });
-        await dialog.waitFor({ state: "visible" });
-        await dialog.getByRole("combobox").fill(">lock");
-        await dialog.getByRole("option", { name: /^Lock note$/ }).click();
-        await dialog.waitFor({ state: "hidden" });
-      };
 
       const readDeepActiveElement = () =>
         page.evaluate(() => {
@@ -853,7 +1011,7 @@ describe("CSP end-to-end check against the built app", () => {
         ["Enter", "UNLOCK_ENTER "],
         ["Space", "UNLOCK_SPACE "],
       ]) {
-        await lockViaPalette();
+        await lockViaPalette(page);
         const pill = editor.getByRole("button", { name: "Read-only: Unlock note" });
         await pill.waitFor({ state: "visible" });
         await editor.locator('.cm-content[contenteditable="false"]').waitFor({ state: "visible" });

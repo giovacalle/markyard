@@ -1,4 +1,4 @@
-// Which cached notes reference each attachment, resolved like the preview renders them (ADR 0008).
+// Which cached notes reference each attachment, resolved like the editor renders them (ADR 0008).
 
 import type { VaultIndex } from "./api";
 import { attachmentIdsIn } from "./attachmentRefs";
@@ -17,7 +17,7 @@ export interface AttachmentUsageOptions {
 
 /**
  * For each referenced attachment id, the cached notes that reference it (in `docs` order). Image
- * references and embeds go through the preview's resolver from the note's folder (relative,
+ * references and embeds go through the editor's resolver from the note's folder (relative,
  * vault-rooted and fallback forms); legacy blob URLs count in any form (image, link, bare text).
  */
 export function attachmentUsage(

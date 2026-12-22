@@ -40,44 +40,27 @@ const DOCUMENTED_REGIONS = [
   "settings",
 ] as const;
 
-const DOCUMENTED_EDITOR_CLASSES = [
-  ".cm-md-heading",
-  ".cm-md-h1",
-  ".cm-md-h2",
-  ".cm-md-h3",
-  ".cm-md-h4",
-  ".cm-md-h5",
-  ".cm-md-h6",
-  ".cm-md-blockquote",
-  ".cm-md-hr",
-  ".cm-md-link",
-  ".cm-md-wikilink",
-  ".cm-md-wikilink-unresolved",
-  ".cm-md-bookmark",
-  ".cm-md-task",
-  ".cm-md-math",
-  ".cm-md-math-inline",
-  ".cm-md-math-block",
-  ".cm-md-callout",
-  ".cm-md-callout-note",
-  ".cm-md-callout-tip",
-  ".cm-md-callout-important",
-  ".cm-md-callout-warning",
-  ".cm-md-callout-caution",
-  ".cm-md-callout-title",
-  ".cm-md-table-wrap",
-  ".cm-md-table",
-  ".cm-md-codeblock",
-  ".cm-md-codeblock-begin",
-  ".cm-md-codeblock-end",
-  ".cm-md-codeblock-header",
-  ".cm-md-codeblock-language",
-  ".cm-md-codeblock-copy",
-  ".cm-md-footnote-ref",
-  ".cm-md-footnote-def",
-  ".cm-md-footnote-backref",
-  ".cm-md-html",
-] as const;
+/**
+ * Every `cm-md-*` class the app sources name, minus layout-only wrappers. `prefixes` are the ones
+ * completed at run time, such as `cm-md-h${level}`.
+ */
+function editorClassesInSources(): { names: string[]; prefixes: string[] } {
+  const sources = import.meta.glob<string>(["./**/*.{ts,tsx}", "!./**/*.test.{ts,tsx}"], {
+    query: "?raw",
+    eager: true,
+    import: "default",
+  });
+  const text = Object.values(sources).join("\n");
+  const collect = (pattern: RegExp) => [
+    ...new Set(Array.from(text.matchAll(pattern), (match) => match[1])),
+  ];
+  return {
+    names: collect(/\b(cm-md-[a-z0-9-]*[a-z0-9])(?![a-z0-9-]|\$\{)/g).filter(
+      (name) => !name.endsWith("-slot"),
+    ),
+    prefixes: collect(/\b(cm-md-[a-z0-9-]+)\$\{/g),
+  };
+}
 
 const RAW_SOURCES = import.meta.glob<string>(
   [
@@ -695,9 +678,28 @@ describe("Custom CSS contract — documentation and ADR 0011 (#213)", () => {
     for (const region of DOCUMENTED_REGIONS) {
       expect(doc).toContain(`[data-region="${region}"]`);
     }
-    for (const cls of DOCUMENTED_EDITOR_CLASSES) {
-      expect(doc, `docs/custom-css.md must document ${cls}`).toContain(cls);
-    }
+    const documented = new Set(
+      Array.from(
+        doc.matchAll(/`(?:\.cm-editor )?\.(cm-md-[a-z0-9-]*[a-z0-9])/g),
+        (match) => match[1],
+      ),
+    );
+    const { names, prefixes } = editorClassesInSources();
+    expect(names).toContain("cm-md-bullet");
+    // Classes completed at run time: a new template needs its values listed here.
+    const templated: Record<string, string[]> = {
+      "cm-md-h": ["1", "2", "3", "4", "5", "6"],
+      "cm-md-callout-": ["note", "tip", "important", "warning", "caution"],
+    };
+    expect(prefixes.sort()).toEqual(Object.keys(templated).sort());
+    const expected = new Set([
+      ...names,
+      ...Object.entries(templated).flatMap(([prefix, values]) =>
+        values.map((value) => prefix + value),
+      ),
+    ]);
+    expect([...expected].filter((name) => !documented.has(name))).toEqual([]);
+    expect([...documented].filter((name) => !expected.has(name))).toEqual([]);
     expect(doc).toContain(".cm-editor .cm-md-");
     expect(doc).toContain(".dark");
     expect(doc).toContain('data-layout="borderless"');

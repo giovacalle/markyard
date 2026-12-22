@@ -1,7 +1,8 @@
 /** Tailwind classes shared by the app's ui-sdk Menus, matching the Popover panels (light and dark). */
 
+// The padding makes a 24px target (WCAG 2.5.8); the negative margin keeps the 18px layout box.
 const ACTIONS_MENU_TRIGGER_STATES_CLASS =
-  "rounded p-0.5 transition-colors hover:bg-neutral-300/70 hover:text-neutral-900 data-open:bg-neutral-300/70 data-open:text-neutral-900 dark:hover:bg-neutral-700 dark:hover:text-neutral-100 dark:data-open:bg-neutral-700 dark:data-open:text-neutral-100";
+  "-m-[3px] rounded p-[5px] transition-colors hover:bg-neutral-300/70 hover:text-neutral-900 data-open:bg-neutral-300/70 data-open:text-neutral-900 dark:hover:bg-neutral-700 dark:hover:text-neutral-100 dark:data-open:bg-neutral-700 dark:data-open:text-neutral-100";
 
 /** The "…" trigger of a file tree row. */
 export const ACTIONS_MENU_TRIGGER_CLASS = `text-neutral-400 dark:text-neutral-500 ${ACTIONS_MENU_TRIGGER_STATES_CLASS}`;

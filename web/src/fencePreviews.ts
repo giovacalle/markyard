@@ -211,6 +211,7 @@ interface WidgetMount {
   mode: FenceWidgetMode;
   ordinal: number;
   rewritesOwnFence: boolean;
+  readOnly: boolean;
   registry: FenceWidgetRegistry | null;
 }
 
@@ -234,13 +235,14 @@ function populateHeader(
   header: HTMLElement,
   language: string,
   mode: FenceWidgetMode,
+  readOnly: boolean,
   view: EditorView,
 ): void {
   const badge = document.createElement("span");
   badge.className = "cm-fence-badge";
   badge.textContent = badgeLabel(language, mode);
 
-  if (mode === "collapsed") {
+  if (mode === "collapsed" && !readOnly) {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "cm-fence-edit-btn";
@@ -274,6 +276,7 @@ class FencePreviewWidget extends WidgetType {
     readonly mode: FenceWidgetMode,
     readonly ordinal: number,
     readonly rewritesOwnFence: boolean,
+    readonly readOnly: boolean,
     private readonly registry: FenceWidgetRegistry | null,
   ) {
     super();
@@ -286,7 +289,8 @@ class FencePreviewWidget extends WidgetType {
       other.body === this.body &&
       other.mode === this.mode &&
       other.ordinal === this.ordinal &&
-      other.rewritesOwnFence === this.rewritesOwnFence
+      other.rewritesOwnFence === this.rewritesOwnFence &&
+      other.readOnly === this.readOnly
     );
   }
 
@@ -300,7 +304,7 @@ class FencePreviewWidget extends WidgetType {
 
     const header = document.createElement("div");
     header.className = "cm-fence-header";
-    populateHeader(container, header, this.language, this.mode, view);
+    populateHeader(container, header, this.language, this.mode, this.readOnly, view);
 
     const body = document.createElement("div");
     body.className = "cm-fence-body";
@@ -337,6 +341,7 @@ class FencePreviewWidget extends WidgetType {
       mode: this.mode,
       ordinal: this.ordinal,
       rewritesOwnFence: this.rewritesOwnFence,
+      readOnly: this.readOnly,
       registry,
     });
     registry?.mount(body, this.language, this.source, this.body, this.mode, this.ordinal);
@@ -348,11 +353,16 @@ class FencePreviewWidget extends WidgetType {
     if (mount === undefined) {
       return false;
     }
-    if (mount.language !== this.language || mount.mode !== this.mode) {
+    if (
+      mount.language !== this.language ||
+      mount.mode !== this.mode ||
+      mount.readOnly !== this.readOnly
+    ) {
       dom.className = widgetClassName(this.language, this.mode);
-      populateHeader(dom, mount.header, this.language, this.mode, view);
+      populateHeader(dom, mount.header, this.language, this.mode, this.readOnly, view);
       mount.language = this.language;
       mount.mode = this.mode;
+      mount.readOnly = this.readOnly;
     }
     if (mount.source !== this.source) {
       const height = mount.body.getBoundingClientRect().height;
@@ -596,6 +606,7 @@ function buildDecorations(state: EditorState): DecorationSet {
               "live",
               ordinal,
               rewritesOwnFence,
+              state.readOnly,
               registry,
             ),
             block: true,
@@ -612,6 +623,7 @@ function buildDecorations(state: EditorState): DecorationSet {
               "collapsed",
               ordinal,
               rewritesOwnFence,
+              state.readOnly,
               registry,
             ),
             block: true,
@@ -792,6 +804,8 @@ const FENCE_PREVIEW_THEME = EditorView.theme({
     color: "var(--cm-quote, #525252)",
   },
   ".cm-fence-edit-btn": {
+    // A 24px target (WCAG 2.5.8).
+    minHeight: "1.5rem",
     padding: "0.125rem 0.5rem",
     borderRadius: "0.375rem",
     border: "1px solid var(--cm-widget-border, #d4d4d4)",

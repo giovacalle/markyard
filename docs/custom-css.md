@@ -82,7 +82,8 @@ Markyard renders Markdown live inside the CodeMirror 6 editor shadow root. Every
 | Horizontal rules | `.cm-md-hr` | `<hr>` widget when the cursor is off the `---` line |
 | External & standard links | `.cm-md-link` | Concealed link anchor |
 | Wikilinks & note links | `.cm-md-wikilink`, `.cm-md-wikilink-unresolved` | Resolved links and missing-note links (`[[...]]` and relative `.md` links) |
-| Standalone URL bookmarks | `.cm-md-bookmark` | Bare-URL card widget (inner parts: `.cm-md-bookmark-body`, `.cm-md-bookmark-title`, `.cm-md-bookmark-desc`, `.cm-md-bookmark-meta`, `.cm-md-bookmark-site`, `.cm-md-bookmark-image`) |
+| Standalone URL bookmarks | `.cm-md-bookmark` | Bare-URL card widget (inner parts: `.cm-md-bookmark-body`, `.cm-md-bookmark-title`, `.cm-md-bookmark-desc`, `.cm-md-bookmark-meta`, `.cm-md-bookmark-site`, `.cm-md-bookmark-site-label`, `.cm-md-bookmark-image`) |
+| Bullets | `.cm-md-bullet` | `•` widget on unordered list items when the cursor is off the marker |
 | Task checkboxes | `.cm-md-task` | `<input type="checkbox">` widget on `- [ ]` / `- [x]` lines |
 | Math (KaTeX) | `.cm-md-math`, `.cm-md-math-inline`, `.cm-md-math-block`, `.cm-md-math-loading`, `.cm-md-math-error` | Inline `$…$` and display `$$…$$` math widgets |
 | Callouts | `.cm-md-callout`, `.cm-md-callout-note`, `.cm-md-callout-tip`, `.cm-md-callout-important`, `.cm-md-callout-warning`, `.cm-md-callout-caution`, `.cm-md-callout-first`, `.cm-md-callout-last`, `.cm-md-callout-title`, `.cm-md-callout-icon` | Line classes on every callout line plus the title widget |

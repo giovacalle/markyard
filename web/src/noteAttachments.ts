@@ -1,4 +1,4 @@
-// The attachments an open note shows, resolved like the preview renders them (ADR 0008).
+// The attachments an open note shows, resolved like the editor renders them (ADR 0008).
 
 import { findImageReferences, type ImageReference, type ImageResolver } from "./attachmentResolver";
 

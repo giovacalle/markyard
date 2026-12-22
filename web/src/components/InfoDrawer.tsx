@@ -252,7 +252,7 @@ export function InfoDrawer({
   /** The open note, for its backlinks. */
   fileId?: string;
   text: string;
-  /** The open note's image resolver, so its attachment list matches the preview. */
+  /** The open note's image resolver, so its attachment list matches the editor. */
   resolveImage: ImageResolver;
   readOnly?: boolean;
   offline?: boolean;

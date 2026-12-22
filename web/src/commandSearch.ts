@@ -267,12 +267,16 @@ export interface HeadingItem {
   index: number;
 }
 
-/** Strips inline Markdown markers (images, links, code, emphasis, strikethrough) to plain text. */
+/**
+ * Strips inline Markdown markers (images, links, code, emphasis, strikethrough) to plain text.
+ * Underscores inside a word are not emphasis, so `user_id` keeps its own.
+ */
 export function stripInlineMarkdown(raw: string): string {
   return raw
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/[`*_~]/g, "")
+    .replace(/(?<![\p{L}\p{M}\p{N}_])_+|_+(?![\p{L}\p{M}\p{N}_])/gu, "")
+    .replace(/[`*~]/g, "")
     .trim();
 }
 

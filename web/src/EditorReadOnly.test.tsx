@@ -105,7 +105,7 @@ describe("Editor read-only lock", () => {
       view.dispatch({ selection: EditorSelection.single(0, doc.indexOf(" text")) });
       view.focus();
     });
-    // The locked text stays focusable, so a click into it takes keys away from the lock toggle.
+    // The locked text stays focusable, so keyboard users can scroll and select in it.
     expect(view.contentDOM.getAttribute("tabindex")).toBe("0");
     expect(view.hasFocus).toBe(true);
     const setData = vi.fn();
@@ -169,6 +169,25 @@ describe("Editor read-only lock", () => {
     expect(view.contentDOM.querySelector<HTMLInputElement>("input.cm-md-task")?.disabled).toBe(
       false,
     );
+  });
+
+  it("shows a fence's Edit button only while the note is unlocked", () => {
+    const { view, setLocked } = mountEditor("```kanban\n## Todo\n- One\n```\n\nafter\n");
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
+    });
+    const edit = () => within(view.dom).queryByRole("button", { name: "Edit kanban" });
+    const widget = () => view.dom.querySelector(".cm-kanban-widget");
+    const before = widget();
+    expect(edit()).not.toBeNull();
+
+    setLocked(true);
+    expect(edit()).toBeNull();
+    expect(widget()).toBe(before);
+
+    setLocked(false);
+    expect(edit()).not.toBeNull();
   });
 
   it("refuses formatting shortcuts, list keys, and image pastes while locked but applies external sync", () => {
