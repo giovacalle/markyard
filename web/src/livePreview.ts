@@ -3,6 +3,7 @@
 import type { Extension } from "@codemirror/state";
 import { concealMarkup } from "./concealMarkup";
 import { editorCallouts } from "./editorCallouts";
+import { editorCodeFrames } from "./editorCodeFrames";
 import { editorFootnotes } from "./editorFootnotes";
 import { type EditorLinkSlot, editorLinks } from "./editorLinks";
 import { editorMath } from "./editorMath";
@@ -24,5 +25,6 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     editorTasks,
     editorMath(),
     editorTables({ registry: options.tableSlots }),
+    editorCodeFrames,
   ];
 }

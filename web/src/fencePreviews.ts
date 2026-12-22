@@ -187,6 +187,20 @@ export const fencePreviewPlugins = Facet.define<
   combine: (values) => buildPluginMap(values.at(-1) ?? DEFAULT_LIVE_PLUGINS),
 });
 
+/** Lower-cased first word of a fence info string (the fence language), or `undefined` when empty. */
+export function fenceLanguageToken(info: string): string | undefined {
+  return /^\S+/.exec(info.trim())?.[0]?.toLowerCase();
+}
+
+/**
+ * True when a fence with this info string belongs to a `live-preview` fence plugin in the editor's
+ * plugin facet (built-in, enabled user, or unapproved user plugin), so `fencePreviews` renders it.
+ */
+export function isLivePreviewFence(state: EditorState, info: string): boolean {
+  const token = fenceLanguageToken(info);
+  return token !== undefined && state.facet(fencePreviewPlugins).has(token);
+}
+
 interface WidgetMount {
   header: HTMLElement;
   body: HTMLElement;
@@ -535,7 +549,7 @@ function buildDecorations(state: EditorState): DecorationSet {
       if (info === null) {
         return false;
       }
-      const token = /^\S+/.exec(state.sliceDoc(info.from, info.to).trim())?.[0]?.toLowerCase();
+      const token = fenceLanguageToken(state.sliceDoc(info.from, info.to));
       if (token === undefined) {
         return false;
       }
