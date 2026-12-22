@@ -103,6 +103,65 @@ describe("editorCallouts", () => {
     expect(view.contentDOM.querySelector("[style]")).toBeNull();
   });
 
+  it("exposes callout lines with role=note and aria-label matching the callout title", () => {
+    const doc = [
+      "> [!warning] Careful",
+      "> Details here",
+      "",
+      "> [!tip]",
+      "> Default label",
+      "",
+      "> Plain quote",
+      "",
+      "> [!unknown] Ignored",
+      "> Body",
+      "",
+      "Tail",
+    ].join("\n");
+    const view = mountView(doc, doc.indexOf("Tail"));
+
+    const lines = lineElements(view);
+    expect(lines[0]).toHaveAttribute("role", "note");
+    expect(lines[0]).toHaveAttribute("aria-label", "Careful");
+    expect(lines[1]).toHaveAttribute("role", "note");
+    expect(lines[1]).toHaveAttribute("aria-label", "Careful");
+
+    expect(lines[3]).toHaveAttribute("role", "note");
+    expect(lines[3]).toHaveAttribute("aria-label", "Tip");
+    expect(lines[4]).toHaveAttribute("role", "note");
+    expect(lines[4]).toHaveAttribute("aria-label", "Tip");
+
+    // Plain blockquotes and unknown callout types do not carry note semantics.
+    expect(lines[6]).not.toHaveAttribute("role");
+    expect(lines[6]).not.toHaveAttribute("aria-label");
+    expect(lines[8]).not.toHaveAttribute("role");
+    expect(lines[8]).not.toHaveAttribute("aria-label");
+    expect(lines[9]).not.toHaveAttribute("role");
+    expect(lines[9]).not.toHaveAttribute("aria-label");
+
+    // Revealing source keeps note role and label on the callout lines.
+    view.dispatch({ selection: EditorSelection.cursor(doc.indexOf("Details")) });
+    const revealed = lineElements(view);
+    expect(revealed[0]).toHaveAttribute("role", "note");
+    expect(revealed[0]).toHaveAttribute("aria-label", "Careful");
+    expect(revealed[1]).toHaveAttribute("role", "note");
+    expect(revealed[1]).toHaveAttribute("aria-label", "Careful");
+  });
+
+  it("does not clobber a heading line inside a callout with the callout aria-label", () => {
+    const doc = "> [!note] Info\n> ## Subheading\n> Body\n\nTail";
+    const view = mountView(doc, doc.indexOf("Tail"));
+
+    const lines = lineElements(view);
+    expect(lines[0]).toHaveAttribute("role", "note");
+    expect(lines[0]).toHaveAttribute("aria-label", "Info");
+    expect(lines[1]).toHaveAttribute("role", "heading");
+    expect(lines[1]).toHaveAttribute("aria-level", "2");
+    expect(lines[1]).not.toHaveAttribute("aria-label");
+    expect(lines[2]).toHaveAttribute("role", "note");
+    expect(lines[2]).toHaveAttribute("aria-label", "Info");
+  });
+
   it.each(Object.entries(CALLOUT_LABELS) as [keyof typeof CALLOUT_LABELS, string][])(
     "renders every supported callout type (%s) with its class, icon, and default title",
     (type, label) => {

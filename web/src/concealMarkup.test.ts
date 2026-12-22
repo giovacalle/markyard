@@ -84,6 +84,53 @@ describe("concealMarkup", () => {
     expect(lineTexts(view)).toEqual(["Heading 1", "## Heading 2", "###### Heading 6", "Body"]);
   });
 
+  it("exposes ATX and setext headings with role=heading and aria-level matching their Markdown level", () => {
+    const doc = [
+      "# Heading 1",
+      "## Tasks",
+      "###### Heading 6",
+      "",
+      "Setext One",
+      "===",
+      "",
+      "Setext Two",
+      "---",
+      "",
+      "Body",
+    ].join("\n");
+    const view = mountView(doc, doc.indexOf("Body"));
+
+    const lines = Array.from(view.contentDOM.querySelectorAll<HTMLElement>(".cm-line"));
+    expect(lines[0]).toHaveAttribute("role", "heading");
+    expect(lines[0]).toHaveAttribute("aria-level", "1");
+    expect(lines[1]).toHaveAttribute("role", "heading");
+    expect(lines[1]).toHaveAttribute("aria-level", "2");
+    expect(lines[2]).toHaveAttribute("role", "heading");
+    expect(lines[2]).toHaveAttribute("aria-level", "6");
+
+    // Setext heading text lines expose heading semantics; underline lines do not.
+    expect(lines[4]).toHaveAttribute("role", "heading");
+    expect(lines[4]).toHaveAttribute("aria-level", "1");
+    expect(lines[5]).not.toHaveAttribute("role");
+    expect(lines[5]).not.toHaveAttribute("aria-level");
+
+    expect(lines[7]).toHaveAttribute("role", "heading");
+    expect(lines[7]).toHaveAttribute("aria-level", "2");
+    expect(lines[8]).not.toHaveAttribute("role");
+    expect(lines[8]).not.toHaveAttribute("aria-level");
+
+    // Plain body lines have no heading attributes.
+    expect(lines[10]).not.toHaveAttribute("role");
+    expect(lines[10]).not.toHaveAttribute("aria-level");
+
+    // Moving the cursor onto a heading line keeps its heading role and level while source reveals.
+    view.dispatch({ selection: EditorSelection.cursor(doc.indexOf("Tasks")) });
+    const revealedLine = view.contentDOM.querySelectorAll<HTMLElement>(".cm-line")[1];
+    expect(revealedLine.textContent).toBe("## Tasks");
+    expect(revealedLine).toHaveAttribute("role", "heading");
+    expect(revealedLine).toHaveAttribute("aria-level", "2");
+  });
+
   it("hides closing ATX heading hashes off-cursor and leaves setext underlines and YAML frontmatter untouched", () => {
     const doc = "---\ntitle: Note\n---\n\n# Closed ##\n\nSetext\n---\n\nBody";
     const view = mountView(doc, doc.indexOf("Body"));

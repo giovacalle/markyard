@@ -3,7 +3,7 @@
 // replaces the first line with a title widget (icon + title) while the selection is outside the
 // callout; entering the callout reveals the raw Markdown source while keeping its frame.
 import { syntaxTree } from "@codemirror/language";
-import { type Extension, Prec } from "@codemirror/state";
+import { type EditorState, type Extension, Prec } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import { type ConcealRule, concealRules, type SyntaxNode } from "./concealMarkup";
 import { type CalloutType, parseCalloutMarker } from "./remarkCallouts";
@@ -116,6 +116,41 @@ function firstContentChild(node: SyntaxNode): SyntaxNode | null {
   return null;
 }
 
+const HEADING_NODE = /^(?:ATXHeading[1-6]|SetextHeading[12])$/;
+
+function headingLineStarts(state: EditorState, from: number, to: number): Set<number> {
+  const starts = new Set<number>();
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter(ref) {
+      if (!HEADING_NODE.test(ref.name)) {
+        return;
+      }
+      if (ref.name.startsWith("ATXHeading")) {
+        starts.add(state.doc.lineAt(ref.from).from);
+        return false;
+      }
+      const mark = ref.node.getChild("HeaderMark");
+      const underlineFrom = mark !== null ? state.doc.lineAt(mark.from).from : ref.to + 1;
+      const clampedStart = Math.max(ref.from, from);
+      const clampedEnd = Math.min(ref.to, to);
+      for (let pos = clampedStart; pos <= clampedEnd;) {
+        const line = state.doc.lineAt(pos);
+        if (line.from < underlineFrom) {
+          starts.add(line.from);
+        }
+        if (line.to >= clampedEnd || line.to >= state.doc.length) {
+          break;
+        }
+        pos = line.to + 1;
+      }
+      return false;
+    },
+  });
+  return starts;
+}
+
 const calloutRule: ConcealRule = {
   nodes: ["Blockquote"],
   decorate(node, ctx) {
@@ -147,6 +182,9 @@ const calloutRule: ConcealRule = {
     const start = Math.max(node.from, ctx.visibleFrom);
     const end = Math.min(effectiveTo, ctx.visibleTo);
 
+    const headingLines = headingLineStarts(ctx.state, start, end);
+    const noteAttributes = { role: "note", "aria-label": callout.title };
+
     for (let pos = start; pos <= end;) {
       const line = ctx.state.doc.lineAt(pos);
       let className = `cm-md-callout cm-md-callout-${callout.type}`;
@@ -156,7 +194,12 @@ const calloutRule: ConcealRule = {
       if (line.from === lastLine.from) {
         className += " cm-md-callout-last";
       }
-      ctx.line(line.from, { class: className });
+      ctx.line(
+        line.from,
+        headingLines.has(line.from)
+          ? { class: className }
+          : { class: className, attributes: noteAttributes },
+      );
       if (line.to >= end || line.to >= ctx.state.doc.length) {
         break;
       }

@@ -171,6 +171,8 @@ describe("Editor", () => {
 
     const lines = Array.from(view.contentDOM.querySelectorAll(".cm-line"));
     expect(lines[0]).toHaveClass("cm-md-heading", "cm-md-h1");
+    expect(lines[0]).toHaveAttribute("role", "heading");
+    expect(lines[0]).toHaveAttribute("aria-level", "1");
     expect(lines[0].textContent).toBe("Heading");
     expect(lines[2].textContent).toBe("Some bold text");
     expect(lines[4]).toHaveClass("cm-md-blockquote");
@@ -213,8 +215,12 @@ describe("Editor", () => {
 
     const lines = Array.from(view.contentDOM.querySelectorAll(".cm-line"));
     expect(lines[0]).toHaveClass("cm-md-callout", "cm-md-callout-warning");
+    expect(lines[0]).toHaveAttribute("role", "note");
+    expect(lines[0]).toHaveAttribute("aria-label", "Careful");
     expect(lines[0].querySelector(".cm-md-callout-title")?.textContent).toBe("Careful");
     expect(lines[1]).toHaveClass("cm-md-callout", "cm-md-callout-warning");
+    expect(lines[1]).toHaveAttribute("role", "note");
+    expect(lines[1]).toHaveAttribute("aria-label", "Careful");
     expect(lines[1].textContent).toBe("Details here");
 
     act(() => {

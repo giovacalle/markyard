@@ -113,7 +113,10 @@ const atxHeadingRule: ConcealRule = {
   nodes: ATX_HEADING_NODES,
   decorate(node, ctx) {
     const level = node.name.slice("ATXHeading".length);
-    ctx.line(node.from, { class: `cm-md-heading cm-md-h${level}` });
+    ctx.line(node.from, {
+      class: `cm-md-heading cm-md-h${level}`,
+      attributes: { role: "heading", "aria-level": level },
+    });
     if (ctx.linesTouched(node.from, node.to)) {
       return;
     }
@@ -151,7 +154,10 @@ const setextHeadingRule: ConcealRule = {
     for (let pos = start; pos <= end;) {
       const line = ctx.state.doc.lineAt(pos);
       if (line.from < underlineLineFrom) {
-        ctx.line(line.from, { class: `cm-md-heading cm-md-h${level}` });
+        ctx.line(line.from, {
+          class: `cm-md-heading cm-md-h${level}`,
+          attributes: { role: "heading", "aria-level": level },
+        });
       }
       if (line.to >= end || line.to >= ctx.state.doc.length) {
         break;
