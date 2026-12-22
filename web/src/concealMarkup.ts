@@ -332,6 +332,7 @@ const concealPlugin = ViewPlugin.fromClass(
         update.docChanged ||
         update.selectionSet ||
         update.viewportChanged ||
+        update.startState.readOnly !== update.state.readOnly ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         update.startState.facet(concealRules) !== update.state.facet(concealRules)
       ) {

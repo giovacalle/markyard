@@ -172,6 +172,25 @@ describe("Editor", () => {
     });
     expect(view.contentDOM.querySelectorAll(".cm-line")[0].textContent).toBe("# Heading");
   });
+
+  it("renders task checkboxes in the mounted Editor and emits onChange on click", () => {
+    const doc = "Intro\r\n- [ ] Ship task\r\n- [x] Done task\r\n";
+    const { view, onChange } = mountEditor(doc);
+    act(() => {
+      forceParsing(view, view.state.doc.length, 5_000);
+      view.dispatch({ selection: { anchor: 0 } });
+    });
+
+    const boxes = Array.from(
+      view.contentDOM.querySelectorAll<HTMLInputElement>("input.cm-md-task"),
+    );
+    expect(boxes).toHaveLength(2);
+    expect(boxes[0].checked).toBe(false);
+    expect(boxes[1].checked).toBe(true);
+
+    fireEvent.click(boxes[0]);
+    expect(onChange).toHaveBeenLastCalledWith("Intro\r\n- [x] Ship task\r\n- [x] Done task\r\n");
+  });
 });
 
 describe("Editor focus and typewriter modes", () => {
