@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { preloadEditor } from "./components/DocumentView";
+import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
 import {
   readCachedFile,
   readChangesState,
@@ -301,6 +301,8 @@ describe("live Drive sync", () => {
       await type("mine");
       pressSave();
       await vi.waitFor(() => expect(drive.text).toBe("mine"));
+      // Vault sync skips the note until the answer to this save is stored.
+      await vi.waitFor(async () => expect(await readPendingWrite("doc-1")).toBeUndefined());
 
       await pull("mine + theirs");
       expect(await screen.findByText("Updated from Drive")).toBeInTheDocument();
@@ -313,6 +315,13 @@ describe("live Drive sync", () => {
 
     it("warns about a version pulled under a draft, and shows it once the draft is undone", async () => {
       const { text, type, pull } = await openPinnedNote();
+      // The text must stay an unsaved draft however long the pull takes.
+      const setTimer = window.setTimeout;
+      vi.spyOn(window, "setTimeout").mockImplementation(((
+        run: TimerHandler,
+        ms?: number,
+        ...args: unknown[]
+      ) => (ms === AUTOSAVE_DELAY_MS ? 0 : setTimer(run, ms, ...args))) as typeof setTimeout);
       await type("start!");
       await pull("theirs");
       expect(await screen.findByText("This note was updated on Drive")).toBeInTheDocument();

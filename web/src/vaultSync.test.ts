@@ -161,13 +161,47 @@ describe("VaultSync", () => {
   });
 
   it("keeps a newer text read from Drive while an older copy was downloading", async () => {
-    const { answer, queryClient, syncQueue, vaultSync } = await editedNote();
+    const { drive, answer, queryClient, syncQueue, vaultSync } = await editedNote();
     answer.before = async () => {
+      drive.text = "newest";
+      drive.revision = 3;
       queryClient.setQueryData(["files", "n", "content"], { text: "newest", revision: '"r3"' });
     };
     await vaultSync.run();
 
     expect((await readVaultDocuments(queryClient))[0].text).toBe("newest");
+    expect((await readCachedFile("n"))?.text).toBe("newest");
+    syncQueue.dispose();
+  });
+
+  it("keeps the newer text it was downloading when the note is renamed meanwhile", async () => {
+    const { drive, answer, queryClient, syncQueue, vaultSync } = await editedNote();
+    server.use(
+      http.patch("/api/files/n", () => {
+        drive.revision += 1;
+        return HttpResponse.json(
+          { id: "n", name: "renamed.md", kind: "markdown", modifiedTime: FUTURE },
+          { headers: { ETag: `"r${drive.revision}"` } },
+        );
+      }),
+    );
+    drive.text = "mine + theirs";
+    drive.revision += 1;
+    let renamed = false;
+    answer.before = async () => {
+      if (!renamed) {
+        renamed = true;
+        await syncQueue.renameFile("n", "renamed.md");
+      }
+    };
+    await vaultSync.run();
+
+    expect(renamed).toBe(true);
+    const [doc] = await readVaultDocuments(queryClient);
+    expect(doc.text).toBe("mine + theirs");
+    saveVaultDocument(syncQueue, doc, "mine + theirs + more");
+    await expect.poll(() => syncQueue.getFileState("n").status).toBe("synced");
+    expect(drive.text).toBe("mine + theirs + more");
     syncQueue.dispose();
   });
 

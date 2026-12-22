@@ -323,9 +323,10 @@ export class VaultSync {
           const generation = syncQueue?.writeGeneration(file.id);
           const contentKey = ["files", file.id, "content"];
           const shown = this.queryClient.getQueryData<NoteContent>(contentKey);
-          // Edited here, or read again from Drive by an open view: either is newer than this pull.
-          const changedMeanwhile = () =>
-            syncQueue?.writeGeneration(file.id) !== generation ||
+          const editedMeanwhile = () => syncQueue?.writeGeneration(file.id) !== generation;
+          // Read again from Drive by an open view, or renamed or moved here, which gives the text
+          // already in memory a newer revision: only another download tells which text is current.
+          const revisionMoved = () =>
             this.queryClient.getQueryData<NoteContent>(contentKey)?.revision !== shown?.revision;
           try {
             const fresh = await fetchContent(file.id, signal);
@@ -335,12 +336,17 @@ export class VaultSync {
             if (this.opsHooks?.isPendingDeleted?.(file.id) === true) {
               break;
             }
-            cached += 1;
-            if (changedMeanwhile()) {
-              break;
+            if (!editedMeanwhile() && revisionMoved()) {
+              continue;
             }
-            const pending = await writeCachedRemoteFile(file.id, fresh.text, fresh.revision);
-            if (pending === undefined && !changedMeanwhile()) {
+            const pending = editedMeanwhile()
+              ? null
+              : await writeCachedRemoteFile(file.id, fresh.text, fresh.revision);
+            if (pending === undefined && !editedMeanwhile() && revisionMoved()) {
+              continue;
+            }
+            cached += 1;
+            if (pending === undefined && !editedMeanwhile()) {
               // Views prefer the in-memory copy and the next save uses the queue's revision: left
               // as they were, they would hide this text and end in a conflict with it.
               if (shown !== undefined) {
