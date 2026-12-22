@@ -5,11 +5,13 @@ import { concealMarkup } from "./concealMarkup";
 import { editorCallouts } from "./editorCallouts";
 import { type EditorLinkSlot, editorLinks } from "./editorLinks";
 import { editorMath } from "./editorMath";
+import { type EditorTableSlot, editorTables } from "./editorTables";
 import { editorTasks } from "./editorTasks";
 import type { WidgetSlotRegistry } from "./editorWidgetSlots";
 
 export interface LivePreviewOptions {
   readonly linkSlots?: WidgetSlotRegistry<EditorLinkSlot> | null;
+  readonly tableSlots?: WidgetSlotRegistry<EditorTableSlot> | null;
 }
 
 export function livePreview(options: LivePreviewOptions = {}): Extension {
@@ -19,5 +21,6 @@ export function livePreview(options: LivePreviewOptions = {}): Extension {
     editorLinks({ registry: options.linkSlots }),
     editorTasks,
     editorMath(),
+    editorTables({ registry: options.tableSlots }),
   ];
 }

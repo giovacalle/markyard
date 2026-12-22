@@ -23,10 +23,12 @@ import { tags as t } from "@lezer/highlight";
 import { Toggle } from "@ui-sdk/react/toggle";
 import { ToolbarButton } from "@ui-sdk/react/toolbar";
 import {
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,6 +43,7 @@ import { matchCodeLanguage } from "../editorCodeLanguages";
 import { type CompletionSources, pkmCompletions } from "../editorCompletion";
 import { type EditorLinkSlot, editorPkm } from "../editorLinks";
 import { focusMode, typewriterMode } from "../editorModes";
+import { type EditorTableSlot, tableAlignmentClass, tableHeightKey } from "../editorTables";
 import { WidgetSlotRegistry } from "../editorWidgetSlots";
 import { BUILT_IN_FENCE_META, type FencePluginMeta } from "../fencePluginMeta";
 import { fencePreviewPlugins, fencePreviews, FenceWidgetRegistry } from "../fencePreviews";
@@ -69,6 +72,7 @@ import { noteStem } from "../wikilinks";
 import { EditorFenceHost } from "./EditorFenceHost";
 import { resolveFencePlugin } from "./fencePlugins";
 import { IconTooltip } from "./IconTooltip";
+import { InlineMarkdown } from "./InlineMarkdown";
 import { BareUrlBookmark } from "./LinkPreview";
 import { MarkdownLink, Wikilink } from "./MarkdownLinks";
 import { OverflowToolbar, type OverflowToolbarItem } from "./OverflowToolbar";
@@ -589,6 +593,11 @@ export function Editor({
   const slots = useSyncExternalStore(fenceWidgets.subscribe, fenceWidgets.getSnapshot);
   const [linkWidgets] = useState(() => new WidgetSlotRegistry<EditorLinkSlot>());
   const linkSlots = useSyncExternalStore(linkWidgets.subscribe, linkWidgets.getSnapshot);
+  const [tableWidgets] = useState(() => new WidgetSlotRegistry<EditorTableSlot>());
+  const tableSlots = useSyncExternalStore(tableWidgets.subscribe, tableWidgets.getSnapshot);
+  const requestEditorMeasure = useCallback(() => {
+    viewRef.current?.requestMeasure();
+  }, []);
   const [hasQueryBlocks, setHasQueryBlocks] = useState(() => hasQueryFence(text ?? initialText));
   const [liveDraft, setLiveDraft] = useState<string | undefined>(() => getFullText?.());
   const liveDraftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -770,7 +779,7 @@ export function Editor({
         syntaxHighlighting(MARKDOWN_HIGHLIGHT),
         syntaxHighlighting(CODE_HIGHLIGHT),
         syntaxHighlighting(YAML_HIGHLIGHT),
-        livePreview({ linkSlots: linkWidgets }),
+        livePreview({ linkSlots: linkWidgets, tableSlots: tableWidgets }),
         pkmCompartmentRef.current.of(editorPkm.of(pkmRef.current)),
         history(),
         imagePlaceholders,
@@ -860,7 +869,7 @@ export function Editor({
       viewRef.current = null;
       view.destroy();
     };
-  }, [editorRef, fenceWidgets, linkWidgets, scheduleLiveDraft]);
+  }, [editorRef, fenceWidgets, linkWidgets, tableWidgets, scheduleLiveDraft]);
 
   useEffect(() => () => clearTimeout(liveDraftTimerRef.current), []);
 
@@ -874,10 +883,10 @@ export function Editor({
   }, [hasQueryBlocks, active, frontmatter, text, scheduleLiveDraft]);
 
   useEffect(() => {
-    if (slots.length > 0 || linkSlots.length > 0) {
+    if (slots.length > 0 || linkSlots.length > 0 || tableSlots.length > 0) {
       viewRef.current?.requestMeasure();
     }
-  }, [slots, linkSlots]);
+  }, [slots, linkSlots, tableSlots]);
 
   useEffect(() => {
     if (appliedPkmRef.current === pkm) {
@@ -1239,6 +1248,91 @@ export function Editor({
           String(slot.key),
         );
       })}
+      {tableSlots.map((slot) =>
+        createPortal(
+          <EditorTablePortal
+            slot={slot.data}
+            dom={slot.dom}
+            registry={tableWidgets}
+            onMeasure={requestEditorMeasure}
+          />,
+          slot.dom,
+          String(slot.key),
+        ),
+      )}
     </div>
+  );
+}
+
+function EditorTablePortal({
+  slot,
+  dom,
+  registry,
+  onMeasure,
+}: {
+  readonly slot: EditorTableSlot;
+  readonly dom: HTMLElement;
+  readonly registry: WidgetSlotRegistry<EditorTableSlot>;
+  readonly onMeasure: () => void;
+}) {
+  const { table, ordinal, selectCell } = slot;
+
+  useLayoutEffect(() => {
+    registry.settle(dom, tableHeightKey(ordinal));
+    onMeasure();
+  }, [dom, onMeasure, ordinal, registry, table.source]);
+
+  const handleCellClick = (event: ReactMouseEvent, relativeFrom: number) => {
+    const target = event.target;
+    const el =
+      target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    if (el?.closest("a, button") !== null) {
+      return;
+    }
+    selectCell(relativeFrom);
+  };
+
+  return (
+    <table className="cm-md-table">
+      <thead>
+        <tr>
+          {table.header.map((cell, colIndex) => {
+            const align = table.alignments[colIndex] ?? null;
+            return (
+              <th
+                key={colIndex}
+                scope="col"
+                className={tableAlignmentClass(align)}
+                data-align={align ?? undefined}
+                onClick={(event) => handleCellClick(event, cell.relativeFrom)}
+              >
+                <InlineMarkdown text={cell.text} />
+              </th>
+            );
+          })}
+        </tr>
+      </thead>
+      {table.rows.length > 0 && (
+        <tbody>
+          {table.rows.map((row, rowIndex) => (
+            <tr key={rowIndex}>
+              {row.map((cell, colIndex) => {
+                const align = table.alignments[colIndex] ?? null;
+                return (
+                  <td
+                    key={colIndex}
+                    className={tableAlignmentClass(align)}
+                    data-align={align ?? undefined}
+                    onClick={(event) => handleCellClick(event, cell.relativeFrom)}
+                  >
+                    <InlineMarkdown text={cell.text} />
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      )}
+    </table>
   );
 }
