@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -294,8 +295,17 @@ describe("Version history entry", () => {
   });
 });
 
+function editorViewIn(region: HTMLElement): EditorView {
+  const textbox = region
+    .querySelector('[data-testid="editor-host"]')
+    ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
+  const view = textbox ? EditorView.findFromDOM(textbox) : null;
+  if (!view) throw new Error("editor not mounted");
+  return view;
+}
+
 describe("Read-only lock", () => {
-  it("blocks click-to-edit and task toggles, shows a lock badge, and persists", async () => {
+  it("opens a read-only editor on click, blocks task toggles, shows a lock badge, and persists", async () => {
     const preview = await openNote();
     const lock = await within(preview).findByRole("button", { name: "Read-only mode" });
     expect(lock).toHaveAttribute("aria-pressed", "false");
@@ -309,22 +319,30 @@ describe("Read-only lock", () => {
     expect(within(preview).getByRole("checkbox", { name: "build it" })).toBeDisabled();
 
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
-    expect(screen.queryByRole("region", { name: "Editor" })).toBeNull();
-    expect(screen.getByRole("region", { name: "Preview" })).toBe(preview);
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await vi.waitFor(() => editorViewIn(editor));
+    expect(view.state.readOnly).toBe(true);
+    const task = view.contentDOM.querySelector<HTMLInputElement>("input.cm-md-task");
+    expect(task?.disabled).toBe(true);
 
-    fireEvent.click(lock);
-    fireEvent.click(within(preview).getByTestId("editor-canvas"));
-    expect(await screen.findByRole("region", { name: "Editor" })).toBeInTheDocument();
+    fireEvent.click(within(editor).getByRole("button", { name: "Read-only mode" }));
+    expect(view.state.readOnly).toBe(false);
+    expect(view.contentDOM.querySelector<HTMLInputElement>("input.cm-md-task")?.disabled).toBe(
+      false,
+    );
   });
 
-  it("returns to Preview when locked from the command palette while editing", async () => {
+  it("keeps the editor, read-only, when locked from the command palette while editing", async () => {
     const preview = await openNote();
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
-    await screen.findByRole("region", { name: "Editor" });
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await vi.waitFor(() => editorViewIn(editor));
 
     await runPaletteCommand(/Toggle Read-Only Mode/);
-    expect(await screen.findByRole("region", { name: "Preview" })).toBeInTheDocument();
     expect(getViewPrefs().readOnly).toBe(true);
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
+    expect(editorViewIn(editor)).toBe(view);
+    expect(view.state.readOnly).toBe(true);
   });
 
   it("opens notes in Preview when the lock was left on", async () => {

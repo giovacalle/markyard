@@ -102,17 +102,58 @@ function detectLineSeparator(text: string): string {
   return /\r\n|\n|\r/.exec(text)?.[0] ?? "\n";
 }
 
+/**
+ * Skips `command` on a read-only editor. CodeMirror's built-in commands check
+ * `state.readOnly` themselves; the custom ones dispatch changes directly.
+ */
+function whenEditable(command: (view: EditorView) => boolean): (view: EditorView) => boolean {
+  return (view) => !view.state.readOnly && command(view);
+}
+
+/**
+ * Drops typing, deleting and dropping edits (e.g. the Markdown language's Enter and Backspace
+ * keys, which skip the `readOnly` check). Programmatic changes such as external syncs and
+ * in-flight image uploads swapping their placeholder still apply.
+ */
+const refuseUserEdits = EditorState.transactionFilter.of((tr) =>
+  tr.docChanged && (tr.isUserEvent("input") || tr.isUserEvent("delete") || tr.isUserEvent("move"))
+    ? []
+    : tr,
+);
+
+/**
+ * The read-only lock: no edits, no contenteditable, selection and copy still work. The
+ * `tabindex` keeps the text focusable, so clicking into it moves focus off the lock toggle.
+ */
+function readOnlyLock(locked: boolean) {
+  return locked
+    ? [
+        EditorState.readOnly.of(true),
+        EditorView.editable.of(false),
+        EditorView.contentAttributes.of({ tabindex: "0" }),
+        refuseUserEdits,
+      ]
+    : [];
+}
+
 const MARKDOWN_EDITING = [
   Prec.high(
     keymap.of([
-      { key: "Enter", run: continueListItem },
-      { key: "Tab", run: indentListItem, shift: outdentListItem },
+      { key: "Enter", run: whenEditable(continueListItem) },
+      {
+        key: "Tab",
+        run: whenEditable(indentListItem),
+        shift: whenEditable(outdentListItem),
+      },
     ]),
   ),
   foldGutter(),
   keymap.of(foldKeymap),
   EditorView.domEventHandlers({
     paste: (event, view) => {
+      if (view.state.readOnly) {
+        return false;
+      }
       const spec = smartPaste(view.state, event.clipboardData?.getData("text/plain") ?? "");
       if (spec === null) {
         return false;
@@ -544,7 +585,10 @@ export function Editor({
   const pkmCompartmentRef = useRef(new Compartment());
   const focusModeRef = useRef(new Compartment());
   const typewriterRef = useRef(new Compartment());
+  const readOnlyRef = useRef(new Compartment());
   const prefs = useViewPrefs();
+  // Follows `view.state.readOnly` after each reconfigure, so fence hosts re-render with it.
+  const [viewReadOnly, setViewReadOnly] = useState(prefs.readOnly);
   const pkm = usePkm();
   const pkmRef = useRef(pkm);
   pkmRef.current = pkm;
@@ -683,10 +727,10 @@ export function Editor({
     const separator = detectLineSeparator(initialTextRef.current);
     const initialPrefs = getViewPrefs();
     const formattingKeymap = keymap.of([
-      { key: "Mod-b", run: (view) => wrapSelection(view, "**", "**", "bold") },
-      { key: "Mod-i", run: (view) => wrapSelection(view, "*", "*", "italic") },
-      { key: "Mod-e", run: (view) => wrapSelection(view, "`", "`", "code") },
-      { key: "Mod-Shift-k", run: (view) => insertLink(view) },
+      { key: "Mod-b", run: whenEditable((view) => wrapSelection(view, "**", "**", "bold")) },
+      { key: "Mod-i", run: whenEditable((view) => wrapSelection(view, "*", "*", "italic")) },
+      { key: "Mod-e", run: whenEditable((view) => wrapSelection(view, "`", "`", "code")) },
+      { key: "Mod-Shift-k", run: whenEditable(insertLink) },
     ]);
 
     const completionSources: CompletionSources = {
@@ -715,6 +759,9 @@ export function Editor({
     const imageEvents = Prec.high(
       EditorView.domEventHandlers({
         paste: (event, view) => {
+          if (view.state.readOnly) {
+            return false;
+          }
           const files = imageFiles(event.clipboardData);
           // Office apps put a rendered image next to the copied text: keep those as text.
           if (files.length === 0 || (event.clipboardData?.getData("text/plain") ?? "") !== "") {
@@ -724,8 +771,8 @@ export function Editor({
           images().insert(view, files, view.state.selection.main.head);
           return true;
         },
-        dragover: (event) => {
-          if (!dragHasFiles(event.dataTransfer)) {
+        dragover: (event, view) => {
+          if (view.state.readOnly || !dragHasFiles(event.dataTransfer)) {
             return false;
           }
           event.preventDefault();
@@ -749,7 +796,8 @@ export function Editor({
         drop: (event, view) => {
           images().setDropTarget(false);
           const files = imageFiles(event.dataTransfer);
-          if (files.length === 0) {
+          // A read-only editor falls through to CodeMirror, which refuses the drop.
+          if (view.state.readOnly || files.length === 0) {
             return false;
           }
           event.preventDefault();
@@ -801,6 +849,7 @@ export function Editor({
         EditorView.lineWrapping,
         focusModeRef.current.of(initialPrefs.focusMode ? focusMode : []),
         typewriterRef.current.of(initialPrefs.typewriterMode ? typewriterMode : []),
+        readOnlyRef.current.of(readOnlyLock(initialPrefs.readOnly)),
         EditorView.contentAttributes.of({ "aria-label": "Note text" }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -931,6 +980,14 @@ export function Editor({
       ],
     });
   }, [prefs.focusMode, prefs.typewriterMode]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view !== null && view.state.readOnly !== prefs.readOnly) {
+      view.dispatch({ effects: readOnlyRef.current.reconfigure(readOnlyLock(prefs.readOnly)) });
+    }
+    setViewReadOnly(prefs.readOnly);
+  }, [prefs.readOnly]);
 
   const resolveImage = attachments?.resolve;
   useEffect(() => {
@@ -1106,7 +1163,7 @@ export function Editor({
 
   return (
     <div className="flex flex-1 flex-col space-y-3">
-      {toolbarContainer ? createPortal(toolbar, toolbarContainer) : null}
+      {toolbarContainer && !prefs.readOnly ? createPortal(toolbar, toolbarContainer) : null}
       {aboveEditor}
 
       <input
@@ -1191,6 +1248,7 @@ export function Editor({
               slot={slot}
               plugin={plugin}
               view={viewRef.current}
+              readOnly={viewReadOnly}
               initialHeight={fenceWidgets.heightFor(slot.language, slot.ordinal)}
               onContentChange={onSlotContentChange(slot.dom)}
             />,

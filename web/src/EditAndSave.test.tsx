@@ -389,7 +389,8 @@ describe("edit and save", () => {
     const editor = await enterEditor();
     await within(editor).findByRole("toolbar", { name: "Markdown formatting" });
     fireEvent.click(within(editor).getByRole("button", { name: "Read-only mode" }));
-    const locked = await screen.findByRole("region", { name: "Preview" });
+    const locked = screen.getByRole("region", { name: "Editor" });
+    expect(locked).toBe(editor);
     expect(within(locked).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
   });
 

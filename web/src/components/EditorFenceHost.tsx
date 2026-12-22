@@ -12,12 +12,15 @@ export function EditorFenceHost({
   slot,
   plugin,
   view,
+  readOnly = false,
   initialHeight,
   onContentChange,
 }: {
   slot: FenceWidgetSlot;
   plugin: FencePlugin;
   view?: EditorView | null;
+  /** The editor's read-only lock; passing it re-renders the host when the lock toggles. */
+  readOnly?: boolean;
   initialHeight?: number;
   onContentChange?: () => void;
 }) {
@@ -34,6 +37,7 @@ export function EditorFenceHost({
     plugin.capabilities.includes("rewrite-own-fence") &&
     body !== null &&
     view != null &&
+    !readOnly &&
     !view.state.readOnly;
 
   const rewrite = useMemo(

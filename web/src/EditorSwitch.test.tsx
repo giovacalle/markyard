@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { getViewPrefs, resetViewPrefs, setViewPref } from "./viewPrefs";
 
 const server = setupServer();
 
@@ -13,6 +14,7 @@ beforeAll(() => {
 
 afterEach(() => {
   server.resetHandlers();
+  resetViewPrefs();
   history.replaceState(null, "", "/");
 });
 
@@ -113,5 +115,65 @@ describe("Preview → Editor switch", () => {
     // The catch-up is not a user edit: nothing new to save, and the cursor stayed put.
     expect(within(editorAgain).getByRole("status")).toHaveTextContent("Saved");
     expect(second?.state.selection.main.head).toBe(3);
+  });
+
+  it("locking while editing keeps the same CodeMirror view, read-only, with read-only properties", async () => {
+    history.replaceState(null, "", "/?file=doc-1");
+    signedInWith("---\ntags: [alpha]\n---\n# Hello\n");
+    render(<App />);
+
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    fireEvent.click(await within(preview).findByTestId("editor-canvas"));
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await vi.waitFor(() => {
+      const found = findView(editor);
+      if (!found) throw new Error("editor not mounted");
+      return found;
+    });
+    expect(within(editor).getByRole("button", { name: "Edit raw YAML" })).toBeInTheDocument();
+    expect(within(editor).getByRole("button", { name: "Show formatting toolbar" })).toBeVisible();
+
+    // A real click: the mousedown on the header toggle must not end the editing session.
+    const lockToggle = within(editor).getByRole("button", { name: "Read-only mode" });
+    fireEvent.mouseDown(lockToggle);
+    fireEvent.click(lockToggle);
+    expect(getViewPrefs().readOnly).toBe(true);
+    const locked = screen.getByRole("region", { name: "Editor" });
+    expect(locked).toBe(editor);
+    expect(findView(locked)).toBe(view);
+    expect(view.state.readOnly).toBe(true);
+    expect(within(locked).getByText("Read-only")).toBeInTheDocument();
+    expect(within(locked).queryByRole("button", { name: "Show formatting toolbar" })).toBeNull();
+    expect(within(locked).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();
+    // Properties render read-only: no YAML toggle, no add or delete controls.
+    const properties = within(locked).getByRole("group", { name: "Properties" });
+    expect(within(properties).getByRole("button", { name: "#alpha" })).toBeInTheDocument();
+    expect(within(locked).queryByRole("button", { name: "Edit raw YAML" })).toBeNull();
+    expect(within(locked).queryByRole("button", { name: "Add property" })).toBeNull();
+
+    fireEvent.mouseDown(lockToggle);
+    fireEvent.click(lockToggle);
+    expect(findView(screen.getByRole("region", { name: "Editor" }))).toBe(view);
+    expect(view.state.readOnly).toBe(false);
+    expect(within(editor).getByRole("button", { name: "Edit raw YAML" })).toBeInTheDocument();
+  });
+
+  it("opens a locked note's Preview into a read-only editor on click", async () => {
+    setViewPref("readOnly", true);
+    history.replaceState(null, "", "/?file=doc-1");
+    signedInWith("# Hello");
+    render(<App />);
+
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    await within(preview).findByRole("heading", { name: "Hello" });
+    fireEvent.click(within(preview).getByTestId("editor-canvas"));
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await vi.waitFor(() => {
+      const found = findView(editor);
+      if (!found) throw new Error("editor not mounted");
+      return found;
+    });
+    expect(view.state.readOnly).toBe(true);
+    expect(view.contentDOM.getAttribute("contenteditable")).toBe("false");
   });
 });

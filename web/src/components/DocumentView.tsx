@@ -880,6 +880,7 @@ function DocumentSession({
   const [formattingRow, setFormattingRow] = useState<HTMLDivElement | null>(null);
   const formattingRowRef = useRef<HTMLDivElement | null>(null);
   formattingRowRef.current = formattingRow;
+  const lockToggleRef = useRef<HTMLButtonElement | null>(null);
   const drawerId = useId();
   const prefs = useViewPrefs();
   const readOnly = prefs.readOnly;
@@ -1365,14 +1366,13 @@ function DocumentSession({
   }
 
   // Warm the editor chunk while the note is read, so the first click into it does not wait.
-  useEffect(() => {
-    if (readOnly) {
-      return;
-    }
-    return whenIdle(() => {
-      void preloadEditor().catch(() => undefined);
-    });
-  }, [readOnly]);
+  useEffect(
+    () =>
+      whenIdle(() => {
+        void preloadEditor().catch(() => undefined);
+      }),
+    [],
+  );
 
   // Collect locally cached vault tags for PropertiesEditor autocomplete (no network requests).
   useEffect(() => {
@@ -1433,13 +1433,6 @@ function DocumentSession({
     [isPreview],
   );
 
-  // Locking a note while editing returns it to Preview; Preview stays locked until unlocked.
-  useEffect(() => {
-    if (readOnly && !isPreview) {
-      onModeChange("preview");
-    }
-  }, [readOnly, isPreview, onModeChange]);
-
   // Cmd/Ctrl+Shift+I toggles the Info Drawer.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1495,11 +1488,16 @@ function DocumentSession({
     if (isPreview) {
       return;
     }
-    // The Info Drawer and the header's formatting row count as part of the canvas: using them
-    // never ends an editing session.
+    // The Info Drawer and the header's formatting row and read-only toggle count as part
+    // of the canvas: using them never ends an editing session.
     const isInsideCanvas = (event: Event) => {
       const path = event.composedPath?.() ?? [];
-      return [canvasRef.current, drawerRef.current, formattingRowRef.current].some(
+      return [
+        canvasRef.current,
+        drawerRef.current,
+        formattingRowRef.current,
+        lockToggleRef.current,
+      ].some(
         (area) =>
           area !== null &&
           (path.includes(area) || (event.target instanceof Node && area.contains(event.target))),
@@ -1563,7 +1561,7 @@ function DocumentSession({
   };
 
   const handleCanvasPointerDown = () => {
-    if (isPreview && !readOnly) {
+    if (isPreview) {
       void preloadEditor().catch(() => undefined);
     }
   };
@@ -1573,7 +1571,7 @@ function DocumentSession({
       swallowCanvasClickRef.current = false;
       return;
     }
-    if (!isPreview || readOnly || event.button !== 0) {
+    if (!isPreview || event.button !== 0) {
       return;
     }
     if (isInteractiveTarget(event.target)) {
@@ -1672,6 +1670,7 @@ function DocumentSession({
               description={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
               render={
                 <Toggle
+                  ref={lockToggleRef}
                   pressed={readOnly}
                   onPressedChange={(pressed) => setViewPref("readOnly", pressed)}
                   className={HEADER_ICON_BUTTON_CLASS}
@@ -1826,14 +1825,20 @@ function DocumentSession({
                   attachments={attachments}
                   toolbarContainer={formattingRow}
                   aboveEditor={
-                    <PropertiesEditor
-                      text={draft}
-                      frontmatter={editableFrontmatter}
-                      rawMode={rawYamlMode}
-                      vaultTags={vaultTags}
-                      onChange={handleFrontmatterChange}
-                      onToggleRawMode={handleToggleRawYaml}
-                    />
+                    readOnly && !rawYamlMode ? (
+                      frontmatter !== null && (
+                        <PropertiesBar frontmatter={frontmatter} onTagClick={onTagClick} />
+                      )
+                    ) : (
+                      <PropertiesEditor
+                        text={draft}
+                        frontmatter={editableFrontmatter}
+                        rawMode={rawYamlMode}
+                        vaultTags={vaultTags}
+                        onChange={handleFrontmatterChange}
+                        onToggleRawMode={handleToggleRawYaml}
+                      />
+                    )
                   }
                 />
               </div>
