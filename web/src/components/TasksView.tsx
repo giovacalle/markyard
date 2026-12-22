@@ -12,8 +12,15 @@ import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { usePkm } from "../pkm";
 import { useSyncQueue } from "../syncQueue";
-import { filterTasks, type NoteTasks, parseTasks, type TaskStatusFilter } from "../tasks";
-import { toggleTaskAt } from "../taskToggle";
+import {
+  filterTasks,
+  type NoteTasks,
+  parseTasks,
+  type TaskItem,
+  type TaskStatusFilter,
+} from "../tasks";
+import { toggleTaskIfUnchanged } from "../taskToggle";
+import { useNoteRewrites } from "../useNoteRewrites";
 import { useVaultDocuments } from "../useVaultDocuments";
 import { saveVaultDocument, type VaultDocument } from "../vaultDocuments";
 import { noteStem } from "../wikilinks";
@@ -28,10 +35,6 @@ const STATUS_OPTIONS: { value: TaskStatusFilter; label: string }[] = [
 
 /** Folder Select value for notes at the root (no real folder path starts with `/`). */
 const ROOT_ONLY = "/";
-
-interface IndexedNote extends NoteTasks {
-  doc: VaultDocument;
-}
 
 /** Every folder path holding a note with tasks, ancestors included, sorted. */
 function folderPaths(notes: readonly NoteTasks[]): string[] {
@@ -65,19 +68,14 @@ export function TasksPanel({
   const [folder, setFolder] = useState<string | null>(null);
   const [tag, setTag] = useState<string | null>(null);
   // Toggled text shows at once, before the vault re-read catches up.
-  const [overrides, setOverrides] = useState<ReadonlyMap<string, string>>(new Map());
+  const { docs: shownDocs, rewrite } = useNoteRewrites(docs);
 
-  const indexed = useMemo((): IndexedNote[] => {
-    if (docs === null) {
-      return [];
-    }
-    const out: IndexedNote[] = [];
-    for (const original of docs) {
-      const override = overrides.get(original.id);
-      const doc = override === undefined ? original : { ...original, text: override };
+  const indexed = useMemo((): NoteTasks[] => {
+    const out: NoteTasks[] = [];
+    for (const doc of shownDocs ?? []) {
       const tasks = parseTasks(doc.text);
       if (tasks.length > 0) {
-        out.push({ id: doc.id, name: doc.name, path: doc.path, tasks, doc });
+        out.push({ id: doc.id, name: doc.name, path: doc.path, tasks });
       }
     }
     return out.sort(
@@ -85,7 +83,7 @@ export function TasksPanel({
         noteStem(a.name).localeCompare(noteStem(b.name)) ||
         a.path.join("/").localeCompare(b.path.join("/")),
     );
-  }, [docs, overrides]);
+  }, [shownDocs]);
 
   const folders = useMemo(() => folderPaths(indexed), [indexed]);
   const folderItems = useMemo(
@@ -108,7 +106,6 @@ export function TasksPanel({
     return [...all].sort((a, b) => a.localeCompare(b));
   }, [indexed]);
 
-  const docsById = useMemo(() => new Map(indexed.map((note) => [note.id, note.doc])), [indexed]);
   const visible = filterTasks(indexed, {
     status,
     query,
@@ -116,14 +113,11 @@ export function TasksPanel({
     tag: tag ?? undefined,
   });
 
-  const toggle = (noteId: string, offset: number) => {
-    const doc = docsById.get(noteId);
-    const next = doc === undefined ? null : toggleTaskAt(doc.text, offset);
-    if (doc === undefined || next === null) {
-      return;
+  const toggle = (noteId: string, task: TaskItem) => {
+    const written = rewrite(noteId, (fresh) => toggleTaskIfUnchanged(fresh, task));
+    if (written !== null) {
+      onToggle(written.doc, written.text);
     }
-    setOverrides((prev) => new Map(prev).set(noteId, next));
-    onToggle(doc, next);
   };
 
   const controlClass =
@@ -254,7 +248,7 @@ export function TasksPanel({
                       <Checkbox
                         aria-labelledby={`${taskIdPrefix}-${note.id}-${task.offset}`}
                         checked={task.done}
-                        onCheckedChange={() => toggle(note.id, task.offset)}
+                        onCheckedChange={() => toggle(note.id, task)}
                         className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border border-neutral-300 bg-white text-white transition-colors hover:border-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 data-checked:border-blue-600 data-checked:bg-blue-600 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-500 dark:data-checked:border-blue-500 dark:data-checked:bg-blue-500"
                       >
                         <CheckboxIndicator className="flex items-center justify-center">

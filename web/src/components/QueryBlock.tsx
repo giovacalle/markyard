@@ -24,16 +24,12 @@ import {
 import { formatModifiedDate, formatQueryCountLabel, formatQueryFooter } from "../queryFormat";
 import { type SyncQueue, SyncQueueContext } from "../syncQueue";
 import { toggleTaskIfUnchanged } from "../taskToggle";
+import { useNoteRewrites } from "../useNoteRewrites";
 import { useVaultDocuments } from "../useVaultDocuments";
-import { freshNoteText, saveVaultDocument, type VaultDocument } from "../vaultDocuments";
+import { saveVaultDocument, type VaultDocument } from "../vaultDocuments";
 import { CheckIcon } from "./icons";
 import { InlineMarkdown } from "./InlineMarkdown";
 import { KanbanBoard, type KanbanBoardColumn } from "./KanbanBoard";
-
-interface TextOverride {
-  baseText: string;
-  text: string;
-}
 
 const STALE_MOVE = "This note changed before your edit. Try again.";
 
@@ -269,61 +265,16 @@ function QueryBlockContent({
   onToggleTask?: (nextText: string) => void;
   onContentChange?: () => void;
 }) {
-  const queryClient = useContext(QueryClientContext);
   const parsed = useMemo(() => parseQuery(source), [source]);
-  const [overrides, setOverrides] = useState<ReadonlyMap<string, TextOverride>>(new Map());
   const [boardStatus, setBoardStatus] = useState<string | undefined>(undefined);
   // The card just moved and the note text it moved in: its actions button takes focus.
   const [movedCard, setMovedCard] = useState<{ id: string; text: string } | null>(null);
 
-  const effectiveDocs = useMemo((): VaultDocument[] | null => {
-    if (docs === null) {
-      return null;
-    }
-    const currentFileId = pkm?.currentFileId ?? null;
-    return docs.map((doc) => {
-      const baseText =
-        currentFileId !== null && doc.id === currentFileId && currentNoteText !== undefined
-          ? currentNoteText
-          : doc.text;
-      const override = overrides.get(doc.id);
-      const text =
-        override !== undefined && override.baseText === baseText ? override.text : baseText;
-      return text === doc.text ? doc : { ...doc, text };
-    });
-  }, [docs, overrides, pkm?.currentFileId, currentNoteText]);
-
-  const docsById = useMemo(() => new Map((docs ?? []).map((doc) => [doc.id, doc])), [docs]);
-
-  // Evict display overrides once their source text moves on, so cycling back to an earlier
-  // note text (e.g. toggle off -> toggle on from a sibling query block) cannot resurrect them.
-  useEffect(() => {
-    if (docs === null) {
-      return;
-    }
-    const currentFileId = pkm?.currentFileId ?? null;
-    setOverrides((prev) => {
-      if (prev.size === 0) {
-        return prev;
-      }
-      let changed = false;
-      const next = new Map(prev);
-      for (const [id, override] of prev) {
-        const doc = docsById.get(id);
-        const baseText =
-          doc === undefined
-            ? undefined
-            : currentFileId !== null && id === currentFileId && currentNoteText !== undefined
-              ? currentNoteText
-              : doc.text;
-        if (baseText !== override.baseText) {
-          next.delete(id);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [docs, docsById, pkm?.currentFileId, currentNoteText]);
+  const { docs: effectiveDocs, rewrite } = useNoteRewrites(docs, {
+    id: pkm?.currentFileId ?? null,
+    text: currentNoteText,
+    getText: getCurrentNoteText,
+  });
 
   const result = useMemo((): QueryResult | null => {
     if (!parsed.ok || effectiveDocs === null) {
@@ -363,32 +314,21 @@ function QueryBlockContent({
   // (undoable in Edit mode), others through the sync queue (ADR 0006 built-in query exception).
   const canWrite = onToggleTask !== undefined && syncQueue !== null;
 
-  /**
-   * Rewrites note `id` with `change` applied to its freshest text (the live editor text for the
-   * current note, the query cache for others); a null change writes nothing and refreshes the
-   * display from that fresh text instead. Either way the display moves on at once through an override.
-   */
+  /** Rewrites note `id` with `change` and saves it; a null change writes nothing. */
   const writeNote = (id: string, change: (fresh: string) => string | null): string | null => {
-    const original = docsById.get(id);
-    if (!canWrite || original === undefined) {
+    if (!canWrite) {
       return null;
     }
-    const isCurrent = id === pkm?.currentFileId;
-    const baseText = isCurrent && currentNoteText !== undefined ? currentNoteText : original.text;
-    const liveCurrent = isCurrent ? (getCurrentNoteText?.() ?? currentNoteText) : undefined;
-    const fresh =
-      isCurrent && liveCurrent !== undefined ? liveCurrent : freshNoteText(queryClient, original);
-    const next = change(fresh);
-    setOverrides((prev) => new Map(prev).set(id, { baseText, text: next ?? fresh }));
-    if (next === null) {
+    const written = rewrite(id, change);
+    if (written === null) {
       return null;
     }
-    if (isCurrent) {
-      onToggleTask(next);
+    if (id === pkm?.currentFileId) {
+      onToggleTask(written.text);
     } else {
-      saveVaultDocument(syncQueue, original, next);
+      saveVaultDocument(syncQueue, written.doc, written.text);
     }
-    return next;
+    return written.text;
   };
 
   const toggleTask = (row: TaskQueryRow) => {
