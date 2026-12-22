@@ -230,6 +230,7 @@ describe("access-code sign-in", () => {
 
     fireEvent.click(within(account).getByRole("button", { name: "Sign in again" }));
     const field = within(account).getByLabelText("Access code");
+    expect(field).toHaveFocus();
     fireEvent.change(field, { target: { value: "correct horse battery" } });
     fireEvent.click(within(account).getByRole("button", { name: "Sign in" }));
 

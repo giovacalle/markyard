@@ -240,7 +240,7 @@ function SignIn({ ended, authMode }: { ended: boolean; authMode: AuthMode | unde
         )}
       </section>
       {authMode !== "code" && (
-        <p className="text-center text-xs text-neutral-400 dark:text-neutral-500">
+        <p className="text-center text-xs text-neutral-500 dark:text-neutral-400">
           Independent open-source project. Not affiliated with Google LLC.
         </p>
       )}
@@ -1613,7 +1613,7 @@ function SessionContent({
                           Sign in again
                         </a>
                       ) : bannerSignInOpen ? (
-                        <CodeSignInForm className="pt-1" />
+                        <CodeSignInForm className="pt-1" focusOnMount />
                       ) : (
                         <button
                           type="button"

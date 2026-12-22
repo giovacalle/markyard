@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, signInWithCode } from "../api";
 import { CheckIcon } from "./icons";
@@ -30,9 +30,20 @@ function errorText(error: unknown): string {
  * Access-code sign-in (`AUTH_MODE=code`): posts `{ code, remember }` to `/api/auth/code`, then asks
  * the session query again so the app loads in place (unsaved edits stay mounted).
  */
-export function CodeSignInForm({ className = "" }: { className?: string }) {
+export function CodeSignInForm({
+  className = "",
+  focusOnMount = false,
+}: {
+  className?: string;
+  /** Moves focus to the code field on mount (set when the user opened the form explicitly). */
+  focusOnMount?: boolean;
+}) {
   const queryClient = useQueryClient();
   const fieldId = useId();
+  const fieldRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (focusOnMount) fieldRef.current?.focus();
+  }, [focusOnMount]);
   const [code, setCode] = useState("");
   const [remember, setRemember] = useState(false);
   const [pending, setPending] = useState(false);
@@ -66,6 +77,7 @@ export function CodeSignInForm({ className = "" }: { className?: string }) {
           Access code
         </label>
         <input
+          ref={fieldRef}
           id={fieldId}
           type="password"
           autoComplete="current-password"
