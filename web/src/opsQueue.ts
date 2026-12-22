@@ -221,6 +221,18 @@ async function assertFolderEmpty(folderId: string): Promise<void> {
   }
 }
 
+/**
+ * Whether `op` is a folder delete that must wait for one of the queued moves in `opIds`. A delete
+ * that runs only on an empty folder checks the backend itself, so it never waits.
+ */
+function waitsForAny(op: PendingOp, opIds: ReadonlySet<string>): boolean {
+  return (
+    op.kind === "delete_folder" &&
+    op.onlyIfEmpty !== true &&
+    op.waitsForOpIds?.some((id) => opIds.has(id)) === true
+  );
+}
+
 export function isPermanentOpError(error: unknown): boolean {
   return !isTransientError(error);
 }
@@ -1812,8 +1824,7 @@ export class OpsQueue {
         const isHeld =
           heldIds.has(op.targetId) ||
           ("parentId" in op && heldIds.has(op.parentId)) ||
-          (op.kind === "delete_folder" &&
-            op.waitsForOpIds?.some((id) => queuedOpIds.has(id)) === true);
+          waitsForAny(op, queuedOpIds);
         if (isHeld) {
           heldIds.add(op.targetId);
           continue;
@@ -2716,14 +2727,7 @@ export class OpsQueue {
         removedFolders.add(op.targetId);
       }
     }
-    return this.ops
-      .filter(
-        (op) =>
-          op.kind === "delete_folder" &&
-          op.opId !== opId &&
-          op.waitsForOpIds?.some((id) => cancelled.has(id)) === true,
-      )
-      .toReversed();
+    return this.ops.filter((op) => op.opId !== opId && waitsForAny(op, cancelled)).toReversed();
   }
 
   /**
