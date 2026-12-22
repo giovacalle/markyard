@@ -55,6 +55,7 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
         return cloned;
       },
       put: async (req, res) => {
+        if (putFailure.error !== undefined) throw putFailure.error;
         entries.set(keyOf(req), res);
       },
       keys: async () => Array.from(entries.keys()),
@@ -63,6 +64,8 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
   };
 
   const fetchMock = vi.fn<(req: Request) => Promise<Response>>();
+  /** Set to make every later `cache.put` fail, like a full quota. */
+  const putFailure: { error?: Error } = {};
   const skipWaiting = vi.fn().mockResolvedValue(undefined);
   const claim = vi.fn().mockResolvedValue(undefined);
 
@@ -104,7 +107,7 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
   const dispatchFetch = async (
     url: string,
     opts: { method?: string; mode?: RequestMode } = {},
-  ): Promise<{ intercepted: boolean; response?: Response }> => {
+  ): Promise<{ intercepted: boolean; response?: Response; background?: Promise<unknown>[] }> => {
     const listener = listeners.get("fetch");
     if (!listener) {
       throw new Error("Missing fetch listener");
@@ -132,13 +135,14 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
     }
     const response = await responsePromise;
     await Promise.all(background);
-    return { intercepted: true, response };
+    return { intercepted: true, response, background };
   };
 
   return {
     stores,
     addedRequests,
     fetchMock,
+    putFailure,
     skipWaiting,
     claim,
     dispatchExtendable,
@@ -473,6 +477,24 @@ describe("app-shell service worker", () => {
     });
     expect(await offlineApp.response?.text()).toBe("<html>app-shell</html>");
   });
+
+  it.each([
+    ["a navigation", "/", "navigate"],
+    ["a plugin sandbox navigation", "/plugin-sandbox/", "navigate"],
+    ["a lazily loaded asset", "/assets/lazy-9f8e7d6c.js", "cors"],
+  ] as const)(
+    "keeps the worker alive for the cache write of %s, and answers when it fails (#225)",
+    async (_name, path, mode) => {
+      const env = createMockSwEnv(CACHE_V2, PRECACHE);
+      env.putFailure.error = new DOMException("Quota exceeded", "QuotaExceededError");
+      env.fetchMock.mockResolvedValue(basicResponse("fresh"));
+      const { response, background } = await env.dispatchFetch(`https://notes.example.com${path}`, {
+        mode,
+      });
+      expect(await response?.text()).toBe("fresh");
+      expect(background).toHaveLength(1);
+    },
+  );
 
   it("does not store redirected responses in the shell cache (#183)", async () => {
     const env = createMockSwEnv(CACHE_V2, PRECACHE);

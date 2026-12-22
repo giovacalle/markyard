@@ -1,7 +1,16 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { DriveChanges, MAX_RECENT_CHANGES } from "./driveChanges";
 import {
@@ -17,6 +26,7 @@ const server = setupServer();
 
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
+  vi.restoreAllMocks();
   server.resetHandlers();
   clearSelfWrites();
 });
@@ -72,6 +82,38 @@ describe("DriveChanges", () => {
     await Promise.all([first, second, third]);
     expect(changesCalls).toBe(2);
   });
+
+  it.each([
+    ["delta", "/api/changes?pageToken=t1", 30_000],
+    ["snapshot", "/api/vault/index", 120_000],
+  ] as const)(
+    "gives up on a hanging %s request so later polls run (#225)",
+    async (mode, path, limit) => {
+      await updateChangesState({ startPageToken: "t1" });
+      const timers: { ms: number; controller: AbortController }[] = [];
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const controller = new AbortController();
+        timers.push({ ms, controller });
+        return controller.signal;
+      });
+      const requested: string[] = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        requested.push(input as string);
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason as Error));
+        });
+      });
+      const changes = new DriveChanges(seededClient());
+      changes.setMode(mode);
+      void changes.poll();
+      await expect.poll(() => requested).toEqual([path]);
+      void changes.poll();
+      expect(timers.map((timer) => timer.ms)).toEqual([limit]);
+
+      timers[0].controller.abort(new DOMException("Timed out", "TimeoutError"));
+      await expect.poll(() => requested).toEqual([path, path]);
+    },
+  );
 
   it("initializes the page token from start-token when none is stored", async () => {
     let changesCalls = 0;

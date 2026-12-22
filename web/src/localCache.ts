@@ -643,7 +643,8 @@ export function writeCachedFile(fileId: string, text: string, revision: string):
 /**
  * Updates the stored Drive revision for `fileId` in `files` only when no pending write exists in
  * `outbox`. Returns `true` when the file was clean (no outbox entry), or `false` if an outbox
- * entry prevented updating.
+ * entry prevented updating. The text is not refreshed, so `updatedAt` stays: vault sync compares it
+ * with Drive's `modifiedTime` to find notes whose text is out of date.
  */
 export function updateCachedFileRevision(fileId: string, revision: string): Promise<boolean> {
   return safe(async (db) => {
@@ -654,7 +655,7 @@ export function updateCachedFileRevision(fileId: string, revision: string): Prom
       }
       const existingFile = await db.files.get(fileId);
       if (existingFile !== undefined) {
-        await db.files.put({ ...existingFile, revision, updatedAt: Date.now() });
+        await db.files.put({ ...existingFile, revision });
       }
       return true;
     });
@@ -2329,7 +2330,6 @@ export function remapItemIdInDb(
             fileId: node.id,
             revision:
               !hasOutbox && revision && revision.length > 0 ? revision : cachedFile.revision,
-            updatedAt: now,
           });
         }
       }
