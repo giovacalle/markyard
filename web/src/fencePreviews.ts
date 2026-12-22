@@ -129,32 +129,6 @@ export class FenceWidgetRegistry {
     this.emit();
   }
 
-  update(
-    dom: HTMLElement,
-    language: string,
-    source: string,
-    body: string | null,
-    mode: FenceWidgetMode,
-    ordinal: number,
-  ): void {
-    const existing = this.slots.get(dom);
-    if (existing === undefined) {
-      this.mount(dom, language, source, body, mode, ordinal);
-      return;
-    }
-    if (
-      existing.language === language &&
-      existing.source === source &&
-      existing.body === body &&
-      existing.mode === mode &&
-      existing.ordinal === ordinal
-    ) {
-      return;
-    }
-    this.slots.set(dom, { key: existing.key, dom, language, source, body, mode, ordinal });
-    this.emit();
-  }
-
   unmount(dom: HTMLElement): void {
     if (!this.slots.delete(dom)) {
       return;
@@ -376,7 +350,7 @@ class FencePreviewWidget extends WidgetType {
     mount.rawBody = this.body;
     mount.ordinal = this.ordinal;
     mount.rewritesOwnFence = this.rewritesOwnFence;
-    mount.registry?.update(
+    mount.registry?.mount(
       mount.body,
       this.language,
       this.source,

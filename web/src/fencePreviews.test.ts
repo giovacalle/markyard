@@ -301,6 +301,23 @@ describe("fencePreviews generic CodeMirror extension", () => {
     expect(view.state.doc.toString()).toBe(beforeRewrite);
   });
 
+  it("keeps back-to-back rewrites as separate undo steps", () => {
+    const doc = ["Intro", "", "```board", "- One", "```"].join("\n");
+    const { view, registry } = mountView(doc, 0, [boardMeta]);
+    const dom = registry.getSnapshot()[0]!.dom;
+
+    expect(rewriteFenceBody(view, dom, "- One\n", "- Two\n")).toBe(true);
+    ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    const afterFirst = view.state.doc.toString();
+    expect(rewriteFenceBody(view, dom, "- Two\n", "- Three\n")).toBe(true);
+
+    // Without isolated history the two adjacent rewrites would merge into one undo step.
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(afterFirst);
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(doc);
+  });
+
   it("rejects rewrites when EditorState.readOnly is true and omits body for blockquoted or indented fences", () => {
     const doc = [
       "Intro",

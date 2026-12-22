@@ -1,5 +1,5 @@
 import type { EditorView } from "@codemirror/view";
-import { type ReactNode, useLayoutEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { type FenceWidgetSlot, rewriteFenceBody } from "../fencePreviews";
 import { type FencePlugin, FencePluginError, useFenceRenderer } from "./fencePlugins";
 
@@ -12,14 +12,12 @@ export function EditorFenceHost({
   slot,
   plugin,
   view,
-  fallback,
   initialHeight,
   onContentChange,
 }: {
   slot: FenceWidgetSlot;
   plugin: FencePlugin;
   view?: EditorView | null;
-  fallback?: ReactNode;
   initialHeight?: number;
   onContentChange?: () => void;
 }) {
@@ -46,7 +44,7 @@ export function EditorFenceHost({
     [canRewrite, view, slot.dom, body],
   );
 
-  const fallbackNode = fallback ?? (
+  const fallbackNode = (
     <pre className="cm-fence-fallback">
       <code>{slot.source}</code>
     </pre>
