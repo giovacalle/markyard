@@ -40,6 +40,7 @@ import { adoptUserSheet } from "../customCss";
 import { matchCodeLanguage } from "../editorCodeLanguages";
 import { type CompletionSources, pkmCompletions } from "../editorCompletion";
 import { focusMode, typewriterMode } from "../editorModes";
+import { fencePreviews, FenceWidgetRegistry } from "../fencePreviews";
 import { folderPathSegments } from "../folderPath";
 import type { Frontmatter } from "../frontmatter";
 import { imagePreviews } from "../imagePreviews";
@@ -55,7 +56,7 @@ import {
 } from "../markdownEditing";
 import { usePkm } from "../pkm";
 import { hasQueryFence } from "../queryFormat";
-import { queryPreviews, QueryWidgetRegistry } from "../queryPreviews";
+import { queryPreviewTheme } from "../queryPreviews";
 import { getSettings } from "../settings";
 import type { TemplateNote } from "../templates";
 import type { AttachmentHelpers } from "../useAttachmentRefs";
@@ -534,8 +535,8 @@ export function Editor({
   const pkm = usePkm();
   const pkmRef = useRef(pkm);
   pkmRef.current = pkm;
-  const [queryWidgets] = useState(() => new QueryWidgetRegistry());
-  const slots = useSyncExternalStore(queryWidgets.subscribe, queryWidgets.getSnapshot);
+  const [fenceWidgets] = useState(() => new FenceWidgetRegistry());
+  const slots = useSyncExternalStore(fenceWidgets.subscribe, fenceWidgets.getSnapshot);
   const [hasQueryBlocks, setHasQueryBlocks] = useState(() => hasQueryFence(text ?? initialText));
   const [liveDraft, setLiveDraft] = useState<string | undefined>(() => getFullText?.());
   const liveDraftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -558,9 +559,21 @@ export function Editor({
           },
     [onToggleTask],
   );
-  const requestQueryMeasure = useCallback(() => {
-    viewRef.current?.requestMeasure();
-  }, []);
+  const slotContentChangeRef = useRef(new WeakMap<HTMLElement, () => void>());
+  const onSlotContentChange = useCallback(
+    (dom: HTMLElement) => {
+      let handler = slotContentChangeRef.current.get(dom);
+      if (handler === undefined) {
+        handler = () => {
+          fenceWidgets.settle(dom);
+          viewRef.current?.requestMeasure();
+        };
+        slotContentChangeRef.current.set(dom, handler);
+      }
+      return handler;
+    },
+    [fenceWidgets],
+  );
   const templatesRef = useRef<readonly TemplateNote[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(0);
@@ -709,7 +722,8 @@ export function Editor({
             resolve: attachmentsRef.current?.resolve,
           }),
         ),
-        queryPreviews(queryWidgets),
+        fencePreviews(fenceWidgets),
+        queryPreviewTheme,
         imageEvents,
         MARKDOWN_EDITING,
         pkmCompletions(completionSources),
@@ -786,7 +800,7 @@ export function Editor({
       viewRef.current = null;
       view.destroy();
     };
-  }, [editorRef, queryWidgets, scheduleLiveDraft]);
+  }, [editorRef, fenceWidgets, scheduleLiveDraft]);
 
   useEffect(() => () => clearTimeout(liveDraftTimerRef.current), []);
 
@@ -1157,22 +1171,27 @@ export function Editor({
       />
       {hasQueryBlocks && (
         <QueryVaultDocumentsProvider enabled={active}>
-          {slots.map((slot) =>
-            createPortal(
-              <QueryBlock
-                source={slot.source}
-                ordinal={slot.ordinal}
-                live={slot.mode === "live"}
-                inEditor
-                currentNoteText={liveDraft}
-                getCurrentNoteText={readCurrentNoteText}
-                onToggleTask={handleToggleTask}
-                onContentChange={requestQueryMeasure}
-              />,
-              slot.dom,
-              String(slot.key),
-            ),
-          )}
+          {slots.map((slot) => {
+            switch (slot.language) {
+              case "query":
+                return createPortal(
+                  <QueryBlock
+                    source={slot.source}
+                    ordinal={slot.ordinal}
+                    live={slot.mode === "live"}
+                    inEditor
+                    currentNoteText={liveDraft}
+                    getCurrentNoteText={readCurrentNoteText}
+                    onToggleTask={handleToggleTask}
+                    onContentChange={onSlotContentChange(slot.dom)}
+                  />,
+                  slot.dom,
+                  String(slot.key),
+                );
+              default:
+                return null;
+            }
+          })}
         </QueryVaultDocumentsProvider>
       )}
       <AccessoryBar actions={accessoryActions} />

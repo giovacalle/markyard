@@ -1,0 +1,649 @@
+// Generic live inline previews for fenced code blocks in the CodeMirror editor (ADR 0010):
+// - Driven by `FencePluginMeta` entries that declare the `live-preview` surface.
+// - When the cursor is outside a closed top-level fence, the source folds into a widget shell
+//   whose body hosts the plugin's React component via a portal from `Editor` (with a native
+//   "Edit" button to unfold it, Obsidian Live Preview style).
+// - When the cursor is inside the fence (or for blockquoted / list-nested fences), the source
+//   stays editable and a live preview renders right underneath the closing fence.
+import { syntaxTree } from "@codemirror/language";
+import {
+  EditorSelection,
+  type EditorState,
+  type Extension,
+  Facet,
+  Prec,
+  type Range,
+  StateField,
+} from "@codemirror/state";
+import {
+  type Command,
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  keymap,
+  WidgetType,
+} from "@codemirror/view";
+import { BUILT_IN_FENCE_META, type FencePluginMeta } from "./fencePluginMeta";
+
+export type FenceWidgetMode = "collapsed" | "live";
+
+export interface FenceWidgetSlot {
+  readonly key: number;
+  readonly dom: HTMLElement;
+  /** Primary plugin language, lower-cased (matches `FencePluginMeta.language`). */
+  readonly language: string;
+  readonly source: string;
+  readonly mode: FenceWidgetMode;
+  /** 1-based position among this plugin's fences, in document order (matches Preview). */
+  readonly ordinal: number;
+}
+
+const DEFAULT_ESTIMATED_HEIGHT = 96;
+
+const BUILT_IN_PLUGINS: readonly FencePluginMeta[] = Object.values(BUILT_IN_FENCE_META);
+const DEFAULT_LIVE_PLUGINS: readonly FencePluginMeta[] = BUILT_IN_PLUGINS.filter((meta) =>
+  meta.surfaces.includes("live-preview"),
+);
+
+function heightKey(language: string, ordinal: number): string {
+  return `${language}#${ordinal}`;
+}
+
+/**
+ * Tracks active CodeMirror fence widget containers so `Editor` can render each plugin's React
+ * component into its slot via React portals (`useSyncExternalStore`) without per-widget roots.
+ */
+export class FenceWidgetRegistry {
+  private nextKey = 1;
+  private readonly slots = new Map<HTMLElement, FenceWidgetSlot>();
+  private readonly heights = new Map<string, number>();
+  private readonly listeners = new Set<() => void>();
+  private snapshot: readonly FenceWidgetSlot[] = [];
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  readonly getSnapshot = (): readonly FenceWidgetSlot[] => this.snapshot;
+
+  heightFor(language: string, ordinal: number): number | undefined {
+    return this.heights.get(heightKey(language, ordinal));
+  }
+
+  recordHeight(language: string, ordinal: number, height: number): void {
+    if (height > 0) {
+      this.heights.set(heightKey(language, ordinal), height);
+    }
+  }
+
+  /** Releases any CSSOM `min-height` reservation once the slot's rendered content has settled. */
+  settle(dom: HTMLElement): void {
+    dom.style.removeProperty("min-height");
+    // Chrome writes CSSOM changes back to the attribute lazily; reading it first makes the
+    // removal stick instead of leaving an empty style attribute behind.
+    if (dom.getAttribute("style") === "") {
+      dom.removeAttribute("style");
+    }
+  }
+
+  mount(
+    dom: HTMLElement,
+    language: string,
+    source: string,
+    mode: FenceWidgetMode,
+    ordinal: number,
+  ): void {
+    const existing = this.slots.get(dom);
+    if (
+      existing !== undefined &&
+      existing.language === language &&
+      existing.source === source &&
+      existing.mode === mode &&
+      existing.ordinal === ordinal
+    ) {
+      return;
+    }
+    const key = existing?.key ?? this.nextKey++;
+    this.slots.set(dom, { key, dom, language, source, mode, ordinal });
+    this.emit();
+  }
+
+  update(
+    dom: HTMLElement,
+    language: string,
+    source: string,
+    mode: FenceWidgetMode,
+    ordinal: number,
+  ): void {
+    const existing = this.slots.get(dom);
+    if (existing === undefined) {
+      this.mount(dom, language, source, mode, ordinal);
+      return;
+    }
+    if (
+      existing.language === language &&
+      existing.source === source &&
+      existing.mode === mode &&
+      existing.ordinal === ordinal
+    ) {
+      return;
+    }
+    this.slots.set(dom, { key: existing.key, dom, language, source, mode, ordinal });
+    this.emit();
+  }
+
+  unmount(dom: HTMLElement): void {
+    if (!this.slots.delete(dom)) {
+      return;
+    }
+    this.emit();
+  }
+
+  private emit(): void {
+    this.snapshot = Array.from(this.slots.values());
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+function buildLanguageMap(plugins: readonly FencePluginMeta[]): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  for (const plugin of plugins) {
+    if (!plugin.surfaces.includes("live-preview")) {
+      continue;
+    }
+    const primary = plugin.language.toLowerCase();
+    if (!map.has(primary)) {
+      map.set(primary, primary);
+    }
+    if (plugin.aliases !== undefined) {
+      for (const alias of plugin.aliases) {
+        const lower = alias.toLowerCase();
+        if (!map.has(lower)) {
+          map.set(lower, primary);
+        }
+      }
+    }
+  }
+  return map;
+}
+
+const fenceWidgetRegistry = Facet.define<FenceWidgetRegistry, FenceWidgetRegistry | null>({
+  combine: (values) => values.at(-1) ?? null,
+});
+
+const fencePreviewPlugins = Facet.define<readonly FencePluginMeta[], ReadonlyMap<string, string>>({
+  combine: (values) => buildLanguageMap(values.at(-1) ?? DEFAULT_LIVE_PLUGINS),
+});
+
+interface WidgetMount {
+  header: HTMLElement;
+  body: HTMLElement;
+  language: string;
+  source: string;
+  mode: FenceWidgetMode;
+  ordinal: number;
+  registry: FenceWidgetRegistry | null;
+}
+
+const widgetMounts = new WeakMap<HTMLElement, WidgetMount>();
+
+function widgetClassName(language: string, mode: FenceWidgetMode): string {
+  return mode === "live"
+    ? `cm-fence-widget cm-${language}-widget cm-fence-widget-live cm-${language}-widget-live`
+    : `cm-fence-widget cm-${language}-widget`;
+}
+
+function badgeLabel(language: string, mode: FenceWidgetMode): string {
+  if (mode === "live") {
+    return "Live preview";
+  }
+  return language.length > 0 ? language[0].toUpperCase() + language.slice(1) : "";
+}
+
+function populateHeader(
+  container: HTMLElement,
+  header: HTMLElement,
+  language: string,
+  mode: FenceWidgetMode,
+  view: EditorView,
+): void {
+  const badge = document.createElement("span");
+  badge.className = "cm-fence-badge";
+  badge.textContent = badgeLabel(language, mode);
+
+  if (mode === "collapsed") {
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "cm-fence-edit-btn";
+    editBtn.textContent = "Edit";
+    editBtn.setAttribute("aria-label", `Edit ${language}`);
+    editBtn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    editBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      // Compute the live fence position at click time so typing above the block never invalidates `eq()`.
+      const blockStart = view.posAtDOM(container);
+      const openLine = view.state.doc.lineAt(blockStart);
+      const target = Math.min(openLine.to + 1, view.state.doc.length);
+      view.dispatch({ selection: EditorSelection.cursor(target) });
+      view.focus();
+    });
+    header.replaceChildren(badge, editBtn);
+  } else {
+    header.replaceChildren(badge);
+  }
+}
+
+class FencePreviewWidget extends WidgetType {
+  constructor(
+    readonly language: string,
+    readonly source: string,
+    readonly mode: FenceWidgetMode,
+    readonly ordinal: number,
+    private readonly registry: FenceWidgetRegistry | null,
+  ) {
+    super();
+  }
+
+  eq(other: FencePreviewWidget): boolean {
+    return (
+      other.language === this.language &&
+      other.source === this.source &&
+      other.mode === this.mode &&
+      other.ordinal === this.ordinal
+    );
+  }
+
+  get estimatedHeight(): number {
+    return this.registry?.heightFor(this.language, this.ordinal) ?? DEFAULT_ESTIMATED_HEIGHT;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const container = document.createElement("div");
+    container.className = widgetClassName(this.language, this.mode);
+
+    const header = document.createElement("div");
+    header.className = "cm-fence-header";
+    populateHeader(container, header, this.language, this.mode, view);
+
+    const body = document.createElement("div");
+    body.className = "cm-fence-body";
+
+    const registry = view.state.facet(fenceWidgetRegistry);
+    const cachedHeight = registry?.heightFor(this.language, this.ordinal);
+    if (cachedHeight !== undefined && cachedHeight > 0) {
+      body.style.setProperty("min-height", `${cachedHeight}px`);
+    }
+
+    container.append(header, body);
+
+    widgetMounts.set(container, {
+      header,
+      body,
+      language: this.language,
+      source: this.source,
+      mode: this.mode,
+      ordinal: this.ordinal,
+      registry,
+    });
+    registry?.mount(body, this.language, this.source, this.mode, this.ordinal);
+    return container;
+  }
+
+  updateDOM(dom: HTMLElement, view: EditorView): boolean {
+    const mount = widgetMounts.get(dom);
+    if (mount === undefined) {
+      return false;
+    }
+    if (mount.language !== this.language || mount.mode !== this.mode) {
+      dom.className = widgetClassName(this.language, this.mode);
+      populateHeader(dom, mount.header, this.language, this.mode, view);
+      mount.language = this.language;
+      mount.mode = this.mode;
+    }
+    if (mount.source !== this.source) {
+      const height = mount.body.getBoundingClientRect().height;
+      if (height > 0) {
+        mount.registry?.recordHeight(this.language, this.ordinal, height);
+        mount.body.style.setProperty("min-height", `${height}px`);
+      }
+      mount.source = this.source;
+    }
+    mount.ordinal = this.ordinal;
+    mount.registry?.update(mount.body, this.language, this.source, this.mode, this.ordinal);
+    view.requestMeasure();
+    return true;
+  }
+
+  destroy(dom: HTMLElement): void {
+    const mount = widgetMounts.get(dom);
+    if (mount === undefined) {
+      return;
+    }
+    const height = mount.body.getBoundingClientRect().height;
+    if (height > 0) {
+      mount.registry?.recordHeight(mount.language, mount.ordinal, height);
+    }
+    widgetMounts.delete(dom);
+    mount.registry?.unmount(mount.body);
+  }
+
+  ignoreEvent(event: Event): boolean {
+    const target = event.target;
+    const el =
+      target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    if (el === null) {
+      return false;
+    }
+    // Let clicks and keyboard events on links, checkboxes, labels, and the Edit button run natively.
+    if (el.closest("a, input, button, label") !== null) {
+      return true;
+    }
+    return this.mode === "live";
+  }
+}
+
+const SKIP_NODES = new Set([
+  "Paragraph",
+  "ATXHeading1",
+  "ATXHeading2",
+  "ATXHeading3",
+  "ATXHeading4",
+  "ATXHeading5",
+  "ATXHeading6",
+  "SetextHeading1",
+  "SetextHeading2",
+  "Table",
+  "HorizontalRule",
+  "HTMLBlock",
+  "Frontmatter",
+]);
+
+function buildDecorations(state: EditorState): DecorationSet {
+  const languageMap = state.facet(fencePreviewPlugins);
+  if (languageMap.size === 0) {
+    return Decoration.none;
+  }
+  const registry = state.facet(fenceWidgetRegistry);
+  const ranges: Range<Decoration>[] = [];
+  const selection = state.selection.ranges;
+  // Each plugin's fences are visited in document order, matching Preview's numbering.
+  const ordinals = new Map<string, number>();
+
+  syntaxTree(state).iterate({
+    enter(ref) {
+      if (SKIP_NODES.has(ref.name)) {
+        return false;
+      }
+      if (ref.name !== "FencedCode") {
+        return;
+      }
+      const node = ref.node;
+      const info = node.getChild("CodeInfo");
+      if (info === null) {
+        return false;
+      }
+      const token = /^\S+/.exec(state.sliceDoc(info.from, info.to).trim())?.[0]?.toLowerCase();
+      if (token === undefined) {
+        return false;
+      }
+      const language = languageMap.get(token);
+      if (language === undefined) {
+        return false;
+      }
+      // Preview also numbers a fence that its blockquote or list closes, so count before skipping.
+      const ordinal = (ordinals.get(language) ?? 0) + 1;
+      ordinals.set(language, ordinal);
+      const marks = node.getChildren("CodeMark");
+      // Wait until the fence is closed so typing a new block never swallows the rest of the doc.
+      if (marks.length < 2) {
+        return false;
+      }
+
+      // Join Lezer `CodeText` children so blockquote prefixes (`> `) are cleanly excluded.
+      const source = node
+        .getChildren("CodeText")
+        .map((chunk) => state.sliceDoc(chunk.from, chunk.to))
+        .join("")
+        .replace(/\r?\n$/, "");
+
+      const openLine = state.doc.lineAt(node.from);
+      const closeLine = state.doc.lineAt(marks[marks.length - 1].from);
+      const isTopLevel =
+        node.parent?.name === "Document" &&
+        state.sliceDoc(openLine.from, node.from).trim().length === 0;
+      const replaceFrom = isTopLevel ? openLine.from : node.from;
+      const replaceTo = isTopLevel ? closeLine.to : node.to;
+
+      const editing = selection.some((range) => range.from <= replaceTo && range.to >= replaceFrom);
+      if (editing || !isTopLevel) {
+        ranges.push(
+          Decoration.widget({
+            widget: new FencePreviewWidget(language, source, "live", ordinal, registry),
+            block: true,
+            side: 1,
+          }).range(closeLine.to),
+        );
+      } else {
+        ranges.push(
+          Decoration.replace({
+            widget: new FencePreviewWidget(language, source, "collapsed", ordinal, registry),
+            block: true,
+          }).range(replaceFrom, replaceTo),
+        );
+      }
+      return false;
+    },
+  });
+
+  return Decoration.set(ranges, true);
+}
+
+const fencePreviewField = StateField.define<DecorationSet>({
+  create(state) {
+    return buildDecorations(state);
+  },
+  update(value, tr) {
+    const treeChanged = syntaxTree(tr.state) !== syntaxTree(tr.startState);
+    const pluginsChanged =
+      tr.state.facet(fencePreviewPlugins) !== tr.startState.facet(fencePreviewPlugins);
+    if (!tr.docChanged && !treeChanged && !pluginsChanged) {
+      // O(1) fast path for cursor movement in notes with no live-preview fence blocks.
+      if (value.size === 0 || tr.selection === undefined) {
+        return value;
+      }
+    }
+    return buildDecorations(tr.state);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+interface FoldedRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+function foldedRanges(state: EditorState): FoldedRange[] {
+  const decos = state.field(fencePreviewField, false);
+  if (decos === undefined || decos.size === 0) {
+    return [];
+  }
+  const ranges: FoldedRange[] = [];
+  decos.between(0, state.doc.length, (from, to, value) => {
+    if (
+      from < to &&
+      value.spec.widget instanceof FencePreviewWidget &&
+      value.spec.widget.mode === "collapsed"
+    ) {
+      ranges.push({ from, to });
+    }
+  });
+  return ranges;
+}
+
+function moveIntoFolded(view: EditorView, pos: number): true {
+  view.dispatch({
+    selection: EditorSelection.cursor(pos),
+    scrollIntoView: true,
+    userEvent: "select",
+  });
+  return true;
+}
+
+function moveVerticallyAcrossFolded(view: EditorView, forward: boolean): boolean {
+  const { selection } = view.state;
+  if (selection.ranges.length !== 1 || !selection.main.empty) {
+    return false;
+  }
+  const folded = foldedRanges(view.state);
+  if (folded.length === 0) {
+    return false;
+  }
+  const range = selection.main;
+  const target = view.moveVertically(range, forward);
+  if (forward) {
+    if (target.head <= range.head) {
+      return false;
+    }
+    for (const block of folded) {
+      if (range.head < block.from && target.head >= block.from) {
+        return moveIntoFolded(view, block.from);
+      }
+    }
+    return false;
+  }
+  if (target.head >= range.head) {
+    return false;
+  }
+  for (let i = folded.length - 1; i >= 0; i--) {
+    const block = folded[i];
+    if (range.head > block.to && target.head <= block.to) {
+      return moveIntoFolded(view, block.to);
+    }
+  }
+  return false;
+}
+
+/** Move down onto the opening edge of a folded fence block instead of skipping over it. */
+export const fenceCursorLineDown: Command = (view) => moveVerticallyAcrossFolded(view, true);
+
+/** Move up onto the closing edge of a folded fence block instead of skipping over it. */
+export const fenceCursorLineUp: Command = (view) => moveVerticallyAcrossFolded(view, false);
+
+/** Unfold a folded fence block when pressing Backspace at the start of the line after it. */
+export const fenceDeleteBackward: Command = (view) => {
+  const { selection } = view.state;
+  if (selection.ranges.length !== 1 || !selection.main.empty) {
+    return false;
+  }
+  const head = selection.main.head;
+  for (const block of foldedRanges(view.state)) {
+    if (head === block.to + 1) {
+      return moveIntoFolded(view, block.to);
+    }
+  }
+  return false;
+};
+
+/** Unfold a folded fence block when pressing Delete at the end of the line before it. */
+export const fenceDeleteForward: Command = (view) => {
+  const { selection } = view.state;
+  if (selection.ranges.length !== 1 || !selection.main.empty) {
+    return false;
+  }
+  const head = selection.main.head;
+  for (const block of foldedRanges(view.state)) {
+    if (head === block.from - 1) {
+      return moveIntoFolded(view, block.from);
+    }
+  }
+  return false;
+};
+
+const fenceNavigationKeymap = Prec.high(
+  keymap.of([
+    { key: "ArrowDown", run: fenceCursorLineDown },
+    { key: "ArrowUp", run: fenceCursorLineUp },
+    { mac: "Ctrl-n", run: fenceCursorLineDown },
+    { mac: "Ctrl-p", run: fenceCursorLineUp },
+  ]),
+);
+
+const fenceDeleteKeymap = Prec.highest(
+  keymap.of([
+    { key: "Backspace", run: fenceDeleteBackward, shift: fenceDeleteBackward },
+    { key: "Delete", run: fenceDeleteForward },
+  ]),
+);
+
+const FENCE_PREVIEW_THEME = EditorView.theme({
+  ".cm-fence-widget": {
+    margin: "0.5rem 0 0.75rem",
+    padding: "0",
+    border: "0 solid transparent",
+    backgroundColor: "transparent",
+    whiteSpace: "normal",
+  },
+  ".cm-fence-widget-live": {
+    marginTop: "0.375rem",
+  },
+  ".cm-fence-header": {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "0.5rem",
+    marginBottom: "0.375rem",
+    fontFamily:
+      'var(--markyard-font-ui, var(--default-font-family, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif))',
+    lineHeight: "1.25",
+  },
+  ".cm-fence-badge": {
+    fontSize: "0.6875rem",
+    fontWeight: "600",
+    letterSpacing: "0.04em",
+    textTransform: "uppercase",
+    color: "var(--cm-quote, #525252)",
+  },
+  ".cm-fence-edit-btn": {
+    padding: "0.125rem 0.5rem",
+    borderRadius: "0.375rem",
+    border: "1px solid var(--cm-widget-border, #d4d4d4)",
+    backgroundColor: "var(--cm-popup-bg, #ffffff)",
+    color: "var(--cm-fg, #171717)",
+    fontFamily: "inherit",
+    fontSize: "0.75rem",
+    fontWeight: "500",
+    lineHeight: "1.25",
+    cursor: "pointer",
+  },
+  ".cm-fence-edit-btn:hover": {
+    opacity: "0.85",
+  },
+  ".cm-fence-edit-btn:focus-visible": {
+    outline: "2px solid var(--markyard-accent, var(--cm-link, #2563eb))",
+    outlineOffset: "2px",
+  },
+});
+
+/** Live inline previews for `live-preview` fence plugins inside CodeMirror. */
+export function fencePreviews(
+  registry: FenceWidgetRegistry,
+  plugins: readonly FencePluginMeta[] = DEFAULT_LIVE_PLUGINS,
+): Extension {
+  return [
+    fenceWidgetRegistry.of(registry),
+    fencePreviewPlugins.of(plugins),
+    fencePreviewField,
+    fenceNavigationKeymap,
+    fenceDeleteKeymap,
+    FENCE_PREVIEW_THEME,
+  ];
+}

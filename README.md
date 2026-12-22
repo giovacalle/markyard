@@ -43,6 +43,7 @@ Architecture Decision Records live in [`docs/adr/`](docs/adr/):
 - [ADR 0007](docs/adr/0007-vault-storage-behind-a-vaultstore-port.md) — Vault storage behind a `VaultStore` port; separate identity and mandatory conditional writes
 - [ADR 0008](docs/adr/0008-attachment-references-are-relative-paths.md) — Attachment references in Markdown are vault-relative paths resolved in the client
 - [ADR 0009](docs/adr/0009-user-plugins-sandbox-and-approvals.md) — User fence plugins: opaque-origin sandbox, CSP, and hash-pinned approvals
+- [ADR 0010](docs/adr/0010-fence-plugins-render-live-in-the-editor.md) — Fence plugins render live inside the editor; Preview will be removed in phase 2
 
 User guides (writing, wikilinks, queries, templates, Custom CSS, shortcuts, sync) live at [markyard.giova.dev/docs](https://markyard.giova.dev/docs).
 
