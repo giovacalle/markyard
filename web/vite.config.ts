@@ -109,6 +109,10 @@ function pwaServiceWorker(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), pluginSandboxPage(), pwaServiceWorker()],
+  build: {
+    // Keep every asset (including small KaTeX woff2 fonts) as a `'self'` file URL under `default-src 'self'`.
+    assetsInlineLimit: 0,
+  },
   server: {
     port: 5173,
     strictPort: true,

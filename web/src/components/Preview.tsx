@@ -21,6 +21,7 @@ import {
   unresolvedReasonLabel,
 } from "../attachmentResolver";
 import { normalizeFrontmatterFence } from "../frontmatter";
+import { hasMath } from "../editorMath";
 import { isExternalHref, safeImageSrc } from "../safeUrl";
 import { CALLOUT_LABELS, type CalloutType, remarkCallouts } from "../remarkCallouts";
 import { remarkWikilinks } from "../remarkWikilinks";
@@ -70,24 +71,6 @@ interface HastNode {
 const MATH = lazyModule(() => import("../mathPlugins"));
 const HIGHLIGHT = lazyModule(() => import("../highlightPlugin"));
 
-const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
-
-function stripCode(text: string): string {
-  const kept: string[] = [];
-  let fence: string | null = null;
-  for (const line of text.split(/\r?\n/)) {
-    const marker = FENCE.exec(line)?.[1];
-    if (fence === null && marker !== undefined) {
-      fence = marker;
-    } else if (fence !== null && marker?.[0] === fence[0] && marker.length >= fence.length) {
-      fence = null;
-    } else if (fence === null) {
-      kept.push(line.replace(/`+[^`]*`+/g, ""));
-    }
-  }
-  return kept.join("\n");
-}
-
 function hasFence(text: string): boolean {
   return /^[ \t]{0,3}(`{3,}|~{3,})/m.test(text);
 }
@@ -104,10 +87,6 @@ function prefetchFenceRenderers(text: string) {
     const renderer = resolveFencePlugin(language, "preview")?.renderer;
     if (renderer?.loaded === null) renderer.load().catch(() => undefined);
   }
-}
-
-function hasMath(text: string): boolean {
-  return /\$\$[\s\S]*?\$\$|\$[^\s$](?:[^$\n]*[^\s$])?\$/.test(stripCode(text));
 }
 
 function hastText(node: HastNode, skipLists = false): string {
