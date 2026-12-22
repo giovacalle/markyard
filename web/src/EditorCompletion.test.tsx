@@ -108,6 +108,22 @@ describe("Editor [[ completion", () => {
     expect(listbox()).toBeNull();
   });
 
+  it("highlights the best match again after each typed character", () => {
+    const { view, type, press, options, listbox } = mount("", {
+      notes: [
+        { id: "abc", name: "Abc.md", path: [], folderId: "root" },
+        { id: "bob", name: "Bob.md", path: [], folderId: "root" },
+      ],
+    });
+    type("[[");
+    expect(options()).toEqual(["Abc", "Bob"]);
+    type("b");
+    expect(options()).toEqual(["Bob", "Abc"]);
+    expect(listbox()?.querySelector('[aria-selected="true"]')?.textContent).toBe("Bob");
+    press("Enter");
+    expect(view.state.doc.toString()).toBe("[[Bob]]");
+  });
+
   it("never sets aria-expanded on the textbox, where ARIA does not allow it", () => {
     const { view, type, press, listbox } = mount("x");
     expect(view.contentDOM).not.toHaveAttribute("aria-expanded");
@@ -158,6 +174,22 @@ describe("Editor / completion", () => {
     press("Enter");
     expect(view.state.doc.toString()).toBe("## Current\n");
     expect(view.state.selection.main.head).toBe("## Current\n".length);
+  });
+
+  it("keeps the option picked with the arrows when templates load afterwards", async () => {
+    type Templates = Awaited<ReturnType<PkmApi["loadTemplates"]>>;
+    let resolveTemplates: ((templates: Templates) => void) | undefined;
+    const templates = new Promise<Templates>((resolve) => {
+      resolveTemplates = resolve;
+    });
+    const { type, press, options, listbox } = mount("", {
+      loadTemplates: () => templates,
+    });
+    type("/ta");
+    press("ArrowDown");
+    await act(async () => resolveTemplates?.([{ id: "t", name: "Tasks today.md", text: "x" }]));
+    expect(options()).toContain("/Tasks todayTemplate");
+    expect(listbox()?.querySelector('[aria-selected="true"]')?.textContent).toBe("/tableTable");
   });
 
   it("resolves {{folder}} and {{fm.key}} from unsaved frontmatter in the editor buffer", async () => {
