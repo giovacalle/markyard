@@ -9,6 +9,7 @@ import {
   fetchChildren,
   isNameExists,
   isNotFound,
+  isRateLimited,
   isTransientError,
   isUnauthenticated,
   moveFolder as apiMoveFolder,
@@ -363,6 +364,8 @@ export class OpsQueue {
   /** Serializes claim-release passes within this tab. */
   private releaseChain: Promise<void> = Promise.resolve();
   private flushAgain = false;
+  /** Whether only retry timers asked for that extra pass. */
+  private flushAgainAutomatic = true;
   private hydrated = false;
   private globalEpoch = 0;
   private disposed = false;
@@ -473,6 +476,26 @@ export class OpsQueue {
     }
     this.states.set(opId, state);
     this.emit();
+  }
+
+  private isWaitingForRetry(opId: string): boolean {
+    return this.states.get(opId)?.status === "error" && this.retryTimers.has(opId);
+  }
+
+  /** Whether an automatic flush must leave this operation alone: not due yet, or out of retries. */
+  private skipsAutomaticFlush(opId: string): boolean {
+    const state = this.states.get(opId);
+    return this.isWaitingForRetry(opId) || (state?.status === "error" && state.retry === undefined);
+  }
+
+  /** Whether the server asked to slow down and the retry that resumes the queue is scheduled. */
+  private isRateLimitPaused(): boolean {
+    return this.ops.some(({ opId }) => {
+      const state = this.states.get(opId);
+      return (
+        state?.status === "error" && isRateLimited(state.error) && this.isWaitingForRetry(opId)
+      );
+    });
   }
 
   private hasPermanentError(opId: string): boolean {
@@ -1828,14 +1851,18 @@ export class OpsQueue {
     }
     if (this.flushing !== null) {
       this.flushAgain = true;
+      this.flushAgainAutomatic &&= automatic;
       return this.flushing;
     }
 
     const epoch = this.globalEpoch;
     const run = (async () => {
+      let isAutomatic = automatic;
       do {
         this.flushAgain = false;
-        await this.drainOnce(epoch, force);
+        this.flushAgainAutomatic = true;
+        await this.drainOnce(epoch, { force, automatic: isAutomatic });
+        isAutomatic = this.flushAgainAutomatic;
       } while (this.flushAgain && this.isEpochCurrent(epoch) && isOnline());
     })().finally(() => {
       if (this.flushing === run) {
@@ -1847,7 +1874,10 @@ export class OpsQueue {
     return run;
   }
 
-  private async drainOnce(epoch: number, force: boolean): Promise<void> {
+  private async drainOnce(
+    epoch: number,
+    { force, automatic }: { force: boolean; automatic: boolean },
+  ): Promise<void> {
     await this.ensureHydrated(epoch);
     const blockedIds = new Set<string>();
     const attemptedInPass = new Set<string>();
@@ -1860,6 +1890,10 @@ export class OpsQueue {
         return;
       }
       this.syncOpsFromDb(ops);
+      if (this.isRateLimitPaused()) {
+        this.emit();
+        return;
+      }
 
       // Rebuilt on every step: the moves a folder delete waits for can land later in this pass.
       const heldIds = new Set<string>();
@@ -1889,7 +1923,8 @@ export class OpsQueue {
           attemptedInPass.has(op.opId) ||
           blockedIds.has(op.targetId) ||
           ("parentId" in op && blockedIds.has(op.parentId)) ||
-          (!force && this.hasPermanentError(op.opId));
+          (!force && this.hasPermanentError(op.opId)) ||
+          (automatic && this.skipsAutomaticFlush(op.opId));
         if (isBlocked) {
           blockedIds.add(op.targetId);
           skipped.push(op);

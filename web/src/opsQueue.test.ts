@@ -3759,3 +3759,158 @@ describe("S3 ghost-claim release (#145)", () => {
     }
   });
 });
+
+describe("automatic retries", () => {
+  const seedRenames = async (h: ReturnType<typeof makeHarness>, ids: string[]) => {
+    for (const id of ids) {
+      await putPendingOp({
+        opId: `op-${id}`,
+        kind: "rename_file",
+        targetId: id,
+        targetName: `${id}.md`,
+        name: `${id} new.md`,
+        previousName: `${id}.md`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+    }
+    await h.opsQueue.hydrate(false);
+  };
+
+  /** Answers every rename with `answer` and records when each one was sent and allowed. */
+  const recordSends = (
+    h: ReturnType<typeof makeHarness>,
+    answer: (id: string) => { status: number; retryAfter?: number },
+  ) => {
+    const sent: { id: string; at: number; notBefore: number }[] = [];
+    // An op loses its retry time once it is syncing, so remember the last one shown.
+    const notBefore = new Map<string, number>();
+    h.opsQueue.subscribe(() => {
+      for (const { op, state } of h.opsQueue.getSnapshot().ops) {
+        if (state.status === "error") {
+          notBefore.set(op.targetId, state.retry?.at ?? Infinity);
+        }
+      }
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      const id = /files\/([^/?]+)/.exec(url)?.[1] ?? url;
+      sent.push({ id, at: Date.now(), notBefore: notBefore.get(id) ?? 0 });
+      const { status, retryAfter } = answer(id);
+      return Response.json(
+        { error: { code: "unavailable", message: "Try later" } },
+        {
+          status,
+          headers: retryAfter === undefined ? {} : { "retry-after": String(retryAfter) },
+        },
+      );
+    });
+    return sent;
+  };
+
+  const advance = async (seconds: number) => {
+    for (let i = 0; i < seconds; i += 1) {
+      await vi.advanceTimersByTimeAsync(1000);
+      // Lets the IndexedDB work, which runs on real timers, finish.
+      for (let turn = 0; turn < 12; turn += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+    }
+  };
+
+  const withFakeClock = async (run: (h: ReturnType<typeof makeHarness>) => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const h = makeHarness();
+    try {
+      await run(h);
+    } finally {
+      h.opsQueue.dispose();
+      h.syncQueue.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  };
+
+  it("sends each failing operation a bounded number of times, never before its own retry time", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      const sent = recordSends(h, () => ({ status: 503 }));
+
+      await h.opsQueue.flushAll();
+      // One more manual attempt for `b` only leaves the two at different attempt counts.
+      await advance(3);
+      await h.opsQueue.retryOp("op-b");
+      const manual = sent.length;
+      await advance(600);
+
+      const automatic = sent.slice(manual);
+      expect(automatic.filter((s) => s.at < s.notBefore)).toEqual([]);
+      expect(automatic.filter((s) => s.id === "a").length).toBeLessThanOrEqual(4);
+      expect(automatic.filter((s) => s.id === "b").length).toBeLessThanOrEqual(4);
+      expect(automatic.length).toBeGreaterThan(0);
+    });
+  });
+
+  it("does not revive an operation out of retries when another one retries", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a"]);
+      const sent = recordSends(h, () => ({ status: 503 }));
+      await h.opsQueue.flushAll();
+      await advance(300);
+      expect(sent).toHaveLength(5);
+
+      await seedRenames(h, ["b"]);
+      await h.opsQueue.flushAll({ automatic: true });
+      await advance(300);
+      expect(sent.filter((s) => s.id === "a")).toHaveLength(5);
+      expect(sent.filter((s) => s.id === "b")).toHaveLength(5);
+
+      // Asking by hand still tries both again.
+      await h.opsQueue.flushAll();
+      expect(sent.filter((s) => s.id === "a")).toHaveLength(6);
+      expect(sent.filter((s) => s.id === "b")).toHaveLength(6);
+    });
+  });
+
+  it("sends nothing else until Retry-After once the server answers 429, then goes on", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      let limited = true;
+      const sent = recordSends(h, () =>
+        limited ? { status: 429, retryAfter: 20 } : { status: 403 },
+      );
+
+      await h.opsQueue.flushAll();
+      await advance(19);
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+
+      limited = false;
+      await advance(3);
+      expect(sent.map((s) => s.id)).toEqual(["a", "a", "b"]);
+    });
+  });
+
+  it("still sends the other operations when one runs out of retries on 429", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      const sent = recordSends(h, (id) => ({ status: id === "a" ? 429 : 403 }));
+      await h.opsQueue.flushAll();
+      await advance(300);
+      expect(sent.map((s) => s.id)).toEqual(["a", "a", "a", "a", "a", "b"]);
+    });
+  });
+
+  it("runs a full pass when a manual flush arrives during an automatic one", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a"]);
+      const sent = recordSends(h, () => ({ status: 503 }));
+      await h.opsQueue.flushAll();
+      await advance(300);
+      expect(sent).toHaveLength(5);
+
+      const automatic = h.opsQueue.flushAll({ automatic: true });
+      await Promise.all([automatic, h.opsQueue.flushAll()]);
+      expect(sent).toHaveLength(6);
+    });
+  });
+});
