@@ -34,6 +34,7 @@ import {
   markPendingOpPlanSent,
   moveCachedChild,
   opHeadsFor,
+  opsHoldingBack,
   putPendingOp,
   readAllPendingOps,
   readCachedFile,
@@ -226,14 +227,32 @@ async function assertFolderEmpty(folderId: string): Promise<void> {
 }
 
 /**
- * Whether `op` is a folder delete that must wait for one of the queued moves in `opIds`. A delete
- * that runs only on an empty folder checks the backend itself, so it never waits.
+ * Whether `op` needs a folder name that is still taken on the backend by a folder in `deleted`,
+ * whose delete is queued. Sent first, it would fail, or adopt the folder about to be trashed.
  */
-function waitsForAny(op: PendingOp, opIds: ReadonlySet<string>): boolean {
-  return (
-    op.kind === "delete_folder" &&
-    op.onlyIfEmpty !== true &&
-    op.waitsForOpIds?.some((id) => opIds.has(id)) === true
+function reusesDeletedName(
+  op: PendingOp,
+  parentId: string | undefined,
+  deleted: readonly PendingOp[],
+): boolean {
+  if (op.kind !== "create_folder" && op.kind !== "rename_folder" && op.kind !== "move_folder") {
+    return false;
+  }
+  const name = op.kind === "move_folder" ? op.targetName : op.name;
+  return holdsFolderName(deleted, parentId, name);
+}
+
+function holdsFolderName(
+  ops: readonly PendingOp[],
+  parentId: string | undefined,
+  name: string,
+): boolean {
+  return ops.some(
+    (o) =>
+      o.kind === "delete_folder" &&
+      o.previousParentId !== undefined &&
+      o.previousParentId === parentId &&
+      (o.previousNode?.name ?? o.targetName).toLowerCase() === name.toLowerCase(),
   );
 }
 
@@ -289,6 +308,10 @@ export function countTotalPendingSync(
 
 function nowIso(ts = Date.now()): string {
   return new Date(ts).toISOString();
+}
+
+function hasLaterMove(ops: readonly PendingOp[], move: PendingOp): boolean {
+  return ops.some((o) => o.kind === move.kind && o.targetId === move.targetId);
 }
 
 function opTouchesAnyId(op: PendingOp, ids: ReadonlySet<string>): boolean {
@@ -444,6 +467,11 @@ export class OpsQueue {
     }
     this.states.set(opId, state);
     this.emit();
+  }
+
+  private hasPermanentError(opId: string): boolean {
+    const state = this.states.get(opId);
+    return state?.status === "error" && isPermanentOpError(state.error);
   }
 
   private isNotStored(opId: string): boolean {
@@ -919,7 +947,7 @@ export class OpsQueue {
       };
     };
 
-    if (this.shouldQueueImmediately([parentId])) {
+    if (this.shouldQueueImmediately([parentId]) || holdsFolderName(this.ops, parentId, name)) {
       return queueLocally();
     }
 
@@ -1669,7 +1697,10 @@ export class OpsQueue {
     ];
     // The tree no longer shows where a queued move came from, so any queued move sends the delete
     // through the queue, which holds it back only for moves out of this folder.
-    const hasQueuedMove = this.ops.some((o) => o.kind === "move_file" || o.kind === "move_folder");
+    // Read from storage, because another tab may have queued it.
+    const hasQueuedMove = (await readAllPendingOps()).some(
+      (o) => o.kind === "move_file" || o.kind === "move_folder",
+    );
     if (hasQueuedMove || this.shouldQueueImmediately(blockingIds)) {
       return queueLocally();
     }
@@ -1824,32 +1855,32 @@ export class OpsQueue {
       }
       this.syncOpsFromDb(ops);
 
-      const queuedOpIds = new Set(ops.map((o) => o.opId));
       // Rebuilt on every step: the moves a folder delete waits for can land later in this pass.
       const heldIds = new Set<string>();
+      const skipped: PendingOp[] = [];
       let nextOp: PendingOp | undefined;
       for (const op of ops) {
-        if (this.activeOnlineOpIds.has(op.opId) || attemptedInPass.has(op.opId)) {
-          blockedIds.add(op.targetId);
-          continue;
-        }
         const isBlocked =
-          blockedIds.has(op.targetId) || ("parentId" in op && blockedIds.has(op.parentId));
+          this.activeOnlineOpIds.has(op.opId) ||
+          attemptedInPass.has(op.opId) ||
+          blockedIds.has(op.targetId) ||
+          ("parentId" in op && blockedIds.has(op.parentId)) ||
+          (!force && this.hasPermanentError(op.opId));
         if (isBlocked) {
           blockedIds.add(op.targetId);
+          skipped.push(op);
           continue;
         }
-        const st = this.states.get(op.opId);
-        if (!force && st?.status === "error" && isPermanentOpError(st.error)) {
-          blockedIds.add(op.targetId);
-          continue;
-        }
+        const parentId =
+          "parentId" in op ? op.parentId : knownParentId(this.queryClient, op.targetId);
         const isHeld =
           heldIds.has(op.targetId) ||
           ("parentId" in op && heldIds.has(op.parentId)) ||
-          waitsForAny(op, queuedOpIds);
+          opsHoldingBack(op, ops).length > 0 ||
+          reusesDeletedName(op, parentId, skipped);
         if (isHeld) {
           heldIds.add(op.targetId);
+          skipped.push(op);
           continue;
         }
         nextOp = op;
@@ -2732,7 +2763,7 @@ export class OpsQueue {
   }
 
   /**
-   * Queued folder deletes, latest first, that wait for a move which discarding `opId` cancels:
+   * Queued folder deletes, latest first, that wait for an op which discarding `opId` cancels:
    * that op itself, or a move into the folder it creates.
    */
   private deletesWaitingForDiscarded(opId: string): PendingOp[] {
@@ -2750,14 +2781,18 @@ export class OpsQueue {
         removedFolders.add(op.targetId);
       }
     }
-    return this.ops.filter((op) => op.opId !== opId && waitsForAny(op, cancelled)).toReversed();
+    return this.ops
+      .filter(
+        (op) => op.opId !== opId && opsHoldingBack(op, this.ops).some((id) => cancelled.has(id)),
+      )
+      .toReversed();
   }
 
   /**
    * Discards a queued structural op and cleanly rolls back its optimistic local changes in
    * Dexie and React Query (removing unsynced local creates, reverting renames/moves, or restoring
-   * locally deleted files/subtrees). Discarding a move also discards the folder deletes waiting
-   * for it, which would otherwise trash the item it puts back.
+   * locally deleted files/subtrees). Folder deletes waiting for it are discarded too: they would
+   * trash the item it puts back.
    */
   async discardOp(opId: string, reason?: "folder_not_empty"): Promise<void> {
     const epoch = this.globalEpoch;
@@ -2790,7 +2825,10 @@ export class OpsQueue {
           await renameCachedChild(discarded.targetId, reverted);
         }
       } else if (discarded.kind === "move_file" || discarded.kind === "move_folder") {
-        if (discarded.previousParentId !== undefined) {
+        if (
+          discarded.previousParentId !== undefined &&
+          !hasLaterMove(res.remainingOps, discarded)
+        ) {
           const current = findNode(this.queryClient, discarded.targetId);
           const reverted: DriveNode = current ?? {
             id: discarded.targetId,
@@ -2868,7 +2906,9 @@ export class OpsQueue {
         renameInVaultIndex(this.queryClient, discarded.targetId, reverted.name);
       }
     } else if (discarded.kind === "move_file" || discarded.kind === "move_folder") {
-      if (discarded.previousParentId !== undefined) {
+      if (hasLaterMove(outcome.remainingOps, discarded)) {
+        // The item stays where its later move puts it.
+      } else if (discarded.previousParentId !== undefined) {
         const current = findNode(this.queryClient, discarded.targetId);
         const reverted: DriveNode = current ?? {
           id: discarded.targetId,

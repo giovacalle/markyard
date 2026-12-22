@@ -7,7 +7,9 @@ import {
   clearLocalCache,
   hasPersistedPendingWork,
   readAllPendingOps,
+  readCachedFile,
   readPendingWrite,
+  writeCachedFile,
   writeCachedFolder,
   writeCachedSession,
 } from "./localCache";
@@ -56,7 +58,10 @@ function fillStorage(...stores: string[]) {
       return key === undefined ? original.call(this, value) : original.call(this, value, key);
     });
   });
-  return { free: () => spies.forEach((spy) => spy.mockRestore()) };
+  return {
+    free: () => spies.forEach((spy) => spy.mockRestore()),
+    attempts: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
+  };
 }
 
 function makeHarness() {
@@ -180,6 +185,24 @@ describe("when storage fills up part-way", () => {
     dispose();
   });
 
+  it("does not pile up downloaded notes in memory while an edit cannot be stored", async () => {
+    const { syncQueue, dispose } = makeHarness();
+    setOnline(false);
+    const storage = fillStorage("outbox", "files", "folders");
+    await syncQueue.saveAndSettle("doc-1", "my edit", '"etag-1"', "old");
+    const before = storage.attempts();
+    for (let i = 0; i < 20; i += 1) {
+      await writeCachedFile(`remote-${i}`, "downloaded", '"r"');
+      await writeCachedFolder(`folder-${i}`, []);
+    }
+    // At most the kept edit and the new copy per download, never the earlier downloads again.
+    expect(storage.attempts() - before).toBeLessThanOrEqual(80);
+    expect(await readCachedFile("remote-0")).toBeUndefined();
+    expect((await readPendingWrite("doc-1"))?.text).toBe("my edit");
+    storage.free();
+    dispose();
+  });
+
   it("stores the kept changes as soon as there is room again", async () => {
     const { syncQueue, opsQueue, queryClient, dispose } = makeHarness();
     queryClient.setQueryData(childrenKey("root"), []);
@@ -226,14 +249,17 @@ it("keeps the other queued operations when an S3 cursor cannot be stored", async
 
   const cursors: (string | null)[] = [];
   let queuedDuringRename: string[] = [];
+  let laterOpId: string | undefined;
   server.use(
-    http.patch("/api/folders/s3%3Aa", ({ request }) => {
+    http.patch("/api/folders/s3%3Aa", async ({ request }) => {
       const cursor = new URL(request.url).searchParams.get("cursor");
       cursors.push(cursor);
       if (cursor === null) {
         fillStorage("ops");
         return HttpResponse.json({ cursor: "c0", processed: 0 }, { status: 202 });
       }
+      // The snapshot is rebuilt only when the queue changes, so queue one more operation first.
+      laterOpId = (await opsQueue.createFolder({ parentId: "local:x", name: "Later" })).opId;
       queuedDuringRename = opsQueue.getSnapshot().ops.map((item) => item.op.opId);
       return HttpResponse.json(makeNode("s3:a", "A2", "folder"));
     }),
@@ -246,7 +272,8 @@ it("keeps the other queued operations when an S3 cursor cannot be stored", async
 
   expect(cursors).toEqual([null, "c0"]);
   expect(queuedDuringRename).toContain(other.opId);
-  expect(queuedDuringRename).toHaveLength(2);
+  expect(queuedDuringRename).toContain(laterOpId);
+  expect(queuedDuringRename).toHaveLength(3);
   dispose();
 });
 

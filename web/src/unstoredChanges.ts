@@ -91,6 +91,19 @@ export class UnstoredRows<Row, Key extends string | number> implements Rows<Row,
     }
   }
 
+  changedKeys(): Set<Key> {
+    return new Set(this.changes.keys());
+  }
+
+  /** Drops the rows kept here, except those in `keys`. */
+  forgetRowsExcept(keys: ReadonlySet<Key>): void {
+    for (const [key, row] of this.changes) {
+      if (row !== null && !keys.has(key)) {
+        this.changes.delete(key);
+      }
+    }
+  }
+
   forget(): void {
     this.cleared = false;
     this.changes.clear();

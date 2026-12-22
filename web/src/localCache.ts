@@ -239,8 +239,9 @@ export type PendingOp =
       /** Trash only when Drive lists nothing in the folder at replay time. */
       onlyIfEmpty?: boolean;
       /**
-       * Queued moves whose item is still inside this folder on the backend. The delete is held
-       * back while any of them is queued: it would trash the item with the folder.
+       * Queued moves whose item is still inside this folder on the backend, or the deletes that
+       * replaced them. The delete is held back while any of them is queued: it would trash the
+       * item with the folder. Read it through `opsHoldingBack`.
        */
       waitsForOpIds?: string[];
       /** S3 batched continuation cursor when the operation already started on the server. */
@@ -311,7 +312,7 @@ function getDb(): MarkyardDB | null {
  */
 async function safe<T>(fn: (db: CacheDb) => PromiseLike<T>, fallback: T): Promise<T> {
   if (hasUnstoredChanges()) {
-    return runOnUnstored(fn);
+    return runOnUnstored(fn, { keepNewCopies: false });
   }
   const db = getDb();
   if (db === null) {
@@ -337,7 +338,7 @@ async function keep<T>(fn: (db: CacheDb) => PromiseLike<T>): Promise<T> {
       // Refused: redo it in memory.
     }
   }
-  return runOnUnstored(fn);
+  return runOnUnstored(fn, { keepNewCopies: true });
 }
 
 function storedRows<K extends "meta" | "folders" | "files" | "outbox" | "ops">(name: K) {
@@ -360,13 +361,25 @@ function hasUnstoredChanges(): boolean {
   return unstoredTables.some((table) => !table.isEmpty);
 }
 
-function runOnUnstored<T>(fn: (db: CacheDb) => PromiseLike<T>): Promise<T> {
+/**
+ * Without `keepNewCopies`, listings and note copies that `fn` adds are dropped when IndexedDB
+ * refuses them too: they can be read again, and a background sync would pile up the whole vault.
+ */
+function runOnUnstored<T>(
+  fn: (db: CacheDb) => PromiseLike<T>,
+  { keepNewCopies }: { keepNewCopies: boolean },
+): Promise<T> {
   const version = () => unstoredTables.reduce((sum, table) => sum + table.version, 0);
   const run = unstoredTurn.then(async () => {
     const before = version();
+    const [folderIds, fileIds] = [unstored.folders.changedKeys(), unstored.files.changedKeys()];
     const result = await fn(unstoredDb);
     if (version() !== before) {
       await storeUnstoredChanges();
+      if (!keepNewCopies) {
+        unstored.folders.forgetRowsExcept(folderIds);
+        unstored.files.forgetRowsExcept(fileIds);
+      }
     }
     return result;
   });
@@ -1403,6 +1416,58 @@ function queuedMovesOutOf(
     .map((o) => o.opId);
 }
 
+/**
+ * Ids of the queued ops that must be sent before `op`. Only a folder delete waits, and not one
+ * that runs only on an empty folder: that one checks the backend itself.
+ */
+export function opsHoldingBack(op: PendingOp, ops: readonly PendingOp[]): string[] {
+  if (op.kind !== "delete_folder" || op.onlyIfEmpty === true) {
+    return [];
+  }
+  const recorded = ops.filter((o) => op.waitsForOpIds?.includes(o.opId)).map((o) => o.opId);
+  // Worked out again for a delete queued by an earlier version, which recorded nothing.
+  return [...new Set([...recorded, ...queuedMovesOutOf(op.targetId, ops, new Map())])];
+}
+
+/**
+ * Makes the folder deletes that waited for a cancelled move wait for the delete that replaced it.
+ * Discarding that delete puts the item back in its folder, which must then still be there.
+ */
+async function waitForReplacingDeletes(
+  db: CacheDb,
+  before: readonly PendingOp[],
+  cancelledOpIds: readonly string[],
+  deletes: readonly PendingOp[],
+): Promise<void> {
+  const cancelledMoves = before.filter(
+    (o) => (o.kind === "move_file" || o.kind === "move_folder") && cancelledOpIds.includes(o.opId),
+  );
+  if (cancelledMoves.length === 0 || deletes.length === 0) {
+    return;
+  }
+  for (const op of await db.ops.toArray()) {
+    const old = before.find((o) => o.opId === op.opId);
+    if (old === undefined || op.kind !== "delete_folder") {
+      continue;
+    }
+    const held = opsHoldingBack(old, before);
+    const replacing = cancelledMoves
+      .filter((move) => held.includes(move.opId))
+      .flatMap((move) => {
+        const own = deletes.filter((d) => d.targetId === move.targetId);
+        return own.length > 0 ? own : deletes;
+      })
+      .map((d) => d.opId)
+      .filter((opId) => opId !== op.opId);
+    if (replacing.length > 0) {
+      await db.ops.put({
+        ...op,
+        waitsForOpIds: [...new Set([...(op.waitsForOpIds ?? []), ...replacing])],
+      });
+    }
+  }
+}
+
 function parentCreatedAfter(all: readonly PendingOp[], parentId: string, seq: number): boolean {
   return all.some(
     (o) => o.kind === "create_folder" && o.targetId === parentId && (o.seq ?? 0) > seq,
@@ -1703,7 +1768,14 @@ export function enqueueOrCoalesceOp(
                   targetName: incoming.targetName,
                   updatedAt: now,
                 };
-                if (parentAfter) {
+                if (
+                  parentAfter &&
+                  all.some((o) => opsHoldingBack(o, all).includes(existing.opId))
+                ) {
+                  // The new folder may reuse the name of the folder whose delete waits for this
+                  // move, so the move cannot wait for the new folder: send it, then move again.
+                  activeOp = await addOp(incoming);
+                } else if (parentAfter) {
                   await db.ops.delete(existing.seq);
                   activeOp = await addOp(updated);
                 } else {
@@ -2139,6 +2211,11 @@ export function enqueueOrCoalesceOp(
               }),
             );
           }
+        }
+
+        if (incoming.kind === "delete_file" || incoming.kind === "delete_folder") {
+          const deletes = activeOp === null ? emittedDeleteOps : [activeOp, ...emittedDeleteOps];
+          await waitForReplacingDeletes(db, all, cancelledOpIds, deletes);
         }
 
         const claimReleases = await recordClaimReleasesInTx(db, all, now);
@@ -2752,6 +2829,20 @@ export function discardPendingOpInDb(opId: string): Promise<{
             );
             if (laterRename !== undefined) {
               await db.ops.put({ ...laterRename, previousName: target.previousName } as PendingOp);
+            }
+          } else if (target.kind === "move_file" || target.kind === "move_folder") {
+            const laterMove = all.find(
+              (o) =>
+                o.seq !== undefined &&
+                o.seq > target.seq! &&
+                o.targetId === target.targetId &&
+                o.kind === target.kind,
+            );
+            if (laterMove !== undefined) {
+              await db.ops.put({
+                ...laterMove,
+                previousParentId: target.previousParentId,
+              } as PendingOp);
             }
           }
         }
