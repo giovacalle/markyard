@@ -827,22 +827,22 @@ describe("UserPluginBlock in Preview", () => {
     });
   });
 
-  it("restricts built user FencePlugin surfaces to preview even if manifest declares live-preview", () => {
+  it("enables both preview and live-preview surfaces on built user FencePlugins regardless of manifest surfaces", () => {
     const entry = makePluginEntry({
       manifest: {
         name: "MultiSurface",
         kind: "fence",
         language: "multi",
         aliases: [],
-        surfaces: ["preview", "live-preview"],
+        surfaces: ["preview"],
         capabilities: ["source"],
       },
       hash: HASH_B,
     });
     const fencePlugin = toUserFencePlugin(entry);
-    expect(fencePlugin.surfaces).toEqual(["preview"]);
+    expect(fencePlugin.surfaces).toEqual(["preview", "live-preview"]);
     expect(resolveFencePlugin("multi", "preview", [fencePlugin])).toBe(fencePlugin);
-    expect(resolveFencePlugin("multi", "live-preview", [fencePlugin])).toBeUndefined();
+    expect(resolveFencePlugin("multi", "live-preview", [fencePlugin])).toBe(fencePlugin);
   });
 });
 

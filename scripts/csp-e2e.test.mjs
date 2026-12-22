@@ -675,4 +675,160 @@ describe("CSP end-to-end check against the built app", () => {
       );
     });
   });
+
+  it("renders and interacts with an approved user plugin inside the editor shadow root with zero CSP violations", async () => {
+    const extraFiles = {
+      "_plugins/tally.md": [
+        "---",
+        "name: Tally",
+        "kind: fence",
+        "language: tally",
+        "capabilities:",
+        "  - source",
+        "  - rewrite-own-fence",
+        "---",
+        "",
+        "```js",
+        "export default function render(root, { source, propose }) {",
+        "  const count = Number.parseInt(source.trim(), 10) || 0;",
+        '  const wrap = document.createElement("div");',
+        '  const span = document.createElement("span");',
+        '  span.id = "n";',
+        "  span.textContent = String(count);",
+        '  const btn = document.createElement("button");',
+        '  btn.id = "inc";',
+        '  btn.type = "button";',
+        '  btn.textContent = "+";',
+        '  btn.addEventListener("click", () => propose(`${count + 1}\\n`));',
+        "  wrap.append(span, btn);",
+        "  root.replaceChildren(wrap);",
+        "}",
+        "```",
+        "",
+      ].join("\n"),
+      "Plugins.md": ["# Plugins", "", "```tally", "3", "```", "", "After", ""].join("\n"),
+    };
+
+    await withMockBrowser(
+      async ({ server, page }) => {
+        await page.addInitScript(() => {
+          const violations = [];
+          window.__cspViolations = violations;
+          document.addEventListener("securitypolicyviolation", (event) => {
+            violations.push({
+              violatedDirective: event.violatedDirective,
+              effectiveDirective: event.effectiveDirective,
+              blockedURI: event.blockedURI,
+              sourceFile: event.sourceFile,
+              lineNumber: event.lineNumber,
+              disposition: event.disposition,
+            });
+          });
+        });
+
+        const consoleErrors = [];
+        const pageErrors = [];
+        page.on("console", (msg) => {
+          if (msg.type() === "error") {
+            consoleErrors.push({ text: msg.text(), url: msg.location()?.url ?? "" });
+          }
+        });
+        page.on("pageerror", (err) => {
+          pageErrors.push(err.message);
+        });
+
+        const pluginsFileId = resolveFixturePathId(server.fixture, "Plugins.md");
+        assert.ok(pluginsFileId, "Expected Plugins.md in mock fixture");
+
+        await page.goto(`${server.baseUrl}/?file=${pluginsFileId}`, {
+          waitUntil: "domcontentloaded",
+        });
+
+        const preview = page.getByRole("region", { name: "Preview" });
+        await preview.waitFor({ state: "visible" });
+        const heading = preview.getByRole("heading", { name: "Plugins", exact: true });
+        await heading.waitFor({ state: "visible" });
+
+        // Enter the editor with cursor outside the tally fence before approving.
+        await heading.click();
+        const editor = page.getByRole("region", { name: "Editor" });
+        await editor.waitFor({ state: "visible" });
+
+        const notice = editor.locator(".cm-tally-widget .user-plugin-approval-notice");
+        await notice.waitFor({ state: "visible" });
+        assert.match(await notice.textContent(), /Plugin Tally needs approval\./);
+        assert.equal(await editor.locator("iframe.user-plugin-frame").count(), 0);
+
+        // Open Settings -> Plugins directly from the in-editor approval notice and approve Tally.
+        await editor.getByRole("button", { name: "Open Plugins settings" }).click();
+        const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+        await settingsDialog.waitFor({ state: "visible" });
+        await settingsDialog.getByRole("switch", { name: "Approve Tally" }).click();
+
+        const confirmDialog = page.getByRole("alertdialog");
+        await confirmDialog.waitFor({ state: "visible" });
+        await confirmDialog.getByRole("button", { name: "Approve", exact: true }).click();
+        await confirmDialog.waitFor({ state: "hidden" });
+
+        await settingsDialog.getByRole("button", { name: "Close" }).click();
+        await settingsDialog.waitFor({ state: "hidden" });
+
+        // The collapsed editor widget swaps to the live sandbox iframe inside the shadow root.
+        const collapsedFrame = editor.locator(
+          ".cm-tally-widget:not(.cm-tally-widget-live) iframe.user-plugin-frame:not([hidden])",
+        );
+        await collapsedFrame.waitFor({ state: "visible" });
+
+        const frameContent = editor.frameLocator("iframe.user-plugin-frame");
+        await frameContent.locator("#n").waitFor({ state: "visible" });
+        assert.equal(await frameContent.locator("#n").textContent(), "3");
+
+        // Trigger a rewrite-own-fence proposal from inside the iframe and verify it updates in place.
+        await frameContent.locator("#inc").click();
+        await frameContent.locator("#n", { hasText: "4" }).waitFor({ state: "visible" });
+
+        // Unfold via Edit to verify live mode also renders the iframe with zero CSP violations.
+        await editor.getByRole("button", { name: "Edit tally" }).click();
+        const liveFrame = editor.locator(
+          ".cm-tally-widget-live iframe.user-plugin-frame:not([hidden])",
+        );
+        await liveFrame.waitFor({ state: "visible" });
+        await editor
+          .frameLocator(".cm-tally-widget-live iframe.user-plugin-frame")
+          .locator("#n", { hasText: "4" })
+          .waitFor({ state: "visible" });
+
+        await page.evaluate(
+          () =>
+            new Promise((done) => {
+              requestAnimationFrame(() => setTimeout(done, 300));
+            }),
+        );
+
+        const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
+        const reports = await fetchCspReports(server.baseUrl);
+        assert.deepEqual(
+          reports,
+          [],
+          `Expected zero CSP reports, got: ${JSON.stringify(reports)}`,
+        );
+        assert.deepEqual(
+          cspViolations,
+          [],
+          `Expected zero securitypolicyviolation events, got: ${JSON.stringify(cspViolations)}`,
+        );
+        assert.deepEqual(
+          pageErrors,
+          [],
+          `Expected zero uncaught page errors, got: ${JSON.stringify(pageErrors)}`,
+        );
+        assert.deepEqual(
+          consoleErrors,
+          [],
+          `Expected zero console errors, got: ${JSON.stringify(consoleErrors)}`,
+        );
+      },
+      { extraFiles },
+    );
+  });
 });

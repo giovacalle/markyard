@@ -3,6 +3,8 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -15,7 +17,12 @@ import {
   type PluginTheme,
 } from "../pluginProtocol";
 import { pluginThemesEqual, usePluginTheme } from "../pluginThemeTokens";
-import { requestOpenPluginSettings } from "../userPlugins";
+import { useSettings } from "../settings";
+import {
+  pluginsDisabledByQuery,
+  requestOpenPluginSettings,
+  useUserPluginCatalog,
+} from "../userPlugins";
 import { FencePluginError, type FencePlugin, type FencePluginProps } from "./fencePlugins";
 import { PLUGIN_SANDBOX_PATH, PLUGIN_SANDBOX_SRC } from "./PluginSandboxWarmup";
 
@@ -61,11 +68,13 @@ export function UserPluginBlock({
   source,
   fallback,
   rewrite,
+  onContentChange,
 }: {
   entry: ValidPluginEntry;
   source: string;
   fallback?: ReactNode;
   rewrite?: (nextSource: string) => boolean;
+  onContentChange?: () => void;
 }) {
   const theme = usePluginTheme();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -82,6 +91,7 @@ export function UserPluginBlock({
   const latestSourceRef = useRef(source);
   const latestThemeRef = useRef(theme);
   const latestRewriteRef = useRef(rewrite);
+  const latestOnContentChangeRef = useRef(onContentChange);
   const lastSentSourceRef = useRef<string | null>(null);
   const lastSentThemeRef = useRef<PluginTheme | null>(null);
   const lastReportedHeightRef = useRef<number | null>(null);
@@ -89,6 +99,13 @@ export function UserPluginBlock({
   latestSourceRef.current = source;
   latestThemeRef.current = theme;
   latestRewriteRef.current = rewrite;
+  latestOnContentChangeRef.current = onContentChange;
+
+  useLayoutEffect(() => {
+    if (status === "ready" || status === "error" || status === "offline") {
+      latestOnContentChangeRef.current?.();
+    }
+  }, [status]);
 
   const failOrOffline = useCallback((message: string) => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -182,12 +199,17 @@ export function UserPluginBlock({
         return;
       }
       if (message.type === "ready") {
-        setStatus("ready");
+        if (status === "ready") {
+          latestOnContentChangeRef.current?.();
+        } else {
+          setStatus("ready");
+        }
         return;
       }
       if (message.type === "resize") {
         lastReportedHeightRef.current = message.height;
         applyHeight(message.height);
+        latestOnContentChangeRef.current?.();
         return;
       }
       if (message.type === "propose") {
@@ -339,10 +361,18 @@ export function UserPluginBlock({
 export function UserPluginApprovalNotice({
   entry,
   codeBlock,
+  source,
+  onContentChange,
 }: {
   entry: ValidPluginEntry;
   codeBlock: ReactNode;
+  source?: string;
+  onContentChange?: () => void;
 }) {
+  useLayoutEffect(() => {
+    onContentChange?.();
+  }, [entry.id, entry.status, source, onContentChange]);
+
   return (
     <div className="user-plugin-approval">
       <div role="note" className="user-plugin-approval-notice">
@@ -375,8 +405,8 @@ const userFencePluginCache = new Map<
 
 /**
  * Wraps an enabled catalog entry as a `FencePlugin` memoized by its content hash so catalog
- * emissions that keep the same plugin do not remount active iframes. Always restricts `surfaces`
- * to `["preview"]`.
+ * emissions that keep the same plugin do not remount active iframes. Approved user plugins render
+ * on both `preview` and `live-preview` surfaces regardless of their manifest `surfaces` field.
  */
 export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
   const cacheKey = `${entry.manifest.language}:${entry.hash}`;
@@ -390,8 +420,19 @@ export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
   ) {
     return cached.plugin;
   }
-  const BoundUserPluginBlock: ComponentType<FencePluginProps> = ({ source, fallback, rewrite }) => (
-    <UserPluginBlock entry={entry} source={source} fallback={fallback} rewrite={rewrite} />
+  const BoundUserPluginBlock: ComponentType<FencePluginProps> = ({
+    source,
+    fallback,
+    rewrite,
+    onContentChange,
+  }) => (
+    <UserPluginBlock
+      entry={entry}
+      source={source}
+      fallback={fallback}
+      rewrite={rewrite}
+      onContentChange={onContentChange}
+    />
   );
   BoundUserPluginBlock.displayName = `UserPlugin(${entry.name})`;
 
@@ -399,7 +440,7 @@ export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
     key: cacheKey,
     language: entry.manifest.language,
     aliases: entry.manifest.aliases,
-    surfaces: ["preview"],
+    surfaces: ["preview", "live-preview"],
     capabilities: entry.manifest.capabilities,
     renderer: loadedModule(BoundUserPluginBlock),
   };
@@ -412,4 +453,53 @@ export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
   }
   userFencePluginCache.set(cacheKey, { entry, plugin });
   return plugin;
+}
+
+export interface UserFencePluginsValue {
+  readonly enabledPlugins: readonly FencePlugin[];
+  readonly unapprovedByLanguage: ReadonlyMap<string, ValidPluginEntry>;
+}
+
+const EMPTY_USER_FENCE_PLUGINS: UserFencePluginsValue = {
+  enabledPlugins: [],
+  unapprovedByLanguage: new Map(),
+};
+
+/**
+ * Resolves the active user fence plugins and unapproved-language notices from the synced catalog
+ * and user-plugin recovery switches (`settings.userPlugins` and `?noplugins=1`).
+ */
+export function useUserFencePlugins(): UserFencePluginsValue {
+  const settings = useSettings();
+  const pluginCatalog = useUserPluginCatalog();
+  const userPluginsActive = settings.userPlugins && !pluginsDisabledByQuery();
+  return useMemo<UserFencePluginsValue>(() => {
+    if (!userPluginsActive || pluginCatalog.entries.length === 0) {
+      return EMPTY_USER_FENCE_PLUGINS;
+    }
+    const enabledPlugins: FencePlugin[] = [];
+    const conflictedLanguages = new Set<string>();
+    for (const entry of pluginCatalog.entries) {
+      if (entry.status === "enabled") {
+        enabledPlugins.push(toUserFencePlugin(entry));
+      } else if (entry.status === "conflict") {
+        conflictedLanguages.add(entry.manifest.language);
+        for (const alias of entry.manifest.aliases) {
+          conflictedLanguages.add(alias);
+        }
+      }
+    }
+    const unapprovedByLanguage = new Map<string, ValidPluginEntry>();
+    for (const entry of pluginCatalog.entries) {
+      if (entry.status !== "needs-approval" && entry.status !== "changed") {
+        continue;
+      }
+      for (const name of [entry.manifest.language, ...entry.manifest.aliases]) {
+        if (!conflictedLanguages.has(name) && !unapprovedByLanguage.has(name)) {
+          unapprovedByLanguage.set(name, entry);
+        }
+      }
+    }
+    return { enabledPlugins, unapprovedByLanguage };
+  }, [userPluginsActive, pluginCatalog.entries]);
 }

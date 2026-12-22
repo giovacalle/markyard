@@ -2,12 +2,17 @@ import { defaultKeymap, history, undo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { matchCodeLanguage } from "./editorCodeLanguages";
 import type { FencePluginMeta } from "./fencePluginMeta";
-import { fencePreviews, FenceWidgetRegistry, rewriteFenceBody } from "./fencePreviews";
+import {
+  fencePreviewPlugins,
+  fencePreviews,
+  FenceWidgetRegistry,
+  rewriteFenceBody,
+} from "./fencePreviews";
 
 const boardMeta: FencePluginMeta = {
   language: "board",
@@ -357,5 +362,48 @@ describe("fencePreviews generic CodeMirror extension", () => {
     const diagramDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     diagramChild.dispatchEvent(diagramDown);
     expect(diagramDown.defaultPrevented).toBe(false);
+  });
+
+  it("reconfigures active plugins via the fencePreviewPlugins facet in a Compartment without remounting unchanged widgets", () => {
+    const doc = ["Intro", "", "```board", "- One", "```", "", "```diagram", "A-->B", "```"].join(
+      "\n",
+    );
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const registry = new FenceWidgetRegistry();
+    const compartment = new Compartment();
+    const state = EditorState.create({
+      doc,
+      selection: EditorSelection.cursor(0),
+      extensions: [
+        yamlFrontmatter({
+          content: markdown({ base: markdownLanguage, codeLanguages: matchCodeLanguage }),
+        }),
+        fencePreviews(registry),
+        compartment.of(fencePreviewPlugins.of([boardMeta])),
+      ],
+    });
+    const view = new EditorView({ state, parent });
+    activeViews.push(view);
+    ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    view.dispatch({});
+
+    expect(registry.getSnapshot().map((s) => s.language)).toEqual(["board"]);
+    const boardDomBefore = registry.getSnapshot()[0]?.dom;
+
+    // Adding diagramMeta builds the new widget while keeping the unchanged board widget DOM intact.
+    view.dispatch({
+      effects: compartment.reconfigure(fencePreviewPlugins.of([boardMeta, diagramMeta])),
+    });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    expect(registry.getSnapshot().map((s) => s.language)).toEqual(["board", "diagram"]);
+    expect(registry.getSnapshot()[0]?.dom).toBe(boardDomBefore);
+
+    // Removing boardMeta removes its slot while keeping diagramMeta mounted.
+    const diagramDomBefore = registry.getSnapshot()[1]?.dom;
+    view.dispatch({ effects: compartment.reconfigure(fencePreviewPlugins.of([diagramMeta])) });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    expect(registry.getSnapshot().map((s) => s.language)).toEqual(["diagram"]);
+    expect(registry.getSnapshot()[0]?.dom).toBe(diagramDomBefore);
   });
 });

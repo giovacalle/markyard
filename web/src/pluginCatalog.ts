@@ -313,7 +313,9 @@ export function parsePluginNote(text: string): ParsePluginNoteResult {
   const warnings: string[] = [];
   for (const surface of surfaces) {
     if (!SUPPORTED_SURFACE_SET.has(surface)) {
-      warnings.push(`Surface “${surface}” is not supported yet; only “preview” is rendered.`);
+      warnings.push(
+        `Surface “${surface}” is ignored; approved plugins render in Preview and the editor.`,
+      );
     }
   }
 

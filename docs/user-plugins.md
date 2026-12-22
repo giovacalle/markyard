@@ -1,13 +1,13 @@
 # User Plugins
 
-Markyard lets you add your own interactive Preview code blocks—charts, timelines, trackers, or custom widgets—by writing plain Markdown notes in your vault. Each approved plugin runs inside an isolated opaque-origin iframe sandbox, keeping Markyard's strict app Content Security Policy intact.
+Markyard lets you add your own interactive code blocks in Preview and the editor—charts, timelines, trackers, or custom widgets—by writing plain Markdown notes in your vault. Each approved plugin runs inside an isolated opaque-origin iframe sandbox, keeping Markyard's strict app Content Security Policy intact.
 
 ## How it works
 
 1. Create a plugins folder in your vault—`_plugins` at the vault root by default, or any vault-relative path with `/` between folder names such as `Meta/Plugins` (configurable in **Settings → Plugins → Plugins folder**).
 2. Add a `.md` note directly inside that folder with a YAML frontmatter manifest and **one** `js` fenced code block (triple backticks ```` ```js ```` or triple tildes `~~~js`).
 3. Open **Settings → Plugins**, toggle the switch next to your plugin, review its language and capabilities in the confirmation dialog, and click **Approve**.
-4. Open any note in **Preview** mode containing a code fence with that plugin's language (or alias).
+4. Open any note in **Preview** or the **editor** containing a code fence with that plugin's language (or alias).
 
 - **Path matching**: **Plugins folder** follows the same rules as **Styles folder**—single root folder or nested vault-relative path (such as `Meta/Plugins`), leading/trailing slashes and whitespace trimmed, case-insensitive matching with exact case preferred, and direct `.md` children only (subfolders and non-`.md` files are ignored). Markyard never creates the plugins folder automatically.
 - **Live updates**: saving a plugin note in Markyard, receiving a Drive sync change, or moving/renaming the plugins folder updates the catalog in place without reloading. Remember that editing a plugin's manifest or code changes its hash and turns it off until you approve the updated version.
@@ -24,7 +24,7 @@ Every plugin note begins with YAML frontmatter declaring what the plugin renders
 | `kind` | yes | `"fence"` | Plugin type; currently only `fence` is supported |
 | `language` | yes | string (no spaces) | Primary fenced code block language (matched case-insensitively) |
 | `aliases` | no | list of strings (no spaces) | Additional language names that invoke this plugin (matched case-insensitively) |
-| `surfaces` | no | list of strings | Where the plugin renders; defaults to `["preview"]`. Currently only `preview` is supported—declaring another surface (such as `live-preview`) is accepted with a warning and still renders only in Preview |
+| `surfaces` | no | list of strings | Accepted for compatibility; defaults to `["preview"]`. Approved plugins render in both Preview and the editor regardless of this field—`preview` is accepted without warning, and declaring another surface (such as `live-preview`) is accepted with a warning and ignored |
 | `capabilities` | no | list of strings | Permissions requested by the plugin; defaults to `["source"]`. Supported values: `source` and `rewrite-own-fence`. Any other value marks the plugin `invalid` |
 | `version` | no | string | Optional author version label (included in the approval hash) |
 | `description` | no | string | Optional short summary shown in **Settings → Plugins** |
@@ -96,7 +96,7 @@ Built-in fence plugins (`mermaid`, `query`, `kanban`) always take precedence ove
 
 | Status | Meaning |
 | --- | --- |
-| `enabled` | Approved and actively rendering matching fences in Preview |
+| `enabled` | Approved and actively rendering matching fences in Preview and the editor |
 | `needs-approval` | Valid plugin note not yet approved; matching fences show the plain code block with an **Open Plugins settings** button |
 | `changed` | Previously approved on this device, then edited; disabled with an approval notice until re-approved |
 | `invalid` | Missing/malformed frontmatter, unsupported `kind` or capability, or zero/multiple `js` fences; **Settings → Plugins** shows the exact reason |
@@ -255,7 +255,7 @@ export default function render(root, { source, propose }) {
 ```
 ````
 
-Then add a `counter` (or `tally`) block to any note and view it in Preview:
+Then add a `counter` (or `tally`) block to any note and view it in Preview or the editor:
 
 ````markdown
 ```counter

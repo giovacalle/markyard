@@ -38,9 +38,6 @@ import { BareUrlBookmark } from "./LinkPreview";
 import { MarkdownLink, WikilinkElement } from "./MarkdownLinks";
 import { fenceBodyRange, type FenceSnapshot, spliceFence } from "../fenceRewrite";
 import { lazyModule, useLazyModule } from "../lazyModule";
-import type { ValidPluginEntry } from "../pluginCatalog";
-import { useSettings } from "../settings";
-import { pluginsDisabledByQuery, useUserPluginCatalog } from "../userPlugins";
 import {
   type FencePlugin,
   FencePluginError,
@@ -52,7 +49,11 @@ import {
   useFenceRenderer,
 } from "./fencePlugins";
 import { QueryVaultDocumentsProvider } from "./QueryBlock";
-import { toUserFencePlugin, UserPluginApprovalNotice } from "./UserPluginBlock";
+import {
+  type UserFencePluginsValue,
+  UserPluginApprovalNotice,
+  useUserFencePlugins,
+} from "./UserPluginBlock";
 
 type PluginList = NonNullable<ComponentPropsWithoutRef<typeof Markdown>["remarkPlugins"]>;
 
@@ -421,17 +422,12 @@ function rehypeFenceOrdinals(enabledUserPlugins: readonly FencePlugin[] = []) {
   };
 }
 
-interface PreviewUserPluginsValue {
-  readonly enabledPlugins: readonly FencePlugin[];
-  readonly unapprovedByLanguage: ReadonlyMap<string, ValidPluginEntry>;
-}
-
-const EMPTY_USER_PLUGINS: PreviewUserPluginsValue = {
+const EMPTY_USER_PLUGINS: UserFencePluginsValue = {
   enabledPlugins: [],
   unapprovedByLanguage: new Map(),
 };
 
-const PreviewUserPluginsContext = createContext<PreviewUserPluginsValue>(EMPTY_USER_PLUGINS);
+const PreviewUserPluginsContext = createContext<UserFencePluginsValue>(EMPTY_USER_PLUGINS);
 
 function PreviewPre({
   node,
@@ -546,38 +542,7 @@ export function Preview({
   /** Resolves relative or legacy image references for this note. */
   resolveImage?: ImageResolver;
 }) {
-  const settings = useSettings();
-  const pluginCatalog = useUserPluginCatalog();
-  const userPluginsActive = settings.userPlugins && !pluginsDisabledByQuery();
-  const userPluginsContext = useMemo<PreviewUserPluginsValue>(() => {
-    if (!userPluginsActive || pluginCatalog.entries.length === 0) {
-      return EMPTY_USER_PLUGINS;
-    }
-    const enabledPlugins: FencePlugin[] = [];
-    const conflictedLanguages = new Set<string>();
-    for (const entry of pluginCatalog.entries) {
-      if (entry.status === "enabled") {
-        enabledPlugins.push(toUserFencePlugin(entry));
-      } else if (entry.status === "conflict") {
-        conflictedLanguages.add(entry.manifest.language);
-        for (const alias of entry.manifest.aliases) {
-          conflictedLanguages.add(alias);
-        }
-      }
-    }
-    const unapprovedByLanguage = new Map<string, ValidPluginEntry>();
-    for (const entry of pluginCatalog.entries) {
-      if (entry.status !== "needs-approval" && entry.status !== "changed") {
-        continue;
-      }
-      for (const name of [entry.manifest.language, ...entry.manifest.aliases]) {
-        if (!conflictedLanguages.has(name) && !unapprovedByLanguage.has(name)) {
-          unapprovedByLanguage.set(name, entry);
-        }
-      }
-    }
-    return { enabledPlugins, unapprovedByLanguage };
-  }, [userPluginsActive, pluginCatalog.entries]);
+  const userPluginsContext = useUserFencePlugins();
 
   const markdown = useMemo(() => normalizeFrontmatterFence(text), [text]);
   // Render-time on purpose: an effect would run only after the parse and the code blocks' commit.

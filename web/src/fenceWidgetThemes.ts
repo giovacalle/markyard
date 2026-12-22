@@ -196,7 +196,7 @@ export function kanbanBoardRules(prefix: string): ThemeSpec {
 }
 
 export const fenceWidgetTheme: Extension = EditorView.theme({
-  ".cm-fence-widget :where(.mermaid-diagram, .mermaid-error, .mermaid-error *, .fence-plugin-error, .fence-plugin-error *, .kanban-error, .kanban-error *, .kanban-board, .kanban-board *, .kanban-board ::before, .kanban-board ::after, .cm-fence-fallback, .cm-fence-fallback *)":
+  ".cm-fence-widget :where(.mermaid-diagram, .mermaid-error, .mermaid-error *, .fence-plugin-error, .fence-plugin-error *, .kanban-error, .kanban-error *, .kanban-board, .kanban-board *, .kanban-board ::before, .kanban-board ::after, .user-plugin-block, .user-plugin-block *, .user-plugin-approval, .user-plugin-approval *, .cm-fence-fallback, .cm-fence-fallback *)":
     {
       boxSizing: "border-box",
     },
@@ -279,6 +279,84 @@ export const fenceWidgetTheme: Extension = EditorView.theme({
   },
   ".cm-fence-widget .fence-plugin-error + .cm-fence-fallback": {
     marginTop: "0.5rem",
+  },
+  // User plugin iframes, approval notices, and offline notices inside the editor shadow root.
+  ".cm-fence-widget .user-plugin-block": {
+    display: "flex",
+    flexDirection: "column",
+    gap: "0.5rem",
+  },
+  ".cm-fence-widget .user-plugin-frame": {
+    display: "block",
+    width: "100%",
+    maxHeight: "80vh",
+    borderRadius: "0.5rem",
+    border: "0",
+    backgroundColor: "transparent",
+  },
+  ".cm-fence-widget .user-plugin-frame[hidden]": {
+    display: "none",
+  },
+  ".cm-fence-widget .user-plugin-approval": {
+    display: "flex",
+    flexDirection: "column",
+    gap: "0.5rem",
+  },
+  ".cm-fence-widget .user-plugin-approval-notice": {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "0.5rem",
+    borderRadius: "0.5rem",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "color-mix(in srgb, var(--cm-yaml-atom, #b45309) 35%, transparent)",
+    backgroundColor: "color-mix(in srgb, var(--cm-yaml-atom, #b45309) 10%, transparent)",
+    padding: "0.5rem 0.75rem",
+    fontFamily:
+      'var(--markyard-font-ui, var(--default-font-family, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif))',
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+    color: "var(--cm-yaml-atom, #b45309)",
+    whiteSpace: "normal",
+  },
+  ".cm-fence-widget .user-plugin-approval-button": {
+    flexShrink: "0",
+    borderRadius: "0.375rem",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "color-mix(in srgb, var(--cm-yaml-atom, #b45309) 45%, transparent)",
+    backgroundColor: "var(--cm-popup-bg, #ffffff)",
+    padding: "0.25rem 0.625rem",
+    fontFamily: "inherit",
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+    fontWeight: "500",
+    color: "var(--cm-yaml-atom, #b45309)",
+    cursor: "pointer",
+    transition: "background-color 150ms",
+  },
+  ".cm-fence-widget .user-plugin-approval-button:hover": {
+    backgroundColor: "color-mix(in srgb, var(--cm-yaml-atom, #b45309) 15%, transparent)",
+  },
+  ".cm-fence-widget .user-plugin-approval-button:focus-visible": {
+    outline: "2px solid var(--markyard-accent, var(--cm-link, #2563eb))",
+    outlineOffset: "2px",
+  },
+  ".cm-fence-widget .user-plugin-offline-notice": {
+    borderRadius: "0.5rem",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "var(--cm-popup-border, #e5e5e5)",
+    backgroundColor: "var(--cm-code-bg, #f5f5f5)",
+    padding: "0.5rem 0.75rem",
+    fontFamily:
+      'var(--markyard-font-ui, var(--default-font-family, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif))',
+    fontSize: "0.75rem",
+    lineHeight: "1rem",
+    color: "var(--cm-quote, #525252)",
+    whiteSpace: "normal",
   },
   // Interactive kanban fence widgets inside the editor shadow root.
   ".cm-kanban-widget .kanban-board": {

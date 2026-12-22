@@ -199,7 +199,7 @@ const fenceWidgetRegistry = Facet.define<FenceWidgetRegistry, FenceWidgetRegistr
   combine: (values) => values.at(-1) ?? null,
 });
 
-const fencePreviewPlugins = Facet.define<
+export const fencePreviewPlugins = Facet.define<
   readonly FencePluginMeta[],
   ReadonlyMap<string, ResolvedLivePlugin>
 >({
@@ -819,11 +819,11 @@ const FENCE_PREVIEW_THEME = EditorView.theme({
 /** Live inline previews for `live-preview` fence plugins inside CodeMirror. */
 export function fencePreviews(
   registry: FenceWidgetRegistry,
-  plugins: readonly FencePluginMeta[] = DEFAULT_LIVE_PLUGINS,
+  plugins?: readonly FencePluginMeta[],
 ): Extension {
   return [
     fenceWidgetRegistry.of(registry),
-    fencePreviewPlugins.of(plugins),
+    ...(plugins !== undefined ? [fencePreviewPlugins.of(plugins)] : []),
     fencePreviewField,
     fenceNavigationKeymap,
     fenceDeleteKeymap,

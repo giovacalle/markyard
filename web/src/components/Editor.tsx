@@ -40,7 +40,8 @@ import { adoptUserSheet } from "../customCss";
 import { matchCodeLanguage } from "../editorCodeLanguages";
 import { type CompletionSources, pkmCompletions } from "../editorCompletion";
 import { focusMode, typewriterMode } from "../editorModes";
-import { fencePreviews, FenceWidgetRegistry } from "../fencePreviews";
+import { BUILT_IN_FENCE_META, type FencePluginMeta } from "../fencePluginMeta";
+import { fencePreviewPlugins, fencePreviews, FenceWidgetRegistry } from "../fencePreviews";
 import { fenceWidgetTheme } from "../fenceWidgetThemes";
 import { folderPathSegments } from "../folderPath";
 import type { Frontmatter } from "../frontmatter";
@@ -68,6 +69,7 @@ import { EditorFenceHost } from "./EditorFenceHost";
 import { resolveFencePlugin } from "./fencePlugins";
 import { IconTooltip } from "./IconTooltip";
 import { QueryBlock, QueryVaultDocumentsProvider } from "./QueryBlock";
+import { UserPluginApprovalNotice, useUserFencePlugins } from "./UserPluginBlock";
 import {
   BoldIcon,
   CheckSquareIcon,
@@ -532,12 +534,53 @@ export function Editor({
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const imagePreviewsRef = useRef(new Compartment());
+  const fencePluginsRef = useRef(new Compartment());
   const focusModeRef = useRef(new Compartment());
   const typewriterRef = useRef(new Compartment());
   const prefs = useViewPrefs();
   const pkm = usePkm();
   const pkmRef = useRef(pkm);
   pkmRef.current = pkm;
+  const { enabledPlugins, unapprovedByLanguage } = useUserFencePlugins();
+  const fencePreviewMetas = useMemo(() => {
+    const metas: FencePluginMeta[] = [
+      ...Object.values(BUILT_IN_FENCE_META).filter((meta) =>
+        meta.surfaces.includes("live-preview"),
+      ),
+      ...enabledPlugins,
+    ];
+    const seenUnapproved = new Set<string>();
+    for (const entry of unapprovedByLanguage.values()) {
+      if (seenUnapproved.has(entry.id)) {
+        continue;
+      }
+      seenUnapproved.add(entry.id);
+      const allowedNames = [entry.manifest.language, ...entry.manifest.aliases].filter(
+        (name) => unapprovedByLanguage.get(name) === entry,
+      );
+      if (allowedNames.length === 0) {
+        continue;
+      }
+      metas.push({
+        language: allowedNames[0],
+        aliases: allowedNames.slice(1),
+        surfaces: ["live-preview"],
+        capabilities: ["source"],
+      });
+    }
+    const key = metas
+      .map(
+        (meta) =>
+          `${meta.language}\0${(meta.aliases ?? []).join(",")}\0${
+            meta.capabilities.includes("rewrite-own-fence") ? "1" : "0"
+          }`,
+      )
+      .join("\n");
+    return { metas, key };
+  }, [enabledPlugins, unapprovedByLanguage]);
+  const fencePreviewMetasRef = useRef(fencePreviewMetas);
+  fencePreviewMetasRef.current = fencePreviewMetas;
+  const appliedFenceMetasKeyRef = useRef<string | null>(null);
   const [fenceWidgets] = useState(() => new FenceWidgetRegistry());
   const slots = useSyncExternalStore(fenceWidgets.subscribe, fenceWidgets.getSnapshot);
   const [hasQueryBlocks, setHasQueryBlocks] = useState(() => hasQueryFence(text ?? initialText));
@@ -707,6 +750,9 @@ export function Editor({
       }),
     );
 
+    const initialFenceMetas = fencePreviewMetasRef.current;
+    appliedFenceMetasKeyRef.current = initialFenceMetas.key;
+
     const state = EditorState.create({
       doc: initialTextRef.current,
       extensions: [
@@ -726,6 +772,7 @@ export function Editor({
           }),
         ),
         fencePreviews(fenceWidgets),
+        fencePluginsRef.current.of(fencePreviewPlugins.of(initialFenceMetas.metas)),
         fenceWidgetTheme,
         queryPreviewTheme,
         imageEvents,
@@ -865,6 +912,19 @@ export function Editor({
       ),
     });
   }, [capabilities.thumbnails, resolveImage]);
+
+  const fenceMetasKey = fencePreviewMetas.key;
+  useEffect(() => {
+    if (appliedFenceMetasKeyRef.current === fenceMetasKey) {
+      return;
+    }
+    appliedFenceMetasKeyRef.current = fenceMetasKey;
+    viewRef.current?.dispatch({
+      effects: fencePluginsRef.current.reconfigure(
+        fencePreviewPlugins.of(fencePreviewMetasRef.current.metas),
+      ),
+    });
+  }, [fenceMetasKey]);
 
   const run = (command: (view: EditorView) => boolean) => {
     if (viewRef.current) {
@@ -1199,21 +1259,43 @@ export function Editor({
         if (slot.language === "query") {
           return null;
         }
-        const plugin = resolveFencePlugin(slot.language, "live-preview");
-        if (plugin === undefined) {
-          return null;
+        const plugin =
+          resolveFencePlugin(slot.language, "live-preview") ??
+          (enabledPlugins.length > 0
+            ? resolveFencePlugin(slot.language, "live-preview", enabledPlugins)
+            : undefined);
+        if (plugin !== undefined) {
+          return createPortal(
+            <EditorFenceHost
+              key={plugin.key ?? plugin.language}
+              slot={slot}
+              plugin={plugin}
+              view={viewRef.current}
+              onContentChange={onSlotContentChange(slot.dom)}
+            />,
+            slot.dom,
+            String(slot.key),
+          );
         }
-        return createPortal(
-          <EditorFenceHost
-            key={plugin.key ?? plugin.language}
-            slot={slot}
-            plugin={plugin}
-            view={viewRef.current}
-            onContentChange={onSlotContentChange(slot.dom)}
-          />,
-          slot.dom,
-          String(slot.key),
-        );
+        const unapproved = unapprovedByLanguage.get(slot.language);
+        if (unapproved !== undefined) {
+          return createPortal(
+            <UserPluginApprovalNotice
+              key={`approval:${unapproved.id}:${unapproved.status}`}
+              entry={unapproved}
+              codeBlock={
+                <pre className="cm-fence-fallback">
+                  <code>{slot.source}</code>
+                </pre>
+              }
+              source={slot.source}
+              onContentChange={onSlotContentChange(slot.dom)}
+            />,
+            slot.dom,
+            String(slot.key),
+          );
+        }
+        return null;
       })}
       <AccessoryBar actions={accessoryActions} />
     </div>

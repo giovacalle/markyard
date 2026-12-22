@@ -8,7 +8,7 @@ status: accepted
 
 ## Scope
 
-User plugins in v1 are **fence renderers** (`kind: fence`) rendered on the `preview` surface only, with two capabilities: `source` (read the fence body) and `rewrite-own-fence` (propose a replacement body for the plugin's own fence, validated and saved by the host per ADR 0006). `vault-read`, `live-preview`, palette commands, and lifecycle hooks are out of scope for this ADR.
+User plugins in v1 are **fence renderers** (`kind: fence`) rendered on the `preview` surface only, with two capabilities: `source` (read the fence body) and `rewrite-own-fence` (propose a replacement body for the plugin's own fence, validated and saved by the host per ADR 0006). `vault-read`, `live-preview`, palette commands, and lifecycle hooks are out of scope for this ADR. Amended December 2026 (#196): approved user plugins also render live inside the editor regardless of manifest `surfaces`; see [ADR 0010](0010-fence-plugins-render-live-in-the-editor.md).
 
 ## Sandbox page and CSP
 
@@ -83,7 +83,7 @@ Hashes never observed in the current folder on this device are never pruned.
 Plugin notes are read exclusively through the shared vault folder-notes watcher (`web/src/useVaultFolderNotes.ts` / `readFolderNotes`) so plugin loading stays decoupled from Google Drive. Each `.md` note must have valid YAML frontmatter containing:
 
 - `name` (required string), `kind: fence` (required), `language` (required non-whitespace string, lower-cased);
-- optional `aliases` (non-whitespace strings, lower-cased), `surfaces` (defaults to `["preview"]`; unsupported surfaces are accepted with a warning while runtime registration is always restricted to `["preview"]`), `capabilities` (defaults to `["source"]`; only `source` and `rewrite-own-fence` are valid), `version`, and `description`;
+- optional `aliases` (non-whitespace strings, lower-cased), `surfaces` (defaults to `["preview"]`; unsupported surfaces are accepted with a warning while runtime registration is always restricted to `["preview"]` — amended December 2026 by [ADR 0010](0010-fence-plugins-render-live-in-the-editor.md) so approved user plugins register on both `["preview", "live-preview"]` and extra surfaces are ignored with a warning), `capabilities` (defaults to `["source"]`; only `source` and `rewrite-own-fence` are valid), `version`, and `description`;
 - exactly one column-0 `js` fenced code block (` ```js ` or `~~~js`).
 
 `buildPluginCatalog` (`web/src/pluginCatalog.ts`) maps notes and approval state to deterministic statuses: `enabled`, `needs-approval`, `changed`, `invalid`, `shadowed`, `conflict`, and `off`.
