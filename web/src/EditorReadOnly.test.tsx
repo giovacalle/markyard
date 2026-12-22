@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Editor, type EditorHandle } from "./components/Editor";
-import { resetViewPrefs, setViewPref } from "./viewPrefs";
+import { resetViewPrefs } from "./viewPrefs";
 
 afterEach(() => {
   resetViewPrefs();
@@ -23,10 +23,19 @@ function EditorWithToolbarRow(props: Parameters<typeof Editor>[0]) {
   );
 }
 
-function mountEditor(initialText: string, editorRef?: Parameters<typeof Editor>[0]["editorRef"]) {
+function mountEditor(
+  initialText: string,
+  editorRef?: Parameters<typeof Editor>[0]["editorRef"],
+  initialReadOnly = false,
+) {
   const onChange = vi.fn<(text: string) => void>();
   const result = render(
-    <EditorWithToolbarRow initialText={initialText} onChange={onChange} editorRef={editorRef} />,
+    <EditorWithToolbarRow
+      initialText={initialText}
+      readOnly={initialReadOnly}
+      onChange={onChange}
+      editorRef={editorRef}
+    />,
   );
   const host = result.getByTestId("editor-host");
   const findView = () => {
@@ -37,13 +46,17 @@ function mountEditor(initialText: string, editorRef?: Parameters<typeof Editor>[
     }
     return view;
   };
-  return { view: findView(), findView, onChange, ...result };
-}
-
-function lock(locked: boolean) {
-  act(() => {
-    setViewPref("readOnly", locked);
-  });
+  const setLocked = (locked: boolean) => {
+    result.rerender(
+      <EditorWithToolbarRow
+        initialText={initialText}
+        readOnly={locked}
+        onChange={onChange}
+        editorRef={editorRef}
+      />,
+    );
+  };
+  return { view: findView(), findView, onChange, setLocked, ...result };
 }
 
 function image(name = "shot.png", type = "image/png"): File {
@@ -77,11 +90,11 @@ function ctrlKey(view: EditorView, key: string): boolean {
 describe("Editor read-only lock", () => {
   it("locking while editing keeps the same EditorView and makes it read-only", () => {
     const doc = "# Title\n**bold** text\n";
-    const { view, findView } = mountEditor(doc);
+    const { view, findView, setLocked } = mountEditor(doc);
     expect(view.state.readOnly).toBe(false);
     expect(view.contentDOM.getAttribute("contenteditable")).toBe("true");
 
-    lock(true);
+    setLocked(true);
     expect(findView()).toBe(view);
     expect(view.state.readOnly).toBe(true);
     expect(view.contentDOM.getAttribute("contenteditable")).toBe("false");
@@ -100,7 +113,7 @@ describe("Editor read-only lock", () => {
     view.contentDOM.dispatchEvent(event);
     expect(setData).toHaveBeenCalledWith("text/plain", "# Title\n**bold**");
 
-    lock(false);
+    setLocked(false);
     expect(findView()).toBe(view);
     expect(view.state.readOnly).toBe(false);
     expect(view.contentDOM.getAttribute("contenteditable")).toBe("true");
@@ -108,15 +121,14 @@ describe("Editor read-only lock", () => {
   });
 
   it("starts read-only when the lock is already on", () => {
-    setViewPref("readOnly", true);
-    const { view } = mountEditor("text");
+    const { view } = mountEditor("text", undefined, true);
     expect(view.state.readOnly).toBe(true);
     expect(view.contentDOM.getAttribute("contenteditable")).toBe("false");
   });
 
   it("disables task checkboxes and kanban rewrites when locked live", async () => {
     const doc = "- [ ] task\n\n```kanban\n## Todo\n- One\n```\n\nafter\n";
-    const { view } = mountEditor(doc);
+    const { view, setLocked } = mountEditor(doc);
     act(() => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
       view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) });
@@ -129,7 +141,7 @@ describe("Editor read-only lock", () => {
     expect(checkbox).not.toBeNull();
     expect(checkbox?.disabled).toBe(false);
 
-    lock(true);
+    setLocked(true);
     const lockedBox = view.contentDOM.querySelector<HTMLInputElement>("input.cm-md-task");
     expect(lockedBox?.disabled).toBe(true);
     if (lockedBox) {
@@ -144,7 +156,7 @@ describe("Editor read-only lock", () => {
     );
     expect(view.state.doc.toString()).toBe(doc);
 
-    lock(false);
+    setLocked(false);
     await waitFor(() =>
       expect(
         within(within(view.dom).getByRole("region", { name: "Kanban board" })).getByRole("button", {
@@ -159,7 +171,7 @@ describe("Editor read-only lock", () => {
 
   it("refuses formatting shortcuts, list keys, and image pastes while locked but applies external sync", () => {
     const editorRef = createRef<EditorHandle>();
-    const { view, onChange } = mountEditor("- item", editorRef);
+    const { view, onChange, setLocked } = mountEditor("- item", editorRef);
     act(() => {
       view.dispatch({ selection: EditorSelection.single(2, 6) });
     });
@@ -176,7 +188,7 @@ describe("Editor read-only lock", () => {
     });
     onChange.mockClear();
 
-    lock(true);
+    setLocked(true);
     act(() => {
       ctrlKey(view, "b");
       ctrlKey(view, "i");

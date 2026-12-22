@@ -12,6 +12,7 @@ export const UserStateSchema = Schema.Struct({
   theme: Schema.optionalKey(Schema.Literals(["light", "dark", "system"])),
   lastOpenFileId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   expandedFolders: Schema.optionalKey(Schema.Array(Schema.String)),
+  // Retired global lock (#217): older clients still send it; newer clients ignore it.
   readOnly: Schema.optionalKey(Schema.Boolean),
   focusMode: Schema.optionalKey(Schema.Boolean),
   typewriterMode: Schema.optionalKey(Schema.Boolean),

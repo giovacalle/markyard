@@ -8,6 +8,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { clearLocalCache } from "./localCache";
+import { setNoteLocked } from "./lockedNotes";
 import { resetViewPrefs, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
 import { findNoteHeading, findNoteView } from "./test-editor";
 
@@ -364,7 +365,7 @@ describe("edit and save", () => {
     render(<App />);
     const editor = await enterEditor();
     await within(editor).findByRole("toolbar", { name: "Markdown formatting" });
-    fireEvent.click(within(editor).getByRole("button", { name: "Read-only mode" }));
+    act(() => setNoteLocked("doc-id", true));
     const locked = screen.getByRole("region", { name: "Editor" });
     expect(locked).toBe(editor);
     expect(within(locked).queryByRole("toolbar", { name: "Markdown formatting" })).toBeNull();

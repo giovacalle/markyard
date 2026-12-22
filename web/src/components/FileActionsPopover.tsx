@@ -9,8 +9,9 @@ import {
 } from "@ui-sdk/react/menu";
 import { type HTMLAttributes, useState } from "react";
 import type { DriveNode } from "../api";
+import { setNoteLocked, useNoteLocked } from "../lockedNotes";
 import { CopyPathItem } from "./CopyPathItem";
-import { FolderInputIcon, MoreHorizontalIcon, TrashIcon } from "./icons";
+import { FolderInputIcon, LockIcon, MoreHorizontalIcon, TrashIcon, UnlockIcon } from "./icons";
 import {
   ACTIONS_MENU_CONTENT_CLASS,
   ACTIONS_MENU_TRIGGER_CLASS,
@@ -18,6 +19,29 @@ import {
   MENU_ITEM_DESTRUCTIVE_CLASS,
   MENU_SEPARATOR_CLASS,
 } from "./menuStyles";
+
+/**
+ * "Lock note" / "Unlock note" item inside the open menu content so closed tree rows never
+ * subscribe to the locked-notes store.
+ */
+function LockNoteItem({ fileId }: { fileId: string }) {
+  const locked = useNoteLocked(fileId);
+  return (
+    <MenuItem
+      onSelect={() => {
+        setNoteLocked(fileId, !locked);
+      }}
+      className={MENU_ITEM_CLASS}
+    >
+      {locked ? (
+        <UnlockIcon className="size-3.5 text-neutral-500 dark:text-neutral-400" />
+      ) : (
+        <LockIcon className="size-3.5 text-neutral-500 dark:text-neutral-400" />
+      )}
+      <span>{locked ? "Unlock note" : "Lock note"}</span>
+    </MenuItem>
+  );
+}
 
 /** Pointer handlers that show a menu trigger's hover hint, such as the file tree's shared tooltip. */
 export type TriggerHint = Pick<
@@ -87,7 +111,8 @@ export function FileActionsPopover({
           </MenuItem>
         )}
         {getPath && <CopyPathItem getPath={getPath} onDone={() => setOpen(false)} />}
-        {(getPath || onMove) && onDelete && <MenuSeparator className={MENU_SEPARATOR_CLASS} />}
+        <LockNoteItem fileId={file.id} />
+        {onDelete && <MenuSeparator className={MENU_SEPARATOR_CLASS} />}
         {onDelete && (
           <MenuItem
             destructive

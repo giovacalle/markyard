@@ -13,6 +13,7 @@ import {
 } from "vite-plus/test";
 import { App } from "./App";
 import type { DriveNode } from "./api";
+import { isNoteLocked } from "./lockedNotes";
 
 const server = setupServer();
 const writeText = vi.fn((_text: string) => Promise.resolve());
@@ -107,5 +108,26 @@ describe("Copy path in the file tree", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy path" }));
 
     expect(writeText).toHaveBeenCalledWith("top.md");
+  });
+
+  it("toggles Lock note and Unlock note on files in the tree menu, and omits it on folders", async () => {
+    nestedDrive();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /top\.md/ });
+
+    // Folders do not have a Lock/Unlock note menu item.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for 0Projects" }));
+    expect(await screen.findByRole("menuitem", { name: "Copy path" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Lock note|Unlock note/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    // File menu locks and updates its label to Unlock note on the next open.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for top.md" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Lock note" }));
+    expect(isNoteLocked("top")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for top.md" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Unlock note" }));
+    expect(isNoteLocked("top")).toBe(false);
   });
 });

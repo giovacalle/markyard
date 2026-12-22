@@ -1,15 +1,14 @@
 import { useSyncExternalStore } from "react";
 
 // Reading and editing modes shared by the document header, the formatting toolbar and the command
-// palette, plus the file tree sort order. Read-only, focus and typewriter modes and the sort order
-// survive reloads; the Info Drawer does not, so a phone never reopens on an overlay sheet. Keys
-// outside PERSISTED_KEYS (such as the retired `formattingToolbarOpen`) are ignored on load and
-// dropped on the next write.
+// palette, plus the file tree sort order. Focus and typewriter modes and the sort order survive
+// reloads; the Info Drawer does not, so a phone never reopens on an overlay sheet. Keys outside
+// PERSISTED_KEYS (such as the retired `formattingToolbarOpen` and global `readOnly`) are ignored
+// on load and dropped on the next write.
 
 export const VIEW_PREFS_STORAGE_KEY = "markyard:view-prefs:v1";
 
 export interface ViewPrefs {
-  readOnly: boolean;
   focusMode: boolean;
   typewriterMode: boolean;
   infoDrawerOpen: boolean;
@@ -19,14 +18,13 @@ export interface ViewPrefs {
 
 export type ViewPrefKey = keyof ViewPrefs;
 
-const PERSISTED_KEYS = ["readOnly", "focusMode", "typewriterMode", "treeSortDesc"] as const;
+const PERSISTED_KEYS = ["focusMode", "typewriterMode", "treeSortDesc"] as const;
 
 let current: ViewPrefs | null = null;
 const listeners = new Set<() => void>();
 
 function load(): ViewPrefs {
   const prefs: ViewPrefs = {
-    readOnly: false,
     focusMode: false,
     typewriterMode: false,
     infoDrawerOpen: false,

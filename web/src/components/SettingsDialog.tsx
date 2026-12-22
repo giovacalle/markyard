@@ -508,11 +508,6 @@ const LAYOUTS: readonly { value: LayoutPreference; label: string }[] = [
 
 const VIEW_TOGGLES: readonly { key: ViewPrefKey; label: string; description: string }[] = [
   {
-    key: "readOnly",
-    label: "Read-only mode",
-    description: "Lock notes against accidental edits. Also toggleable from the note header.",
-  },
-  {
     key: "focusMode",
     label: "Focus mode",
     description:

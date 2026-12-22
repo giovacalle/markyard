@@ -20,6 +20,7 @@ export interface UserState {
   readonly theme?: ThemePreference;
   readonly lastOpenFileId?: string | null;
   readonly expandedFolders?: ReadonlyArray<string>;
+  /** Retired global lock (#217): older clients still send it; newer clients ignore it. */
   readonly readOnly?: boolean;
   readonly focusMode?: boolean;
   readonly typewriterMode?: boolean;
@@ -65,6 +66,7 @@ const THEMES: ReadonlyArray<unknown> = ["light", "dark", "system"];
 const LAYOUTS: ReadonlyArray<unknown> = ["default", "borderless"];
 const MODES: ReadonlyArray<unknown> = ["preview", "edit"];
 const FLAGS = [
+  // `readOnly` is kept so older clients do not get 400 during rollout; new clients ignore it (#217).
   "readOnly",
   "focusMode",
   "typewriterMode",

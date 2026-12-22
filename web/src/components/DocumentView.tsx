@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createToaster, Toast, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
-import { Toggle } from "@ui-sdk/react/toggle";
 import {
   lazy,
   type MouseEvent,
@@ -51,7 +50,7 @@ import {
   writeCachedRemoteFile,
 } from "../localCache";
 import { isLocalId } from "../localIds";
-import { remapLockedNote } from "../lockedNotes";
+import { remapLockedNote, setNoteLocked, useNoteLocked } from "../lockedNotes";
 import { registerOpenDocument, remapOpenFileId } from "../openDocument";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
@@ -71,9 +70,9 @@ import {
 import { useAttachmentRefs } from "../useAttachmentRefs";
 import { remapRecentFile, type HeadingItem } from "../commandSearch";
 import { setViewPref, toggleViewPref, useViewPrefs } from "../viewPrefs";
-import { IconTooltip } from "./IconTooltip";
+import { DescriptionTooltip, IconTooltip } from "./IconTooltip";
 import type { EditorHandle } from "./Editor";
-import { HistoryIcon, LockIcon, PanelRightIcon, UnlockIcon } from "./icons";
+import { HistoryIcon, LockIcon, PanelRightIcon } from "./icons";
 import { InfoDrawer } from "./InfoDrawer";
 import { PropertiesBar } from "./PropertiesBar";
 import { PropertiesEditor } from "./PropertiesEditor";
@@ -788,7 +787,7 @@ function DocumentSession({
   const [formattingRow, setFormattingRow] = useState<HTMLDivElement | null>(null);
   const drawerId = useId();
   const prefs = useViewPrefs();
-  const readOnly = prefs.readOnly;
+  const readOnly = useNoteLocked(fileId);
   const [base, setBase] = useState(remote);
   const [localSavedText, setLocalSavedText] = useState(remote.text);
   const [draft, setDraft] = useState(remote.text);
@@ -1411,10 +1410,26 @@ function DocumentSession({
               </span>
             )}
             {readOnly && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+              <DescriptionTooltip
+                description="Unlock note"
+                side="bottom"
+                render={
+                  <button
+                    type="button"
+                    aria-label="Read-only: Unlock note"
+                    onClick={(event) => {
+                      setNoteLocked(fileId, false);
+                      if (event.detail === 0) {
+                        editorHandleRef.current?.focus();
+                      }
+                    }}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200/80 focus-visible:outline-2 focus-visible:outline-blue-600 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950/90"
+                  />
+                }
+              >
                 <LockIcon className="size-3" />
                 Read-only
-              </span>
+              </DescriptionTooltip>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -1444,19 +1459,6 @@ function DocumentSession({
                 <HistoryIcon className="size-4" />
               </IconTooltip>
             )}
-            <IconTooltip
-              label="Read-only mode"
-              description={readOnly ? "Unlock editing" : "Lock the note against accidental edits"}
-              render={
-                <Toggle
-                  pressed={readOnly}
-                  onPressedChange={(pressed) => setViewPref("readOnly", pressed)}
-                  className={HEADER_ICON_BUTTON_CLASS}
-                />
-              }
-            >
-              {readOnly ? <LockIcon className="size-4" /> : <UnlockIcon className="size-4" />}
-            </IconTooltip>
             <IconTooltip
               label="Document info"
               shortcut="mod+shift+i"
@@ -1573,6 +1575,7 @@ function DocumentSession({
                 initialText={editorText}
                 text={editorText}
                 active={mergeRemote === null}
+                readOnly={readOnly}
                 onChange={handleEditorChange}
                 onToggleTask={readOnly ? undefined : handleRewriteNote}
                 getFullText={getFullText}
@@ -1664,7 +1667,7 @@ function DocumentSession({
 // Below `md` the Version history button moves into Document info, so it takes the display
 // token separately (`hidden md:inline-flex`) instead of the shared `inline-flex`.
 const HEADER_ICON_BUTTON_REST_CLASS =
-  "size-8 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 aria-expanded:bg-neutral-100 aria-expanded:text-neutral-900 data-pressed:bg-amber-100 data-pressed:text-amber-800 data-pressed:ring-1 data-pressed:ring-inset data-pressed:ring-amber-300 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:aria-expanded:bg-neutral-800 dark:aria-expanded:text-neutral-100 dark:data-pressed:bg-amber-950/70 dark:data-pressed:text-amber-300 dark:data-pressed:ring-amber-800";
+  "size-8 shrink-0 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-2 focus-visible:outline-blue-600 aria-expanded:bg-neutral-100 aria-expanded:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:aria-expanded:bg-neutral-800 dark:aria-expanded:text-neutral-100";
 
 const HEADER_ICON_BUTTON_CLASS = `inline-flex ${HEADER_ICON_BUTTON_REST_CLASS}`;
 

@@ -39,7 +39,6 @@ export interface CloudUserState {
   theme?: "light" | "dark" | "system";
   lastOpenFileId?: string | null;
   expandedFolders?: string[];
-  readOnly?: boolean;
   focusMode?: boolean;
   typewriterMode?: boolean;
   infoDrawerOpen?: boolean;

@@ -3,7 +3,6 @@ import { act, type BoundFunctions, type queries, render, within } from "@testing
 import { type JSXElementConstructor, type ReactNode, useEffect, useRef } from "react";
 import { Editor, type EditorHandle } from "./components/Editor";
 import { findNoteView, parseNote, waitForNoteView } from "./test-editor";
-import { setViewPref } from "./viewPrefs";
 
 /**
  * Mounts the note editor (the only note view) on `text` for tests of what it renders: fence
@@ -34,7 +33,6 @@ export async function renderNote(
   text: string,
   { onRewriteNote, wrapper }: RenderNoteOptions = {},
 ): Promise<RenderedNote> {
-  setViewPref("readOnly", onRewriteNote === undefined);
   const handle: { current: EditorHandle | null } = { current: null };
   // The note's latest text, as the app's draft hands it to live queries.
   let latest = text;
@@ -45,6 +43,7 @@ export async function renderNote(
   const rendered = render(
     <Editor
       initialText={text}
+      readOnly={onRewriteNote === undefined}
       onChange={rewrite}
       onToggleTask={onRewriteNote === undefined ? undefined : rewrite}
       getFullText={() => latest}

@@ -50,5 +50,5 @@ The board refuses to guess, so these blocks show their source and an error messa
 - **Cursor inside the block**: The Markdown stays editable, and a live board renders right below the closing fence—updating as you type.
 - Moving, dragging, and adding cards work in the board whenever the note is editable and the fence can be spliced byte for byte.
 - A block nested in a list or blockquote or indented renders a read-only live board below the fence, and an unclosed block stays plain text: Markyard only ever rewrites fences it can splice back byte for byte.
-- When the note is in Read-only mode, the board is shown with its menus and **Add card** buttons disabled, and cards cannot be dragged.
+- When the note is locked read-only, the board is shown with its menus and **Add card** buttons disabled, and cards cannot be dragged.
 - Anywhere outside Markyard the block is an ordinary fenced code block holding a Markdown outline, so nothing is lost.

@@ -659,7 +659,6 @@ describe("Custom CSS contract — rendered regions & nesting (C1b, C1c, C2)", ()
           docs={sampleDocs}
           vaultPinned={false}
           offline={false}
-          readOnly={false}
           onOpenNote={vi.fn()}
         />
       </QueryClientProvider>,

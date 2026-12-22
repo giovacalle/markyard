@@ -9,6 +9,7 @@ import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getCustomCssSheet, resetCustomCssForTests } from "./customCss";
+import { isNoteLocked, setNoteLocked } from "./lockedNotes";
 import { getSettings, resetSettings, updateSettings } from "./settings";
 import { resetUserPluginsForTests } from "./userPlugins";
 import { getViewPrefs } from "./viewPrefs";
@@ -131,7 +132,6 @@ const SECTION_CONTROLS: Record<string, ((dialog: HTMLElement) => HTMLElement | n
   ],
   Editor: [
     (d) => within(d).queryByRole("switch", { name: "URL link previews" }),
-    (d) => within(d).queryByRole("switch", { name: "Read-only mode" }),
     (d) => within(d).queryByRole("switch", { name: "Focus mode" }),
     (d) => within(d).queryByRole("switch", { name: "Typewriter mode" }),
   ],
@@ -513,8 +513,7 @@ describe("Settings dialog", () => {
     fireEvent.click(within(dialog).getByRole("switch", { name: "Focus mode" }));
     fireEvent.click(within(dialog).getByRole("switch", { name: "Typewriter mode" }));
     expect(getViewPrefs()).toMatchObject({ focusMode: true, typewriterMode: true });
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Read-only mode" }));
-    expect(getViewPrefs().readOnly).toBe(true);
+    expect(within(dialog).queryByRole("switch", { name: "Read-only mode" })).toBeNull();
   });
 
   it("ignores a stored legacy defaultMode and opens notes in the editor", async () => {
@@ -552,7 +551,8 @@ describe("Settings dialog", () => {
     expect(within(dialog).getByTestId("settings-cloud-sync")).toHaveTextContent(/^Active$/);
   });
 
-  it("clears the local cache after confirming and reloads the tree from Drive", async () => {
+  it("clears the local cache after confirming and reloads the tree from Drive without clearing note locks", async () => {
+    setNoteLocked("a-id", true);
     let listings = 0;
     vault();
     server.use(
@@ -571,6 +571,7 @@ describe("Settings dialog", () => {
     const confirm = within(dialog).getByRole("group", { name: "Confirm clearing the local cache" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Clear cache" }));
     expect(await within(dialog).findByText("Local cache cleared.")).toBeInTheDocument();
+    expect(isNoteLocked("a-id")).toBe(true);
     // Reloaded from Drive (not the cleared cache), and listed exactly once.
     expect(await screen.findByRole("treeitem", { name: /a\.md/ })).toBeInTheDocument();
     await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));

@@ -14,7 +14,6 @@ import { useSettings } from "../settings";
 import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useVaultDocuments } from "../useVaultDocuments";
 import type { VaultDocument } from "../vaultDocuments";
-import { useViewPrefs } from "../viewPrefs";
 import { noteStem } from "../wikilinks";
 import {
   attachmentsQueryKey,
@@ -449,7 +448,6 @@ export function AttachmentsPanel({
   docs,
   vaultPinned,
   offline,
-  readOnly,
   focusAttachment,
   onOpenNote,
   header,
@@ -458,7 +456,6 @@ export function AttachmentsPanel({
   docs: readonly VaultDocument[] | null;
   vaultPinned: boolean;
   offline: boolean;
-  readOnly: boolean;
   /** Optional target attachment to reveal and open in the info sidebar. */
   focusAttachment?: FocusAttachmentRequest | null;
   onOpenNote: (id: string) => void;
@@ -564,9 +561,9 @@ export function AttachmentsPanel({
   const selected = infoOpen
     ? (visible.find((item) => item.id === selectedId) ?? visible[0] ?? null)
     : null;
-  const canDelete = !readOnly && !offline;
-  const deleteHint = readOnly ? "Unlock editing to delete" : "Reconnect to delete";
-  const editTagsHint = readOnly ? "Unlock editing to edit tags." : "Reconnect to edit tags.";
+  const canDelete = !offline;
+  const deleteHint = "Reconnect to delete";
+  const editTagsHint = "Reconnect to edit tags.";
   const usedNames = (id: string) => (usage.get(id) ?? []).map((doc) => noteStem(doc.name));
 
   const controlClass =
@@ -733,13 +730,11 @@ export function AttachmentsView({
 }) {
   const pkm = usePkm();
   const docs = useVaultDocuments();
-  const prefs = useViewPrefs();
   return (
     <AttachmentsPanel
       docs={docs}
       vaultPinned={pkm?.vaultPinned ?? false}
       offline={offline}
-      readOnly={prefs.readOnly}
       focusAttachment={focusAttachment}
       header={header}
       onOpenNote={(id) => pkm?.openNote(id)}

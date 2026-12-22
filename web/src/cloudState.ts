@@ -45,9 +45,8 @@ import { getViewPrefs, setViewPref, subscribeViewPrefs, type ViewPrefKey } from 
 
 export const CLOUD_STATE_PUSH_DELAY_MS = 1000;
 
-// The file tree sort order (`treeSortDesc`) stays per device.
+// The file tree sort order (`treeSortDesc`) and per-note read-only locks stay per device.
 const VIEW_PREF_KEYS = [
-  "readOnly",
   "focusMode",
   "typewriterMode",
   "infoDrawerOpen",
@@ -64,7 +63,6 @@ export function readLocalCloudState(rootFolderId: string): FullState {
     theme: getStoredTheme(),
     lastOpenFileId: rawLastOpen !== null && !isLocalId(rawLastOpen) ? rawLastOpen : null,
     expandedFolders: readExpandedFolders(rootFolderId).filter((id) => !isLocalId(id)),
-    readOnly: prefs.readOnly,
     focusMode: prefs.focusMode,
     typewriterMode: prefs.typewriterMode,
     infoDrawerOpen: prefs.infoDrawerOpen,

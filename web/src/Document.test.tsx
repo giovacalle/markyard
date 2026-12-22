@@ -5,7 +5,8 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor } from "./components/DocumentView";
-import { resetViewPrefs, setViewPref } from "./viewPrefs";
+import { setNoteLocked } from "./lockedNotes";
+import { resetViewPrefs } from "./viewPrefs";
 
 const server = setupServer();
 
@@ -525,7 +526,7 @@ describe("open a Markdown file", () => {
   });
 
   it("renders `#`-prefixed block tags cleanly in written order in the read-only properties, and opens tag search on click", async () => {
-    setViewPref("readOnly", true);
+    setNoteLocked("doc-id", true);
     signedInWithRoot();
     const markdown = [
       "---",

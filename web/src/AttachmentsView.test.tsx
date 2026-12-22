@@ -71,14 +71,12 @@ const DOCS = [
 ];
 
 function renderPanel({
-  readOnly = false,
   offline = false,
   docs = DOCS,
   focusAttachment,
   capabilities = DEFAULT_CAPABILITIES,
   backend,
 }: {
-  readOnly?: boolean;
   offline?: boolean;
   docs?: VaultDocument[] | null;
   focusAttachment?: { id: string; key: number } | null;
@@ -144,7 +142,6 @@ function renderPanel({
             docs={docs}
             vaultPinned={false}
             offline={offline}
-            readOnly={readOnly}
             focusAttachment={focusAttachment}
             onOpenNote={onOpenNote}
           />
@@ -588,8 +585,8 @@ describe("AttachmentsPanel", () => {
     await waitFor(() => expect(deleted).toEqual(["img-b"]));
   });
 
-  it("disables delete when read-only", async () => {
-    renderPanel({ readOnly: true });
+  it("disables delete when offline", async () => {
+    renderPanel({ offline: true });
     await screen.findByRole("list", { name: "Attachment list" });
     const remove = screen.getByRole("button", { name: "Delete orphan.png" });
     expect(remove).toHaveAttribute("aria-disabled", "true");
@@ -611,13 +608,7 @@ describe("AttachmentsPanel", () => {
     );
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <AttachmentsPanel
-          docs={[]}
-          vaultPinned
-          offline={false}
-          readOnly={false}
-          onOpenNote={() => undefined}
-        />
+        <AttachmentsPanel docs={[]} vaultPinned offline={false} onOpenNote={() => undefined} />
       </QueryClientProvider>,
     );
     expect(await screen.findByText(/No attachments yet/)).toBeInTheDocument();

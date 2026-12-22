@@ -16,6 +16,7 @@ import type { CloudUserState } from "./api";
 import { App } from "./App";
 import { CLOUD_STATE_PUSH_DELAY_MS, readLocalCloudState } from "./cloudState";
 import { CLOUD_STATE_STAMP_KEY } from "./cloudStateStamp";
+import { isNoteLocked } from "./lockedNotes";
 import { getSettings, updateSettings } from "./settings";
 import { getViewPrefs, setViewPref } from "./viewPrefs";
 import { findNoteHeading } from "./test-editor";
@@ -95,7 +96,10 @@ function vault(session: { cloudSync?: boolean }) {
   );
 }
 
-function cloud(remote: { state: CloudUserState | null; updatedAt: number | null }) {
+function cloud(remote: {
+  state: (CloudUserState & { readOnly?: boolean }) | null;
+  updatedAt: number | null;
+}) {
   server.use(
     http.get("/api/state", () => HttpResponse.json({ enabled: true, ...remote })),
     http.put("/api/state", async ({ request }) => {
@@ -148,13 +152,17 @@ describe("cloud state sync", () => {
     render(<App />);
 
     const preview = await screen.findByRole("region", { name: "Editor" });
-    await findNoteHeading(preview, "Beta");
+    const view = await findNoteHeading(preview, "Beta");
     expect(new URLSearchParams(location.search).get("file")).toBe("doc-2");
     const work = screen.getByRole("treeitem", { name: /Work/ });
     expect(work).toHaveAttribute("aria-expanded", "true");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(localStorage.getItem("markyard-theme")).toBe("dark");
-    expect(getViewPrefs()).toMatchObject({ readOnly: true, typewriterMode: true });
+    expect(getViewPrefs()).toMatchObject({ typewriterMode: true });
+    expect(getViewPrefs()).not.toHaveProperty("readOnly");
+    // Legacy global `readOnly: true` from cloud state is ignored: the note stays editable.
+    expect(isNoteLocked("doc-2")).toBe(false);
+    expect(view.state.readOnly).toBe(false);
     expect(localStorage.getItem(CLOUD_STATE_STAMP_KEY)).toBe("5000");
 
     // Applying the cloud's state is not a local change: no PUT echoes it back.
@@ -206,8 +214,8 @@ describe("cloud state sync", () => {
       theme: "dark",
       expandedFolders: ["work-id"],
       focusMode: true,
-      readOnly: false,
     });
+    expect(puts[0].state).not.toHaveProperty("readOnly");
     expect(puts[0].updatedAt).toBe(Number(localStorage.getItem(CLOUD_STATE_STAMP_KEY)));
     await advancePastPushDelay(300);
     expect(stateRequests()).toEqual(["GET", "PUT"]);
@@ -235,9 +243,9 @@ describe("cloud state sync", () => {
 
     // Hydration pushes at once (no debounce) when local state is newer.
     await vi.waitFor(() => expect(puts.length).toBe(1));
-    expect(puts[0]).toMatchObject({ state: { theme: "light", readOnly: false }, updatedAt: 9000 });
+    expect(puts[0]).toMatchObject({ state: { theme: "light" }, updatedAt: 9000 });
+    expect(puts[0].state).not.toHaveProperty("readOnly");
     expect(document.documentElement.classList.contains("dark")).toBe(false);
-    expect(getViewPrefs().readOnly).toBe(false);
   });
 
   it("adopts a newer winner returned by PUT without pushing again", async () => {

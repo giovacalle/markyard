@@ -394,6 +394,19 @@ describe("state with STATE_DB", () => {
     expect(await res.json()).toEqual({ enabled: true, state: null, updatedAt: null });
   });
 
+  it("accepts legacy readOnly in PUT /api/state for backwards compatibility", async () => {
+    const db = new FakeD1();
+    const res = await send(await putState({ state: { readOnly: true }, updatedAt: 42 }), {
+      stateDb: db,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      enabled: true,
+      state: { readOnly: true },
+      updatedAt: 42,
+    });
+  });
+
   it("database_failure_is_502_and_the_table_check_is_retried", async () => {
     const db = new FakeD1();
     db.failWith = "D1_ERROR: network";

@@ -12,7 +12,6 @@ import {
 describe("view preferences", () => {
   it("defaults every mode to off", () => {
     expect(getViewPrefs()).toEqual({
-      readOnly: false,
       focusMode: false,
       typewriterMode: false,
       infoDrawerOpen: false,
@@ -20,13 +19,11 @@ describe("view preferences", () => {
     });
   });
 
-  it("persists read-only, focus, typewriter modes and tree sort in localStorage but not the drawer", () => {
-    toggleViewPref("readOnly");
+  it("persists focus, typewriter modes and tree sort in localStorage but not the drawer", () => {
     setViewPref("treeSortDesc", true);
     setViewPref("typewriterMode", true);
     toggleViewPref("infoDrawerOpen");
     expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "null")).toEqual({
-      readOnly: true,
       focusMode: false,
       typewriterMode: true,
       treeSortDesc: true,
@@ -34,7 +31,6 @@ describe("view preferences", () => {
 
     resetViewPrefs();
     expect(getViewPrefs()).toEqual({
-      readOnly: true,
       focusMode: false,
       typewriterMode: true,
       infoDrawerOpen: false,
@@ -42,18 +38,17 @@ describe("view preferences", () => {
     });
   });
 
-  it("ignores and drops the retired formattingToolbarOpen key", () => {
+  it("ignores and drops retired keys including global readOnly and formattingToolbarOpen", () => {
     localStorage.setItem(
       VIEW_PREFS_STORAGE_KEY,
       JSON.stringify({ readOnly: true, formattingToolbarOpen: false }),
     );
     resetViewPrefs();
     expect(getViewPrefs()).not.toHaveProperty("formattingToolbarOpen");
-    expect(getViewPrefs().readOnly).toBe(true);
+    expect(getViewPrefs()).not.toHaveProperty("readOnly");
 
     toggleViewPref("focusMode");
     expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "null")).toEqual({
-      readOnly: true,
       focusMode: true,
       typewriterMode: false,
       treeSortDesc: false,
@@ -63,7 +58,7 @@ describe("view preferences", () => {
   it("ignores corrupt storage", () => {
     localStorage.setItem(VIEW_PREFS_STORAGE_KEY, "{not json");
     resetViewPrefs();
-    expect(getViewPrefs().readOnly).toBe(false);
+    expect(getViewPrefs().focusMode).toBe(false);
   });
 
   it("re-renders subscribers when a preference changes", () => {

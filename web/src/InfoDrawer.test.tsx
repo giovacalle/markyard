@@ -5,8 +5,9 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { isNoteLocked, LOCKED_NOTES_STORAGE_KEY, setNoteLocked } from "./lockedNotes";
 import { resetSettings, updateSettings } from "./settings";
-import { getViewPrefs, setViewPref, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
+import { getViewPrefs } from "./viewPrefs";
 import { findNoteHeading, parseNote } from "./test-editor";
 
 const server = setupServer();
@@ -114,10 +115,10 @@ function pressShortcut(key: string, modifiers: KeyboardEventInit = {}) {
   });
 }
 
-async function runPaletteCommand(name: RegExp) {
+async function runPaletteCommand(name: RegExp, query = ">toggle") {
   pressShortcut("k");
   const dialog = await screen.findByRole("dialog", { name: /command palette/i });
-  fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: ">toggle" } });
+  fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: query } });
   fireEvent.click(within(dialog).getByRole("option", { name }));
 }
 
@@ -308,21 +309,27 @@ function editorViewIn(region: HTMLElement): EditorView {
 }
 
 describe("Read-only lock", () => {
-  it("locks the editor read-only, blocks task toggles, shows a lock badge, and persists", async () => {
+  it("has no header lock button, locks via palette, blocks task toggles, and unlocks via the pill", async () => {
+    const puts: string[] = [];
     const editor = await openNote();
+    server.use(
+      http.put("/api/files/:id/content", async ({ request }) => {
+        puts.push(await request.text());
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
     const view = await vi.waitFor(() => editorViewIn(editor));
     parseNote(view);
-    const lock = await within(editor).findByRole("button", { name: "Read-only mode" });
-    expect(lock).toHaveAttribute("aria-pressed", "false");
-    expect(lock).toHaveAttribute("data-slot", "toggle");
+    expect(within(editor).queryByRole("button", { name: "Read-only mode" })).toBeNull();
+    expect(within(editor).queryByRole("button", { name: "Read-only: Unlock note" })).toBeNull();
     const tasks = () => view.contentDOM.querySelectorAll<HTMLInputElement>("input.cm-md-task");
     await vi.waitFor(() => expect(tasks()).toHaveLength(2));
     expect(tasks()[1].disabled).toBe(false);
 
-    fireEvent.click(lock);
-    expect(lock).toHaveAttribute("aria-pressed", "true");
-    expect(within(editor).getByText("Read-only")).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem(VIEW_PREFS_STORAGE_KEY) ?? "{}").readOnly).toBe(true);
+    await runPaletteCommand(/^Lock note$/, ">lock");
+    const pill = within(editor).getByRole("button", { name: "Read-only: Unlock note" });
+    expect(pill).toHaveTextContent("Read-only");
+    expect(JSON.parse(localStorage.getItem(LOCKED_NOTES_STORAGE_KEY) ?? "[]")).toEqual(["doc-id"]);
     expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
     expect(editorViewIn(editor)).toBe(view);
     expect(view.state.readOnly).toBe(true);
@@ -330,28 +337,71 @@ describe("Read-only lock", () => {
     fireEvent.click(tasks()[1]);
     expect(view.state.doc.toString()).toContain("- [ ] build it");
 
-    fireEvent.click(within(editor).getByRole("button", { name: "Read-only mode" }));
+    // Pointer click on the pill unlocks without moving focus into the editor.
+    fireEvent.click(pill, { detail: 1 });
+    expect(within(editor).queryByRole("button", { name: "Read-only: Unlock note" })).toBeNull();
     expect(view.state.readOnly).toBe(false);
+    expect(view.hasFocus).toBe(false);
+
+    // Re-lock and unlock via keyboard activation: moves focus into the editor.
+    await runPaletteCommand(/^Lock note$/, ">lock");
+    const lockedPill = within(editor).getByRole("button", { name: "Read-only: Unlock note" });
+    lockedPill.focus();
+    expect(document.activeElement).toBe(lockedPill);
+    fireEvent.click(lockedPill, { detail: 0 });
+    expect(within(editor).queryByRole("button", { name: "Read-only: Unlock note" })).toBeNull();
+    expect(view.state.readOnly).toBe(false);
+    expect(view.hasFocus).toBe(true);
     expect(view.contentDOM.querySelector<HTMLInputElement>("input.cm-md-task")?.disabled).toBe(
       false,
     );
+    expect(puts).toEqual([]);
   });
 
-  it("keeps the editor, read-only, when locked from the command palette", async () => {
+  it("switches the palette command label between Lock note and Unlock note", async () => {
     const editor = await openNote();
     const view = await vi.waitFor(() => editorViewIn(editor));
 
-    await runPaletteCommand(/Toggle Read-Only Mode/);
-    expect(getViewPrefs().readOnly).toBe(true);
+    await runPaletteCommand(/^Lock note$/, ">lock");
+    expect(isNoteLocked("doc-id")).toBe(true);
     expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
     expect(editorViewIn(editor)).toBe(view);
     expect(view.state.readOnly).toBe(true);
+
+    await runPaletteCommand(/^Unlock note$/, ">unlock");
+    expect(isNoteLocked("doc-id")).toBe(false);
+    expect(view.state.readOnly).toBe(false);
   });
 
-  it("opens notes in a read-only editor when the lock was left on", async () => {
-    setViewPref("readOnly", true);
+  it("hides Lock note and Unlock note in the command palette when no note is open", async () => {
+    history.replaceState(null, "", "/");
+    server.use(
+      http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+      http.get("/api/root", () =>
+        HttpResponse.json({ id: "root-id", name: "Notes", kind: "folder", modifiedTime: MODIFIED }),
+      ),
+      http.get("/api/folders/:id/children", () =>
+        HttpResponse.json({
+          nodes: [{ id: "doc-id", name: "plan.md", kind: "markdown", modifiedTime: MODIFIED }],
+        }),
+      ),
+    );
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /plan\.md/ });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(palette).getByRole("combobox"), { target: { value: ">Lock" } });
+    expect(within(palette).queryByRole("option", { name: /Lock note/i })).toBeNull();
+    expect(within(palette).queryByRole("option", { name: /Unlock note/i })).toBeNull();
+  });
+
+  it("opens notes in a read-only editor when the note was left locked", async () => {
+    setNoteLocked("doc-id", true);
     const editor = await openNote();
-    expect(await within(editor).findByText("Read-only")).toBeInTheDocument();
+    expect(
+      await within(editor).findByRole("button", { name: "Read-only: Unlock note" }),
+    ).toBeInTheDocument();
     expect((await vi.waitFor(() => editorViewIn(editor))).state.readOnly).toBe(true);
   });
 });
@@ -496,7 +546,7 @@ describe("Info Drawer attachments", () => {
   });
 
   it("disables removal in read-only mode", async () => {
-    setViewPref("readOnly", true);
+    setNoteLocked("doc-id", true);
     const { section } = await openAttachments();
     const remove = within(section).getByRole("button", { name: "Remove Beach" });
     expect(remove).toHaveAttribute("aria-disabled", "true");

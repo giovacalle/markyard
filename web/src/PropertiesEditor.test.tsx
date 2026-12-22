@@ -7,8 +7,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-p
 import { App } from "./App";
 import { LIVE_DRAFT_DEBOUNCE_MS } from "./components/Editor";
 import { clearLocalCache, writeCachedFile } from "./localCache";
+import { setNoteLocked } from "./lockedNotes";
 import { findNoteHeading, findNoteView, waitForNoteView } from "./test-editor";
-import { resetViewPrefs, setViewPref } from "./viewPrefs";
+import { resetViewPrefs } from "./viewPrefs";
 
 const server = setupServer();
 
@@ -83,7 +84,7 @@ function pressSave() {
 
 describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", () => {
   it("renders read-only properties as a ui-sdk Collapsible that toggles without leaving the editor", async () => {
-    setViewPref("readOnly", true);
+    setNoteLocked("doc-id", true);
     setupNote("---\nstatus: ready\ntags: [test]\n---\n\n# Body\n");
     render(<App />);
 

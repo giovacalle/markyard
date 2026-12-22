@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { isNoteLocked, setNoteLocked } from "./lockedNotes";
 import { findNoteHeading } from "./test-editor";
 
 const server = setupServer();
@@ -271,6 +272,7 @@ describe("changing vault from Settings", () => {
       }),
     );
     render(<App />);
+    setNoteLocked("old-note", true);
 
     const preview = await screen.findByRole("region", { name: "Editor" });
     await findNoteHeading(preview, "Old");
@@ -300,6 +302,7 @@ describe("changing vault from Settings", () => {
     expect(screen.queryByRole("dialog", { name: "Choose vault folder" })).toBeNull();
     await vi.waitFor(() => expect(new URLSearchParams(location.search).get("file")).toBeNull());
     expect(screen.queryByRole("heading", { level: 2, name: "old.md" })).toBeNull();
+    expect(isNoteLocked("old-note")).toBe(false);
   });
 
   it("uses neutral wording in the S3 change-vault dialog", async () => {

@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-p
 import { App } from "./App";
 import { VersionHistoryDialog } from "./components/VersionHistoryDialog";
 import { clearLocalCache } from "./localCache";
-import { setViewPref } from "./viewPrefs";
+import { setNoteLocked } from "./lockedNotes";
 import { findNoteHeading, findNoteText } from "./test-editor";
 
 const server = setupServer();
@@ -349,7 +349,7 @@ describe("VersionHistoryDialog states", () => {
 
 describe("Version history with read-only notes", () => {
   it("keeps the header button available while read-only", async () => {
-    setViewPref("readOnly", true);
+    setNoteLocked("doc-id", true);
     revisionHandlers();
     openNote();
     const preview = await screen.findByRole("region", { name: "Editor" });
@@ -371,7 +371,7 @@ describe("Version history capability gating", () => {
       },
     });
     const preview = await screen.findByRole("region", { name: "Editor" });
-    await within(preview).findByRole("button", { name: "Read-only mode" });
+    await within(preview).findByRole("button", { name: "Document info" });
     expect(within(preview).queryByRole("button", { name: "Version history" })).toBeNull();
 
     act(() => {

@@ -497,6 +497,7 @@ export function Editor({
   initialCursor,
   frontmatter,
   active = true,
+  readOnly = false,
   text,
   aboveEditor,
   toolbarContainer,
@@ -522,6 +523,8 @@ export function Editor({
    * when `autoFocus` asks for it, keeping its last cursor position.
    */
   active?: boolean;
+  /** Locks the editor against edits via its read-only Compartment without remounting. */
+  readOnly?: boolean;
   /** The note's current text, for catching up after it changed while the editor was hidden. */
   text?: string;
   /** Optional content rendered above the CodeMirror editor surface. */
@@ -559,9 +562,11 @@ export function Editor({
   const focusModeRef = useRef(new Compartment());
   const typewriterRef = useRef(new Compartment());
   const readOnlyRef = useRef(new Compartment());
+  const readOnlyValueRef = useRef(readOnly);
+  readOnlyValueRef.current = readOnly;
   const prefs = useViewPrefs();
   // Follows `view.state.readOnly` after each reconfigure, so fence hosts re-render with it.
-  const [viewReadOnly, setViewReadOnly] = useState(prefs.readOnly);
+  const [viewReadOnly, setViewReadOnly] = useState(readOnly);
   const pkm = usePkm();
   const pkmRef = useRef(pkm);
   pkmRef.current = pkm;
@@ -823,7 +828,7 @@ export function Editor({
         placeholder("Click anywhere to start writing…"),
         focusModeRef.current.of(initialPrefs.focusMode ? focusMode : []),
         typewriterRef.current.of(initialPrefs.typewriterMode ? typewriterMode : []),
-        readOnlyRef.current.of(readOnlyLock(initialPrefs.readOnly)),
+        readOnlyRef.current.of(readOnlyLock(readOnlyValueRef.current)),
         EditorView.contentAttributes.of({ "aria-label": "Note text" }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -957,11 +962,11 @@ export function Editor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (view !== null && view.state.readOnly !== prefs.readOnly) {
-      view.dispatch({ effects: readOnlyRef.current.reconfigure(readOnlyLock(prefs.readOnly)) });
+    if (view !== null && view.state.readOnly !== readOnly) {
+      view.dispatch({ effects: readOnlyRef.current.reconfigure(readOnlyLock(readOnly)) });
     }
-    setViewReadOnly(prefs.readOnly);
-  }, [prefs.readOnly]);
+    setViewReadOnly(readOnly);
+  }, [readOnly]);
 
   const resolveImage = attachments?.resolve;
   useEffect(() => {
@@ -1137,7 +1142,7 @@ export function Editor({
 
   return (
     <div className="flex flex-1 flex-col space-y-3">
-      {toolbarContainer && !prefs.readOnly ? createPortal(toolbar, toolbarContainer) : null}
+      {toolbarContainer && !readOnly ? createPortal(toolbar, toolbarContainer) : null}
       {aboveEditor}
 
       <input

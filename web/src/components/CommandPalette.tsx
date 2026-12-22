@@ -52,6 +52,7 @@ import {
   type CachedFile,
 } from "../localCache";
 import { isLocalId } from "../localIds";
+import { setNoteLocked, useNoteLocked } from "../lockedNotes";
 import { useOptionalOpsQueue } from "../opsQueue";
 import { copyAsRichText } from "../richCopy";
 import { useSettings } from "../settings";
@@ -92,6 +93,7 @@ import {
   SunIcon,
   TrashIcon,
   TypewriterIcon,
+  UnlockIcon,
 } from "./icons";
 
 export interface FolderTarget {
@@ -462,6 +464,7 @@ export function CommandPalette({
   }, [queryClient, openFileId, rootFolder, treeVersion]);
 
   const prefs = useViewPrefs();
+  const openNoteLocked = useNoteLocked(openFileId);
 
   const runAndClose = useCallback(
     (action: () => void) => {
@@ -662,11 +665,14 @@ export function CommandPalette({
         },
         {
           id: "cmd:toggle-read-only",
-          label: "Toggle Read-Only Mode",
-          keywords: "lock view protect preview",
-          badge: prefs.readOnly ? "On" : undefined,
-          icon: <LockIcon className="size-4" />,
-          onSelect: () => runAndClose(() => toggleViewPref("readOnly")),
+          label: openNoteLocked ? "Unlock note" : "Lock note",
+          keywords: "read-only protect",
+          icon: openNoteLocked ? (
+            <UnlockIcon className="size-4" />
+          ) : (
+            <LockIcon className="size-4" />
+          ),
+          onSelect: () => runAndClose(() => setNoteLocked(openFileId, !openNoteLocked)),
         },
         {
           id: "cmd:toggle-focus-mode",
@@ -1299,7 +1305,7 @@ export function CommandPalette({
     openFileId,
     openFileName,
     sidebarCollapsed,
-    prefs.readOnly,
+    openNoteLocked,
     prefs.focusMode,
     prefs.typewriterMode,
     theme,
