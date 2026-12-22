@@ -34,6 +34,7 @@ import {
   markPendingOpPlanSent,
   moveCachedChild,
   opHeadsFor,
+  holdsFolderName,
   opsHoldingBack,
   putPendingOp,
   readAllPendingOps,
@@ -242,18 +243,37 @@ function reusesDeletedName(
   return holdsFolderName(deleted, parentId, name);
 }
 
-function holdsFolderName(
+/**
+ * Whether `op` can only be sent after `first`, directly or through other queued ops. `parentOf`
+ * gives the folder that holds an item now.
+ */
+function mustFollow(
+  op: PendingOp,
+  first: PendingOp,
   ops: readonly PendingOp[],
-  parentId: string | undefined,
-  name: string,
+  parentOf: (id: string) => string | undefined,
 ): boolean {
-  return ops.some(
-    (o) =>
-      o.kind === "delete_folder" &&
-      o.previousParentId !== undefined &&
-      o.previousParentId === parentId &&
-      (o.previousNode?.name ?? o.targetName).toLowerCase() === name.toLowerCase(),
-  );
+  const reached = new Set([op]);
+  for (const current of reached) {
+    if (current.opId === first.opId) {
+      return true;
+    }
+    const holding = opsHoldingBack(current, ops);
+    const parentId = "parentId" in current ? current.parentId : parentOf(current.targetId);
+    for (const o of ops) {
+      const isEarlier = (o.seq ?? 0) < (current.seq ?? 0);
+      if (
+        holding.includes(o.opId) ||
+        (isEarlier &&
+          (o.targetId === current.targetId ||
+            ("parentId" in current && o.targetId === parentId) ||
+            reusesDeletedName(current, parentId, [o])))
+      ) {
+        reached.add(o);
+      }
+    }
+  }
+  return false;
 }
 
 export function isPermanentOpError(error: unknown): boolean {
@@ -310,8 +330,11 @@ function nowIso(ts = Date.now()): string {
   return new Date(ts).toISOString();
 }
 
-function hasLaterMove(ops: readonly PendingOp[], move: PendingOp): boolean {
-  return ops.some((o) => o.kind === move.kind && o.targetId === move.targetId);
+/** Whether a later op of the same kind, such as a second move, decides where `op`'s item ends. */
+function isSuperseded(op: PendingOp, ops: readonly PendingOp[]): boolean {
+  return ops.some(
+    (o) => o.kind === op.kind && o.targetId === op.targetId && (o.seq ?? 0) > (op.seq ?? 0),
+  );
 }
 
 function opTouchesAnyId(op: PendingOp, ids: ReadonlySet<string>): boolean {
@@ -1841,6 +1864,21 @@ export class OpsQueue {
     return run;
   }
 
+  /** Whether a folder delete must wait for the move, or for the delete that replaced it. */
+  private isHeldBack(op: PendingOp, ops: readonly PendingOp[]): boolean {
+    const holding = opsHoldingBack(op, ops);
+    return ops.some(
+      (o) =>
+        holding.includes(o.opId) &&
+        // Waiting for a replacing delete only keeps undo possible, so it must not stop the queue
+        // when that delete is itself behind `op`. The item is meant to be trashed either way.
+        !(
+          (o.kind === "delete_file" || o.kind === "delete_folder") &&
+          mustFollow(o, op, ops, (id) => knownParentId(this.queryClient, id))
+        ),
+    );
+  }
+
   private async drainOnce(epoch: number, force: boolean): Promise<void> {
     await this.ensureHydrated(epoch);
     const blockedIds = new Set<string>();
@@ -1876,7 +1914,7 @@ export class OpsQueue {
         const isHeld =
           heldIds.has(op.targetId) ||
           ("parentId" in op && heldIds.has(op.parentId)) ||
-          opsHoldingBack(op, ops).length > 0 ||
+          this.isHeldBack(op, ops) ||
           reusesDeletedName(op, parentId, skipped);
         if (isHeld) {
           heldIds.add(op.targetId);
@@ -1900,6 +1938,13 @@ export class OpsQueue {
         return;
       }
     }
+  }
+
+  /** The folder to adopt under `name`, unless its delete is queued: new notes would go with it. */
+  private matchKeptFolder(children: DriveNode[], name: string): DriveNode | undefined {
+    const match = matchFolderChild(children, name);
+    const isDeleted = this.ops.some((o) => o.kind === "delete_folder" && o.targetId === match?.id);
+    return isDeleted ? undefined : match;
   }
 
   private async executeOp(op: PendingOp, epoch: number): Promise<"ok" | "blocked" | "offline"> {
@@ -1995,7 +2040,7 @@ export class OpsQueue {
             // When the parent's remote listing was not loaded before queueing, check it
             // case-insensitively first because the BFF conflict check is case-sensitive.
             fetchedParentChildren = await fetchChildren(op.parentId);
-            realNode = matchFolderChild(fetchedParentChildren, op.name);
+            realNode = this.matchKeptFolder(fetchedParentChildren, op.name);
             adoptedExisting = realNode !== undefined;
           }
           if (realNode === undefined) {
@@ -2004,7 +2049,7 @@ export class OpsQueue {
             } catch (err) {
               if (isNameExists(err) && op.adoptExistingOnConflict) {
                 fetchedParentChildren = await fetchChildren(op.parentId);
-                const existing = matchFolderChild(fetchedParentChildren, op.name);
+                const existing = this.matchKeptFolder(fetchedParentChildren, op.name);
                 if (existing === undefined) {
                   throw err;
                 }
@@ -2811,10 +2856,7 @@ export class OpsQueue {
       }
 
       if (discarded.kind === "rename_file" || discarded.kind === "rename_folder") {
-        const hasOtherRename = res.remainingOps.some(
-          (o) => o.kind === discarded.kind && o.targetId === discarded.targetId,
-        );
-        if (!hasOtherRename) {
+        if (!isSuperseded(discarded, res.remainingOps)) {
           const current = findNode(this.queryClient, discarded.targetId);
           const reverted: DriveNode = {
             id: discarded.targetId,
@@ -2827,7 +2869,7 @@ export class OpsQueue {
       } else if (discarded.kind === "move_file" || discarded.kind === "move_folder") {
         if (
           discarded.previousParentId !== undefined &&
-          !hasLaterMove(res.remainingOps, discarded)
+          !isSuperseded(discarded, res.remainingOps)
         ) {
           const current = findNode(this.queryClient, discarded.targetId);
           const reverted: DriveNode = current ?? {
@@ -2891,10 +2933,7 @@ export class OpsQueue {
         setNoteLocked(fileId, false);
       }
     } else if (discarded.kind === "rename_file" || discarded.kind === "rename_folder") {
-      const hasOtherRename = outcome.remainingOps.some(
-        (o) => o.kind === discarded.kind && o.targetId === discarded.targetId,
-      );
-      if (!hasOtherRename) {
+      if (!isSuperseded(discarded, outcome.remainingOps)) {
         const current = findNode(this.queryClient, discarded.targetId);
         const reverted: DriveNode = {
           id: discarded.targetId,
@@ -2906,7 +2945,7 @@ export class OpsQueue {
         renameInVaultIndex(this.queryClient, discarded.targetId, reverted.name);
       }
     } else if (discarded.kind === "move_file" || discarded.kind === "move_folder") {
-      if (hasLaterMove(outcome.remainingOps, discarded)) {
+      if (isSuperseded(discarded, outcome.remainingOps)) {
         // The item stays where its later move puts it.
       } else if (discarded.previousParentId !== undefined) {
         const current = findNode(this.queryClient, discarded.targetId);

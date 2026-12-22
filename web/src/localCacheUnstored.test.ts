@@ -282,3 +282,17 @@ async function clearMemory(): Promise<void> {
   const { forgetUnstoredChanges } = await import("./localCache");
   forgetUnstoredChanges();
 }
+
+it("keeps the text of a new note when storage is full", async () => {
+  fillStorage("files", "outbox", "ops");
+  const { opsQueue, dispose } = makeHarness();
+  setOnline(false);
+
+  const created = await opsQueue.createFile({
+    parentId: "root",
+    name: "Today.md",
+    initialContent: "from the template",
+  });
+  expect(await readCachedFile(created.node.id)).toMatchObject({ text: "from the template" });
+  dispose();
+});

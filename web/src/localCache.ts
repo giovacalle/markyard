@@ -783,9 +783,11 @@ export function readCachedFile(
 }
 
 export function writeCachedFile(fileId: string, text: string, revision: string): Promise<void> {
-  return safe(async (db) => {
+  const write = async (db: CacheDb) => {
     await db.files.put({ fileId, text, revision, updatedAt: Date.now() });
-  }, undefined);
+  };
+  // A note not uploaded yet has no other copy to read again.
+  return isLocalId(fileId) ? keep(write) : safe(write, undefined);
 }
 
 /**
@@ -1365,11 +1367,13 @@ function opHasParentId(
 /**
  * Op ids of the queued moves whose item still sits under `folderId` on the backend, where a move
  * or a delete has no effect until its op is sent. `localParents` holds the parents known locally.
+ * `deleteSeq` is the queue position of the folder's delete.
  */
 function queuedMovesOutOf(
   folderId: string,
   ops: readonly PendingOp[],
   localParents: ReadonlyMap<string, string>,
+  deleteSeq = Infinity,
 ): string[] {
   const moves = ops.filter(
     (o): o is Extract<PendingOp, { kind: "move_file" | "move_folder" }> =>
@@ -1410,9 +1414,13 @@ function queuedMovesOutOf(
     }
     return false;
   };
-  // A move with no recorded source could come from anywhere, so it counts too.
+  // A move with no recorded source could come from anywhere, but not from a folder already deleted.
   return moves
-    .filter((o) => o.previousParentId === undefined || isUnderFolder(o.previousParentId))
+    .filter((o) =>
+      o.previousParentId === undefined
+        ? (o.seq ?? 0) < deleteSeq
+        : isUnderFolder(o.previousParentId),
+    )
     .map((o) => o.opId);
 }
 
@@ -1426,7 +1434,25 @@ export function opsHoldingBack(op: PendingOp, ops: readonly PendingOp[]): string
   }
   const recorded = ops.filter((o) => op.waitsForOpIds?.includes(o.opId)).map((o) => o.opId);
   // Worked out again for a delete queued by an earlier version, which recorded nothing.
-  return [...new Set([...recorded, ...queuedMovesOutOf(op.targetId, ops, new Map())])];
+  return [...new Set([...recorded, ...queuedMovesOutOf(op.targetId, ops, new Map(), op.seq)])];
+}
+
+/**
+ * Whether a folder delete in `ops` still holds `name` on the backend, in `parentId` or, when the
+ * parent is unknown, in any folder.
+ */
+export function holdsFolderName(
+  ops: readonly PendingOp[],
+  parentId: string | undefined,
+  name: string,
+): boolean {
+  return ops.some(
+    (o) =>
+      o.kind === "delete_folder" &&
+      o.previousParentId !== undefined &&
+      (parentId === undefined || o.previousParentId === parentId) &&
+      (o.previousNode?.name ?? o.targetName).toLowerCase() === name.toLowerCase(),
+  );
 }
 
 /**
@@ -1612,6 +1638,27 @@ export function enqueueOrCoalesceOp(
           return hit?.seq ?? -1;
         };
 
+        /**
+         * Whether changing the queued `op` in place would make it take a folder name before the
+         * delete that frees it, queued later. The change then needs an op of its own.
+         */
+        const takesNameTooEarly = (op: PendingOp, parentId: string | undefined, name: string) =>
+          op.kind.endsWith("_folder") &&
+          holdsFolderName(
+            all.filter((o) => (o.seq ?? 0) > (op.seq ?? 0)),
+            parentId,
+            name,
+          );
+
+        const cancelOps = async (ops: readonly PendingOp[]): Promise<void> => {
+          for (const op of ops) {
+            if (op.seq !== undefined) {
+              await db.ops.delete(op.seq);
+              cancelledOpIds.push(op.opId);
+            }
+          }
+        };
+
         const addOp = async (opToAdd: PendingOp): Promise<PendingOp> => {
           const { seq: _ignored, ...withoutSeq } = opToAdd;
           const seq = await db.ops.add(withoutSeq as PendingOp);
@@ -1630,7 +1677,20 @@ export function enqueueOrCoalesceOp(
               isMutable(o) &&
               (o.seq ?? 0) > barrier,
           );
-          if (mutableCreate !== undefined && mutableCreate.seq !== undefined) {
+          const mutableRenames = all.filter(
+            (o): o is Extract<PendingOp, { kind: "rename_file" | "rename_folder" }> =>
+              o.kind === incoming.kind &&
+              o.targetId === incoming.targetId &&
+              isMutable(o) &&
+              (o.seq ?? 0) > barrier,
+          );
+          const existing = mutableRenames[mutableRenames.length - 1];
+          if (
+            mutableCreate !== undefined &&
+            mutableCreate.seq !== undefined &&
+            !takesNameTooEarly(mutableCreate, undefined, incoming.name)
+          ) {
+            await cancelOps(mutableRenames);
             const updated: PendingOp =
               mutableCreate.kind === "create_file"
                 ? {
@@ -1653,6 +1713,7 @@ export function enqueueOrCoalesceOp(
                 other.seq !== undefined &&
                 other.seq > mutableCreate.seq &&
                 other.targetId === incoming.targetId &&
+                other.kind !== incoming.kind &&
                 isMutable(other)
               ) {
                 await db.ops.put({ ...other, targetName: incoming.name, updatedAt: now });
@@ -1660,19 +1721,13 @@ export function enqueueOrCoalesceOp(
             }
             activeOp = updated;
           } else {
-            const mutableRenames = all.filter(
-              (o): o is Extract<PendingOp, { kind: "rename_file" | "rename_folder" }> =>
-                o.kind === incoming.kind &&
-                o.targetId === incoming.targetId &&
-                isMutable(o) &&
-                (o.seq ?? 0) > barrier,
-            );
-            const existing = mutableRenames[mutableRenames.length - 1];
             if (existing !== undefined && existing.seq !== undefined) {
               if (incoming.name === existing.previousName) {
                 await db.ops.delete(existing.seq);
                 cancelledOpIds.push(existing.opId);
                 activeOp = null;
+              } else if (takesNameTooEarly(existing, undefined, incoming.name)) {
+                activeOp = await addOp(incoming);
               } else {
                 const updated: PendingOp = {
                   ...existing,
@@ -1709,9 +1764,31 @@ export function enqueueOrCoalesceOp(
               isMutable(o) &&
               (o.seq ?? 0) > barrier,
           );
-          if (mutableCreate !== undefined && mutableCreate.seq !== undefined) {
-            const parentAfter = parentCreatedAfter(all, incoming.parentId, mutableCreate.seq);
-            if (!parentAfter) {
+          const mutableMoves = all.filter(
+            (o): o is Extract<PendingOp, { kind: "move_file" | "move_folder" }> =>
+              o.kind === incoming.kind &&
+              o.targetId === incoming.targetId &&
+              isMutable(o) &&
+              (o.seq ?? 0) > barrier,
+          );
+          const existing = mutableMoves[mutableMoves.length - 1];
+          const parentAfterCreate =
+            mutableCreate?.seq !== undefined &&
+            parentCreatedAfter(all, incoming.parentId, mutableCreate.seq);
+          // A rename kept apart from the create, or a name still held, keeps the move apart too.
+          const createKeepsPlace =
+            mutableCreate !== undefined &&
+            (takesNameTooEarly(mutableCreate, incoming.parentId, incoming.targetName) ||
+              all.some((o) => o.kind === "rename_folder" && o.targetId === incoming.targetId));
+          if (
+            mutableCreate !== undefined &&
+            mutableCreate.seq !== undefined &&
+            (existing === undefined || (!createKeepsPlace && !parentAfterCreate))
+          ) {
+            if (createKeepsPlace) {
+              activeOp = await addOp(incoming);
+            } else if (!parentAfterCreate) {
+              await cancelOps(mutableMoves);
               const updated: PendingOp = {
                 ...mutableCreate,
                 parentId: incoming.parentId,
@@ -1735,14 +1812,6 @@ export function enqueueOrCoalesceOp(
               activeOp = await addOp(incoming);
             }
           } else {
-            const mutableMoves = all.filter(
-              (o): o is Extract<PendingOp, { kind: "move_file" | "move_folder" }> =>
-                o.kind === incoming.kind &&
-                o.targetId === incoming.targetId &&
-                isMutable(o) &&
-                (o.seq ?? 0) > barrier,
-            );
-            const existing = mutableMoves[mutableMoves.length - 1];
             if (existing !== undefined && existing.seq !== undefined) {
               const returnsHome =
                 existing.previousParentId !== undefined &&
@@ -1769,8 +1838,8 @@ export function enqueueOrCoalesceOp(
                   updatedAt: now,
                 };
                 if (
-                  parentAfter &&
-                  all.some((o) => opsHoldingBack(o, all).includes(existing.opId))
+                  takesNameTooEarly(existing, incoming.parentId, incoming.targetName) ||
+                  (parentAfter && all.some((o) => opsHoldingBack(o, all).includes(existing.opId)))
                 ) {
                   // The new folder may reuse the name of the folder whose delete waits for this
                   // move, so the move cannot wait for the new folder: send it, then move again.
