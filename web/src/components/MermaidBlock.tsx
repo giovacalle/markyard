@@ -12,8 +12,16 @@ function useIsDark(): boolean {
   );
 }
 
-export function MermaidBlock({ source }: { source: string }) {
+export function MermaidBlock({
+  source,
+  onContentChange,
+}: {
+  source: string;
+  onContentChange?: () => void;
+}) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const onContentChangeRef = useRef(onContentChange);
+  onContentChangeRef.current = onContentChange;
   const dark = useIsDark();
   const [failed, setFailed] = useState(false);
 
@@ -24,7 +32,19 @@ export function MermaidBlock({ source }: { source: string }) {
     setFailed(false);
     import("../mermaidRender")
       .then((m) => m.renderMermaidInto(host, source, dark))
-      .catch(() => active && setFailed(true));
+      .then(
+        () => {
+          if (active) {
+            onContentChangeRef.current?.();
+          }
+        },
+        () => {
+          if (active) {
+            setFailed(true);
+            onContentChangeRef.current?.();
+          }
+        },
+      );
     return () => {
       active = false;
     };

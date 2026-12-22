@@ -58,7 +58,7 @@ describe("resolveFencePlugin", () => {
 
   it("registers mermaid, query and kanban on their surfaces", () => {
     expect(resolveFencePlugin("Mermaid", "preview")?.language).toBe("mermaid");
-    expect(resolveFencePlugin("mermaid", "live-preview")).toBeUndefined();
+    expect(resolveFencePlugin("mermaid", "live-preview")?.language).toBe("mermaid");
     expect(resolveFencePlugin("QUERY", "live-preview")?.capabilities).toContain("vault-read");
     expect(resolveFencePlugin("Kanban", "preview")?.capabilities).toEqual([
       "source",

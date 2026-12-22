@@ -22,7 +22,7 @@ export interface FencePluginMeta {
 export const BUILT_IN_FENCE_META = {
   mermaid: {
     language: "mermaid",
-    surfaces: ["preview"],
+    surfaces: ["preview", "live-preview"],
     capabilities: ["source"],
   },
   query: {

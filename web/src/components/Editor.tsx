@@ -41,6 +41,7 @@ import { matchCodeLanguage } from "../editorCodeLanguages";
 import { type CompletionSources, pkmCompletions } from "../editorCompletion";
 import { focusMode, typewriterMode } from "../editorModes";
 import { fencePreviews, FenceWidgetRegistry } from "../fencePreviews";
+import { fenceWidgetTheme } from "../fenceWidgetThemes";
 import { folderPathSegments } from "../folderPath";
 import type { Frontmatter } from "../frontmatter";
 import { imagePreviews } from "../imagePreviews";
@@ -63,6 +64,8 @@ import type { AttachmentHelpers } from "../useAttachmentRefs";
 import { getViewPrefs, setViewPref, useViewPrefs } from "../viewPrefs";
 import { noteStem } from "../wikilinks";
 import { AccessoryBar, type AccessoryAction } from "./AccessoryBar";
+import { EditorFenceHost } from "./EditorFenceHost";
+import { resolveFencePlugin } from "./fencePlugins";
 import { IconTooltip } from "./IconTooltip";
 import { QueryBlock, QueryVaultDocumentsProvider } from "./QueryBlock";
 import {
@@ -723,6 +726,7 @@ export function Editor({
           }),
         ),
         fencePreviews(fenceWidgets),
+        fenceWidgetTheme,
         queryPreviewTheme,
         imageEvents,
         MARKDOWN_EDITING,
@@ -1171,10 +1175,9 @@ export function Editor({
       />
       {hasQueryBlocks && (
         <QueryVaultDocumentsProvider enabled={active}>
-          {slots.map((slot) => {
-            switch (slot.language) {
-              case "query":
-                return createPortal(
+          {slots.map((slot) =>
+            slot.language === "query"
+              ? createPortal(
                   <QueryBlock
                     source={slot.source}
                     ordinal={slot.ordinal}
@@ -1187,13 +1190,30 @@ export function Editor({
                   />,
                   slot.dom,
                   String(slot.key),
-                );
-              default:
-                return null;
-            }
-          })}
+                )
+              : null,
+          )}
         </QueryVaultDocumentsProvider>
       )}
+      {slots.map((slot) => {
+        if (slot.language === "query") {
+          return null;
+        }
+        const plugin = resolveFencePlugin(slot.language, "live-preview");
+        if (plugin === undefined) {
+          return null;
+        }
+        return createPortal(
+          <EditorFenceHost
+            key={plugin.key ?? plugin.language}
+            slot={slot}
+            plugin={plugin}
+            onContentChange={onSlotContentChange(slot.dom)}
+          />,
+          slot.dom,
+          String(slot.key),
+        );
+      })}
       <AccessoryBar actions={accessoryActions} />
     </div>
   );

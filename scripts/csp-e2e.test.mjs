@@ -453,4 +453,109 @@ describe("CSP end-to-end check against the built app", () => {
       { extraFiles },
     );
   });
+
+  it("renders a Mermaid diagram live inside the editor shadow root with zero CSP violations", async () => {
+    const extraFiles = {
+      "Diagram.md": [
+        "# Diagram",
+        "",
+        "```mermaid",
+        "graph TD",
+        "  A-->B",
+        "```",
+        "",
+        "After",
+        "",
+      ].join("\n"),
+    };
+
+    await withMockBrowser(
+      async ({ server, page }) => {
+        await page.addInitScript(() => {
+          const violations = [];
+          window.__cspViolations = violations;
+          document.addEventListener("securitypolicyviolation", (event) => {
+            violations.push({
+              violatedDirective: event.violatedDirective,
+              effectiveDirective: event.effectiveDirective,
+              blockedURI: event.blockedURI,
+              sourceFile: event.sourceFile,
+              lineNumber: event.lineNumber,
+              disposition: event.disposition,
+            });
+          });
+        });
+
+        const consoleErrors = [];
+        const pageErrors = [];
+        page.on("console", (msg) => {
+          if (msg.type() === "error") {
+            consoleErrors.push({ text: msg.text(), url: msg.location()?.url ?? "" });
+          }
+        });
+        page.on("pageerror", (err) => {
+          pageErrors.push(err.message);
+        });
+
+        const diagramFileId = resolveFixturePathId(server.fixture, "Diagram.md");
+        assert.ok(diagramFileId, "Expected Diagram.md in mock fixture");
+
+        await page.goto(`${server.baseUrl}/?file=${diagramFileId}`, {
+          waitUntil: "domcontentloaded",
+        });
+
+        const preview = page.getByRole("region", { name: "Preview" });
+        await preview.waitFor({ state: "visible" });
+        const heading = preview.getByRole("heading", { name: "Diagram", exact: true });
+        await heading.waitFor({ state: "visible" });
+
+        // Click the heading to enter the editor with the cursor outside the mermaid fence.
+        await heading.click();
+        const editor = page.getByRole("region", { name: "Editor" });
+        await editor.waitFor({ state: "visible" });
+
+        // Playwright pierces open shadow roots, so .cm-mermaid-widget and its nested SVG are reachable.
+        const collapsedSvg = editor.locator(
+          ".cm-mermaid-widget:not(.cm-mermaid-widget-live) .mermaid-diagram svg",
+        );
+        await collapsedSvg.waitFor({ state: "visible" });
+
+        // Unfold via the Edit button to verify live preview mode as well.
+        await editor.getByRole("button", { name: "Edit mermaid" }).click();
+        const liveSvg = editor.locator(".cm-mermaid-widget-live .mermaid-diagram svg");
+        await liveSvg.waitFor({ state: "visible" });
+
+        await page.evaluate(
+          () =>
+            new Promise((done) => {
+              requestAnimationFrame(() => setTimeout(done, 300));
+            }),
+        );
+
+        const cspViolations = await page.evaluate(() => window.__cspViolations ?? []);
+        const reports = await fetchCspReports(server.baseUrl);
+        assert.deepEqual(
+          reports,
+          [],
+          `Expected zero CSP reports, got: ${JSON.stringify(reports)}`,
+        );
+        assert.deepEqual(
+          cspViolations,
+          [],
+          `Expected zero securitypolicyviolation events, got: ${JSON.stringify(cspViolations)}`,
+        );
+        assert.deepEqual(
+          pageErrors,
+          [],
+          `Expected zero uncaught page errors, got: ${JSON.stringify(pageErrors)}`,
+        );
+        assert.deepEqual(
+          consoleErrors,
+          [],
+          `Expected zero console errors, got: ${JSON.stringify(consoleErrors)}`,
+        );
+      },
+      { extraFiles },
+    );
+  });
 });

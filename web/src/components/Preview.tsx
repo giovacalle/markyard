@@ -49,6 +49,7 @@ import {
   hasFenceWithCapability,
   PreviewNoteContext,
   resolveFencePlugin,
+  useFenceRenderer,
 } from "./fencePlugins";
 import { QueryVaultDocumentsProvider } from "./QueryBlock";
 import { toUserFencePlugin, UserPluginApprovalNotice } from "./UserPluginBlock";
@@ -338,19 +339,7 @@ function FenceHost({
   codeBlock: ReactNode;
 }) {
   const { text, onRewriteNote, latest } = useContext(PreviewNoteContext);
-  const [Renderer, setRenderer] = useState(() => plugin.renderer.loaded);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (Renderer !== null) return;
-    let active = true;
-    plugin.renderer.load().then(
-      (loaded) => active && setRenderer(() => loaded),
-      () => active && setFailed(true),
-    );
-    return () => {
-      active = false;
-    };
-  }, [plugin, Renderer]);
+  const { Renderer, failed } = useFenceRenderer(plugin);
 
   if (Renderer === null) {
     return (

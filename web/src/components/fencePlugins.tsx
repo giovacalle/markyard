@@ -1,4 +1,11 @@
-import { type ComponentType, createContext, type ReactNode, useContext } from "react";
+import {
+  type ComponentType,
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
 import { BUILT_IN_FENCE_META, type FenceCapability, type FenceSurface } from "../fencePluginMeta";
 import { type LazyModule, lazyModule, loadedModule } from "../lazyModule";
 import { MermaidBlock } from "./MermaidBlock";
@@ -17,6 +24,8 @@ export interface FencePluginProps {
    * byte-exactly; `source` is then the exact raw body. Returns false when the proposal is stale.
    */
   rewrite?: (nextSource: string) => boolean;
+  /** Called once asynchronous or variable-height content settles so the host can re-measure. */
+  onContentChange?: () => void;
 }
 
 export interface FencePlugin {
@@ -36,6 +45,27 @@ export function FencePluginError({ message }: { message: string }) {
       <p>{message}</p>
     </div>
   );
+}
+
+/** Loads a fence plugin's lazy renderer component, tracking load failure for fallback UI. */
+export function useFenceRenderer(plugin: FencePlugin): {
+  Renderer: ComponentType<FencePluginProps> | null;
+  failed: boolean;
+} {
+  const [Renderer, setRenderer] = useState(() => plugin.renderer.loaded);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (Renderer !== null) return;
+    let active = true;
+    plugin.renderer.load().then(
+      (loaded) => active && setRenderer(() => loaded),
+      () => active && setFailed(true),
+    );
+    return () => {
+      active = false;
+    };
+  }, [plugin, Renderer]);
+  return { Renderer, failed };
 }
 
 /** The note a Preview renders, shared by the host and the built-in plugins. */
