@@ -46,14 +46,18 @@ const isApiPath = (pathname) => pathname === "/api" || pathname.startsWith("/api
  *   distDir: string,
  *   env: Readonly<Record<string, unknown>>,
  *   fetch?: (request: Request) => Promise<Response>,
+ *   resolve?: typeof import("node:dns").lookup,
  *   entropy?: unknown,
  *   google?: unknown,
  * }} options
  * @returns {(request: Request) => Promise<Response>}
  */
-export const createHost = ({ distDir, env, fetch: upstreamFetch, entropy, google }) => {
+export const createHost = ({ distDir, env, fetch: upstreamFetch, resolve, entropy, google }) => {
   const bff = makeFetch({
-    fetch: upstreamFetch ?? createGuardedFetch(),
+    fetch: upstreamFetch ?? createGuardedFetch({ resolve }),
+    // `S3_ENDPOINT` is the operator's choice and may be private (MinIO on the Docker network), so
+    // only the object store skips the guard.
+    storageFetch: upstreamFetch ?? ((request) => fetch(request)),
     entropy: entropy ?? systemEntropy,
     google,
     // The socket peer (srvx `request.ip`), never a client-supplied `CF-Connecting-IP`.

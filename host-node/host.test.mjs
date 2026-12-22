@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 
 import {
+  EMAIL,
   FAKE_GOOGLE,
   FakeGoogle,
   NOW,
@@ -16,7 +17,9 @@ import {
   RANDOM,
   codeEnv,
   json,
+  oidcCookieHeader,
   on,
+  s3Env,
   signedInCookie,
   testEnv,
 } from "../bff/test/support/harness.ts";
@@ -221,6 +224,71 @@ describe("createHost client address", () => {
       await codeServer?.close(true);
       rmSync(parent, { recursive: true, force: true });
     }
+  });
+});
+
+describe("createHost outbound fetch (#221)", () => {
+  const hits = [];
+  const { parent, dir } = makeDist();
+  let s3;
+  let endpoint;
+  before(async () => {
+    s3 = createServer((req, res) => {
+      hits.push(req.url);
+      res.setHeader("content-type", "application/xml");
+      res.end("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
+    });
+    await new Promise((r) => s3.listen(0, "127.0.0.1", r));
+    endpoint = `http://127.0.0.1:${s3.address().port}`;
+  });
+  after(async () => {
+    s3.closeAllConnections();
+    await new Promise((r) => s3.close(r));
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  it("reaches an operator S3 endpoint on a private address", async () => {
+    hits.length = 0;
+    const host = createHost({
+      distDir: dir,
+      env: bffEnvFrom(s3Env({ S3_ENDPOINT: endpoint })),
+      entropy,
+    });
+    const res = await host(
+      new Request("http://host.test/api/folders/root/children", {
+        headers: { cookie: await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 }) },
+      }),
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { nodes: [] });
+    assert.equal(hits.length, 1);
+    assert.match(hits[0], /^\/notes-bucket\/?\?/);
+  });
+
+  it("still refuses a link preview whose name resolves to the S3 address", async () => {
+    // `localhost.example` names the S3 server; the BFF's URL check passes it, the guard must not.
+    hits.length = 0;
+    const calls = [];
+    const host = createHost({
+      distDir: dir,
+      env: bffEnvFrom(s3Env({ S3_ENDPOINT: endpoint })),
+      entropy,
+      resolve: (name, _options, callback) => {
+        calls.push(name);
+        callback(null, [{ address: "127.0.0.1", family: 4 }]);
+      },
+    });
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    for (const path of ["/api/link-preview", "/api/link-preview/image"]) {
+      const res = await host(
+        new Request(`http://host.test${path}?url=${encodeURIComponent("http://localhost.example/")}`, {
+          headers: { cookie },
+        }),
+      );
+      assert.equal(res.status, 502, path);
+    }
+    assert.deepEqual(calls, ["localhost.example", "localhost.example"]);
+    assert.deepEqual(hits, []);
   });
 });
 

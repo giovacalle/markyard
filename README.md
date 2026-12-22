@@ -84,6 +84,8 @@ Any other value fails with `Server misconfigured: invalid VAULT_BACKEND`. For S3
 
 The store must honour conditional writes (`If-Match` on saves, `If-None-Match: *` on creates). Choosing a vault runs a probe first, and a store that ignores or rejects those headers (such as Garage or Backblaze B2) is refused rather than risking silent overwrites.
 
+On the Docker host, `S3_ENDPOINT` may be a private address, such as a MinIO container on the same network. Link previews still cannot reach private addresses.
+
 The BFF reports what the backend supports in `GET /api/session`, and the web app degrades to match. On S3:
 
 - **No version history**: the button and palette command are hidden.

@@ -72,6 +72,15 @@ export class Upstream extends Context.Service<
   { readonly send: (request: Request) => Effect.Effect<Response, UpstreamUnreachable> }
 >()("@markyard/bff/Upstream") {}
 
+/**
+ * Outbound HTTP to the object store whose endpoint the operator configured. Kept apart from
+ * `Upstream` because the Node host guards `Upstream` against private addresses (previewed links
+ * come from users), while a self-hosted store often lives on one.
+ */
+export class StorageUpstream extends Context.Service<StorageUpstream, Upstream["Service"]>()(
+  "@markyard/bff/StorageUpstream",
+) {}
+
 /** AES-256-GCM cookie sealing with the configured keys (the highest version seals). */
 export class CookieSealer extends Context.Service<
   CookieSealer,
@@ -357,6 +366,7 @@ export type RequestServices =
   | AppConfig
   | Entropy
   | Upstream
+  | StorageUpstream
   | CookieSealer
   | ResponseSink
   | StateStore

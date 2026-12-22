@@ -8,10 +8,11 @@ import type { VaultBackend } from "../application/config.ts";
 import { readAtMost } from "../application/files.ts";
 import {
   AppConfig,
+  StorageUpstream,
+  Upstream,
   VaultStore,
   type Entropy,
   type ResponseSink,
-  type Upstream,
   type VaultStoreService,
 } from "../application/ports.ts";
 import { requireVaultRoot } from "../application/vaultRoot.ts";
@@ -133,14 +134,22 @@ export const vaultBackendInfo: Effect.Effect<
 
 const selectVaultStore = (
   session: AnySession,
-): Effect.Effect<VaultStoreService, never, AppConfig | Upstream | Entropy | ResponseSink> =>
+): Effect.Effect<
+  VaultStoreService,
+  never,
+  AppConfig | Upstream | StorageUpstream | Entropy | ResponseSink
+> =>
   Effect.gen(function* () {
     const config = yield* AppConfig;
     switch (config.vaultBackend) {
       case "drive":
         return yield* driveVaultStore(accessTokenOf(session));
       case "s3":
-        return yield* s3VaultStore(config.s3!, session.email);
+        return yield* Effect.provideServiceEffect(
+          s3VaultStore(config.s3!, session.email),
+          Upstream,
+          StorageUpstream,
+        );
     }
   });
 

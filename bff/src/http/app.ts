@@ -27,6 +27,7 @@ import {
   OidcCache,
   ResponseSink,
   StateStore,
+  StorageUpstream,
   Upstream,
   WorkerEnv,
   type StateStoreService,
@@ -183,6 +184,8 @@ const applySink = (response: Response, recorded: Recorded): Response => {
 export interface Deps {
   /** Outbound `fetch` (the Workers global in production, a fake in tests). */
   readonly fetch: FetchFn;
+  /** Reaches the operator's S3 endpoint; defaults to `fetch`. Never used for user-supplied URLs. */
+  readonly storageFetch?: FetchFn;
   readonly entropy: Entropy["Service"];
   readonly google?: GoogleUrls;
   /** Test seam overriding the derived identity mode for OIDC route tests. */
@@ -215,6 +218,7 @@ type Prepared =
 export const makeFetch = (deps: Deps) => {
   const cache = new WeakMap<Env, Prepared>();
   const upstream = fetchUpstream(deps.fetch);
+  const storageUpstream = fetchUpstream(deps.storageFetch ?? deps.fetch);
   const google = deps.google ?? productionGoogleUrls;
   const oidcCache = makeOidcCache();
   const clientIp = deps.clientIp ?? cfConnectingIp;
@@ -263,6 +267,7 @@ export const makeFetch = (deps: Deps) => {
       Context.add(AppConfig, prepared.config),
       Context.add(Entropy, deps.entropy),
       Context.add(Upstream, upstream),
+      Context.add(StorageUpstream, storageUpstream),
       Context.add(CookieSealer, await prepared.sealer),
       Context.add(ResponseSink, makeSink(recorded)),
       Context.add(StateStore, prepared.stateStore),
