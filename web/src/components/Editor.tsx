@@ -47,6 +47,7 @@ import { folderPathSegments } from "../folderPath";
 import type { Frontmatter } from "../frontmatter";
 import { imagePreviews } from "../imagePreviews";
 import { dragHasFiles, imageFiles, imagePlaceholders, insertImages, stem } from "../imageUploads";
+import { livePreview } from "../livePreview";
 import {
   continueListItem,
   indentListItem,
@@ -760,6 +761,7 @@ export function Editor({
         syntaxHighlighting(MARKDOWN_HIGHLIGHT),
         syntaxHighlighting(CODE_HIGHLIGHT),
         syntaxHighlighting(YAML_HIGHLIGHT),
+        livePreview(),
         history(),
         imagePlaceholders,
         imagePreviewsRef.current.of(

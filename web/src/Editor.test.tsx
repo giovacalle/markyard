@@ -149,6 +149,29 @@ describe("Editor", () => {
     expect(view.state.doc.toString()).toBe("| a | b |\n| --- | --- |\n| 1 | 2 |");
     expect(onChange).toHaveBeenCalledTimes(1);
   });
+
+  it("conceals markup in the mounted Editor", () => {
+    const doc = "# Heading\n\nSome **bold** text\n\n> Quoted\n\n---\n\nTail";
+    const { view } = mountEditor(doc);
+    act(() => {
+      forceParsing(view, view.state.doc.length, 5_000);
+      view.dispatch({ selection: { anchor: doc.indexOf("Tail") } });
+    });
+
+    const lines = Array.from(view.contentDOM.querySelectorAll(".cm-line"));
+    expect(lines[0]).toHaveClass("cm-md-heading", "cm-md-h1");
+    expect(lines[0].textContent).toBe("Heading");
+    expect(lines[2].textContent).toBe("Some bold text");
+    expect(lines[4]).toHaveClass("cm-md-blockquote");
+    expect(lines[4].textContent).toBe("Quoted");
+    expect(view.contentDOM.querySelector("hr.cm-md-hr")).not.toBeNull();
+
+    // Moving the cursor into the heading reveals its `# ` syntax.
+    act(() => {
+      view.dispatch({ selection: { anchor: doc.indexOf("Heading") } });
+    });
+    expect(view.contentDOM.querySelectorAll(".cm-line")[0].textContent).toBe("# Heading");
+  });
 });
 
 describe("Editor focus and typewriter modes", () => {
