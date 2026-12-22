@@ -212,7 +212,9 @@ describe("Editor live links", () => {
 
     expect(within(view.dom).queryAllByRole("link")).toEqual([]);
     expect(shadow.querySelector(".cm-md-link")).toBeNull();
-    expect(shadow.querySelectorAll(".cm-line")[1].textContent).toBe("See [^1]");
+    expect(
+      shadow.querySelectorAll(".cm-line")[1].querySelector("sup.cm-md-footnote-ref")?.textContent,
+    ).toBe("1");
     expect(
       shadow.querySelectorAll(".cm-line")[2].querySelector(".cm-md-callout-title")?.textContent,
     ).toBe("Info");
