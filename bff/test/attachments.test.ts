@@ -24,6 +24,7 @@ import {
   send,
   setCookies,
   signedInCookie,
+  droppedAfter,
   streamOf,
   text,
   unreachable,
@@ -605,6 +606,17 @@ describe("POST /api/attachments", () => {
     expect(googleLarge.calls).toHaveLength(0);
     // Reading stopped right after the cap: 10 MiB / 64 KiB = 160 chunks, plus the one over it.
     expect(pulled).toBeLessThanOrEqual(162);
+  });
+
+  it("an_upload_whose_body_is_cut_off_is_502_and_never_reaches_drive", async () => {
+    const google = fake();
+    const res = await send(
+      await postImage(droppedAfter(bytes("GIF8")), { "content-type": "image/gif" }),
+      { google },
+    );
+    expect(res.status).toBe(502);
+    expect((await jsonBody(res))["code"]).toBe("upstream_error");
+    expect(google.calls).toHaveLength(0);
   });
 
   it("streams_a_body_with_content_length_to_drive_without_reading_it_first", async () => {

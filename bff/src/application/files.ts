@@ -1,6 +1,7 @@
 // File use cases (port of Rust `core/src/files.rs`): read and save a file's bytes, rename a
 // Markdown file, move a file to the trash. Each one runs after `signedIn` gave the access token.
 
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 
 import {
@@ -21,6 +22,7 @@ import {
   notFound,
   preconditionRequired,
   tooLarge,
+  uploadInterrupted,
   type NotFound,
   type PreconditionRequired,
   type TooLarge,
@@ -67,35 +69,47 @@ export interface SaveBody {
   readonly contentLength: number | undefined;
 }
 
+/** A body stream failed before its end, such as on a dropped connection. */
+export class BodyInterrupted extends Data.TaggedError("BodyInterrupted")<{
+  readonly cause: unknown;
+}> {}
+
 /**
  * Reads at most `max + 1` bytes of `stream`: the bytes, or `undefined` when there are more than
- * `max` (the rest is cancelled).
+ * `max` (the rest is cancelled). Each caller maps `BodyInterrupted` to its own answer.
  */
 export const readAtMost = (
   stream: ReadableStream<Uint8Array>,
   max: number,
-): Effect.Effect<Uint8Array | undefined> =>
-  Effect.promise(async () => {
-    const reader = stream.getReader();
-    const chunks: Array<Uint8Array> = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > max) {
-        await reader.cancel();
-        return undefined;
+): Effect.Effect<Uint8Array | undefined, BodyInterrupted> =>
+  Effect.tryPromise({
+    try: async () => {
+      const reader = stream.getReader();
+      try {
+        const chunks: Array<Uint8Array> = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.length;
+          if (total > max) {
+            await reader.cancel().catch(() => undefined);
+            return undefined;
+          }
+          chunks.push(value);
+        }
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return out;
+      } finally {
+        reader.releaseLock();
       }
-      chunks.push(value);
-    }
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return out;
+    },
+    catch: (cause) => new BodyInterrupted({ cause }),
   });
 
 /**
@@ -126,7 +140,9 @@ export const saveContent = (
           : { stream: body.stream, length: body.contentLength };
     } else {
       const bytes =
-        body.stream === null ? new Uint8Array(0) : yield* readAtMost(body.stream, MAX_FILE_BYTES);
+        body.stream === null
+          ? new Uint8Array(0)
+          : yield* readAtMost(body.stream, MAX_FILE_BYTES).pipe(Effect.mapError(uploadInterrupted));
       if (bytes === undefined) return yield* Effect.fail(tooLarge());
       upload = bytes;
     }

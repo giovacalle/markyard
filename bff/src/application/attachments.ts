@@ -42,6 +42,7 @@ import {
   notFound,
   notImplemented,
   tooLarge,
+  uploadInterrupted,
   type Conflict,
   type Forbidden,
   type InvalidRequest,
@@ -211,7 +212,9 @@ export const uploadAttachment = (
       const bytes =
         body.stream === null
           ? new Uint8Array(0)
-          : yield* readAtMost(body.stream, MAX_ATTACHMENT_BYTES);
+          : yield* readAtMost(body.stream, MAX_ATTACHMENT_BYTES).pipe(
+              Effect.mapError(uploadInterrupted),
+            );
       if (bytes === undefined) return yield* Effect.fail(tooLarge());
       if (bytes.length === 0) return yield* Effect.fail(invalidRequest(EMPTY_IMAGE));
       upload = bytes;
@@ -500,7 +503,9 @@ export const exportAttachmentTags = (
       existingEtag = rev.etag;
       const stream = yield* store.openFile(existing.id);
       const bytes =
-        stream === null ? new Uint8Array(0) : yield* readAtMost(stream, MAX_SIDECAR_BYTES);
+        stream === null
+          ? new Uint8Array(0)
+          : yield* readAtMost(stream, MAX_SIDECAR_BYTES).pipe(Effect.mapError(driveUnreachable));
       if (bytes === undefined) {
         return yield* Effect.fail(
           invalidRequest(`${ATTACHMENT_SIDECAR_NAME} exceeds 4 MiB and was not modified.`),

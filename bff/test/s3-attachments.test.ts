@@ -8,6 +8,7 @@ import { MAX_ATTACHMENT_BYTES } from "../src/domain/attachments.ts";
 import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
 import {
+  droppedAfter,
   EMAIL,
   get,
   NOW,
@@ -748,6 +749,45 @@ describe("S3 attachment sidecar, tags, listing and rename/move (#117)", () => {
       tags: [],
       createdTime: new Date(NOW * 1000).toISOString(),
     });
+  });
+
+  it("answers_502_when_a_listing_is_cut_off_and_201_when_only_the_sidecar_read_is", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`${PREFIX}/Vault/`, "");
+    await s3.seed(`${PREFIX}/Vault/_attachments/`, "");
+    await s3.seed(sidecarKey("Vault/_attachments"), "{}", { contentType: "application/json" });
+    const cookie = await vaultCookie();
+    /** The bucket, with the body of the answers `isCut` picks dropped after a few bytes. */
+    const cutting = (isCut: (url: URL) => boolean) => ({
+      fetch: async (req: Request): Promise<Response> => {
+        const answer = await s3.fetch(req);
+        return req.method === "GET" && isCut(new URL(req.url))
+          ? new Response(droppedAfter(utf8("<List")), answer)
+          : answer;
+      },
+    });
+
+    const listing = await send(
+      get(`/api/folders/${pathId("Vault")}/children`, { cookie }),
+      s3Opts(cutting((url) => url.searchParams.has("list-type"))),
+    );
+    expect(listing.status).toBe(502);
+    expect(await listing.json()).toMatchObject({ code: "upstream_error" });
+
+    const upload = await send(
+      request("POST", "/api/attachments", {
+        cookie,
+        headers: {
+          "content-type": "image/png",
+          "content-length": String(PNG.length),
+          "x-filename": "shot.png",
+        },
+        body: PNG,
+      }),
+      s3Opts(cutting((url) => url.pathname.endsWith(".json"))),
+    );
+    expect(upload.status).toBe(201);
+    expect(s3.objects.has(`${PREFIX}/Vault/_attachments/shot.png`)).toBe(true);
   });
 
   it("moves_sidecar_entries_on_rename_and_cross_folder_move", async () => {

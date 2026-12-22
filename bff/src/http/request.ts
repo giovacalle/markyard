@@ -51,9 +51,7 @@ export const readBodyBytes = (
       return Effect.succeed(undefined);
     }
     if (request.body === null) return Effect.succeed(new Uint8Array());
-    return Effect.tryPromise(() => Effect.runPromise(readAtMost(request.body!, maxBytes))).pipe(
-      Effect.orElseSucceed(() => new Uint8Array()),
-    );
+    return readAtMost(request.body, maxBytes).pipe(Effect.orElseSucceed(() => new Uint8Array()));
   });
 
 /**
