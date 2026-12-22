@@ -559,7 +559,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
     });
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "A" })).toBeInTheDocument();
+      const queryResults = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(queryResults).getByRole("checkbox", { name: "A" })).toBeInTheDocument();
     });
 
     // Type frontmatter YAML at body start while in Visual mode and advance the live-draft debounce
@@ -573,7 +574,8 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     });
     vi.useRealTimers();
 
-    fireEvent.click(within(view.dom).getByRole("checkbox", { name: "A" }));
+    const queryResults = within(view.dom).getByRole("region", { name: "Query results" });
+    fireEvent.click(within(queryResults).getByRole("checkbox", { name: "A" }));
 
     const expected = "---\ntitle: x\n---\n- [x] A\n\n```query\ntype: tasks\n```\n";
     await waitFor(() => expect(saved).toEqual([expected]));

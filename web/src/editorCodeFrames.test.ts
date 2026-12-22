@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { history } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
@@ -186,5 +188,74 @@ describe("editorCodeFrames", () => {
       "Body",
       "",
     ]);
+  });
+
+  it("keeps code-frame header text and dark --cm-muted at >= 4.5:1 WCAG AA contrast", () => {
+    const css = readFileSync(path.resolve(import.meta.dirname, "index.css"), "utf8");
+    const codeFramesSource = readFileSync(
+      path.resolve(import.meta.dirname, "editorCodeFrames.ts"),
+      "utf8",
+    );
+
+    const extractBlock = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+      if (match === null) {
+        throw new Error(`CSS block not found for selector: ${selector}`);
+      }
+      return match[1];
+    };
+
+    const readHexVar = (block: string, name: string): string => {
+      const match = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`).exec(block);
+      if (match === null) {
+        throw new Error(`Hex variable ${name} not found`);
+      }
+      return match[1].toLowerCase();
+    };
+
+    const relativeLuminance = (hex: string): number => {
+      const channels = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map((byte) => {
+        const s = Number.parseInt(byte, 16) / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    };
+
+    const contrastRatio = (fg: string, bg: string): number => {
+      const l1 = relativeLuminance(fg);
+      const l2 = relativeLuminance(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const headerColorMatch =
+      /"\.cm-md-codeblock-header":\s*\{[^}]*color:\s*"var\((--cm-[a-z-]+),\s*(#[0-9a-fA-F]{6})\)"/.exec(
+        codeFramesSource,
+      );
+    expect(headerColorMatch).not.toBeNull();
+    const headerVar = headerColorMatch![1];
+    const headerFallback = headerColorMatch![2].toLowerCase();
+
+    const lightBlock = extractBlock(":root");
+    const darkBlock = extractBlock(":root.dark");
+
+    const lightCodeBg = readHexVar(lightBlock, "--cm-code-bg");
+    const darkCodeBg = readHexVar(darkBlock, "--cm-code-bg");
+    const lightHeaderFg = readHexVar(lightBlock, headerVar);
+    const darkHeaderFg = readHexVar(darkBlock, headerVar);
+    const darkMuted = readHexVar(darkBlock, "--cm-muted");
+
+    // Light and dark code-frame header text against --cm-code-bg.
+    expect(lightHeaderFg).toBe("#525252");
+    expect(headerFallback).toBe("#525252");
+    expect(contrastRatio(lightHeaderFg, lightCodeBg)).toBeGreaterThanOrEqual(4.5);
+
+    expect(darkHeaderFg).toBe("#a3a3a3");
+    expect(contrastRatio(darkHeaderFg, darkCodeBg)).toBeGreaterThanOrEqual(4.5);
+
+    // Dark --cm-muted against dark --cm-code-bg (#262626) and dark page background (neutral-950 #0a0a0a).
+    expect(darkMuted).toBe("#a3a3a3");
+    expect(contrastRatio(darkMuted, darkCodeBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(darkMuted, "#0a0a0a")).toBeGreaterThanOrEqual(4.5);
   });
 });

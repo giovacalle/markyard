@@ -14,7 +14,7 @@ type SvgElementSpec =
   | { readonly tag: "circle"; readonly cx: string; readonly cy: string; readonly r: string }
   | { readonly tag: "path"; readonly d: string };
 
-// Exact icon geometry shared with `CALLOUT_ICONS` in `Preview.tsx` (`components/icons.tsx`).
+// Exact icon geometry shared with `components/icons.tsx`.
 const CALLOUT_ICON_SHAPES: Record<CalloutType, readonly SvgElementSpec[]> = {
   note: [
     { tag: "circle", cx: "12", cy: "12", r: "9" },

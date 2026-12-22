@@ -264,4 +264,39 @@ describe("editorTasks", () => {
     expect(lineTexts(view)[2]).toBe("- [x] root task");
     expect(view.contentDOM.querySelectorAll(".cm-md-bullet")).toHaveLength(1);
   });
+
+  it("names each checkbox from its stripped first-line task text, updates on edit, and falls back when empty", () => {
+    const doc = [
+      "Tail",
+      "- [ ] Ship **feature**",
+      "- [ ] Review [docs](https://example.com) and `code` ~~old~~ ![pic](a.png)",
+      "- [ ] Read [[Spec|the spec]] and [[Notes]]",
+      "- [ ] Keep trailing #",
+      "- [ ] First line",
+      "  continuation line",
+      "- [ ] ",
+      "- [ ] ****",
+    ].join("\n");
+    const view = mountView(doc, 0);
+
+    const boxes = checkboxes(view);
+    expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual([
+      "Ship feature",
+      "Review docs and code old pic",
+      "Read the spec and Notes",
+      "Keep trailing #",
+      "First line",
+      "Toggle task",
+      "Toggle task",
+    ]);
+
+    // Editing the task text updates the existing checkbox's accessible name in place.
+    const firstBox = boxes[0];
+    const from = doc.indexOf("Ship **feature**");
+    view.dispatch({
+      changes: { from, to: from + "Ship **feature**".length, insert: "Deploy `release`" },
+    });
+    expect(checkboxes(view)[0]).toBe(firstBox);
+    expect(firstBox.getAttribute("aria-label")).toBe("Deploy release");
+  });
 });

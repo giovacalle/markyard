@@ -153,7 +153,7 @@ const EDITOR_CODE_FRAMES_THEME = EditorView.theme({
       'var(--markyard-font-ui, var(--default-font-family, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif))',
     fontSize: "0.75rem",
     lineHeight: "1.5",
-    color: "var(--cm-muted, #737373)",
+    color: "var(--cm-quote, #525252)",
   },
   ".cm-md-codeblock-language": {
     fontFamily:

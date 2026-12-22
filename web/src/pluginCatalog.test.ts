@@ -255,8 +255,9 @@ describe("pluginCatalog", () => {
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
       expect(parsed.manifest.surfaces).toEqual(["preview", "live-preview"]);
-      expect(parsed.warnings).toHaveLength(1);
-      expect(parsed.warnings[0]).toMatch(/live-preview/);
+      expect(parsed.warnings).toEqual([
+        "Surface “live-preview” is ignored; approved plugins render in the editor.",
+      ]);
     });
   });
 

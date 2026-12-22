@@ -132,7 +132,7 @@ export function subscribeOpenPluginSettings(listener: () => void): () => void {
   return () => openPluginSettingsListeners.delete(listener);
 }
 
-/** Requests opening Settings directly on the Plugins section (e.g. from Preview notices). */
+/** Requests opening Settings directly on the Plugins section (e.g. from plugin approval notices). */
 export function requestOpenPluginSettings(): void {
   for (const listener of openPluginSettingsListeners) {
     listener();

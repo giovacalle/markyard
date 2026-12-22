@@ -101,7 +101,7 @@ function walk(node: MdNode): void {
 }
 
 /**
- * Turns `[[Target#Heading|Alias]]` in text into `wikilink` elements (rendered by Preview). Code
+ * Turns `[[Target#Heading|Alias]]` in text into `wikilink` elements (rendered by `InlineMarkdown`). Code
  * spans and fenced blocks are separate nodes, so links inside them stay literal.
  */
 export function remarkWikilinks() {

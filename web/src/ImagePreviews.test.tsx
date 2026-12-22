@@ -288,7 +288,7 @@ describe("editor image previews", () => {
     expect(previews(root)).toEqual([["/api/files/img-1/blob", "Beach"]]);
   });
 
-  it("resolves relative, spaced, percent, and titled refs identically to Preview", () => {
+  it("resolves relative, spaced, percent, and titled attachment refs", () => {
     const T = "2026-11-20T10:00:00.000Z";
     const index = {
       rootId: "root",

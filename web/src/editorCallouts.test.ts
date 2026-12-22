@@ -70,7 +70,7 @@ describe("parseCalloutMarker", () => {
     expect(parseCalloutMarker("Plain quote")).toBeNull();
   });
 
-  it("handles folded markers identically to Preview remarkCallouts", () => {
+  it("handles folded markers in remarkCallouts", () => {
     expect(parseCalloutMarker("[!note]-")).toEqual({ type: "note", title: "-", length: 8 });
     expect(parseCalloutMarker("[!note]+")).toEqual({ type: "note", title: "+", length: 8 });
     expect(parseCalloutMarker("[!note]- Details")).toEqual({
@@ -196,7 +196,7 @@ describe("editorCallouts", () => {
     expect(lines[3].textContent).toBe("Body");
   });
 
-  it("handles folded callout markers the same way as Preview", () => {
+  it("handles folded callout markers", () => {
     const doc = "> [!note]-\n> Folded body\n\n> [!tip]+ Expanded title\n> More\n\nTail";
     const view = mountView(doc, doc.indexOf("Tail"));
 

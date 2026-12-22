@@ -5,9 +5,18 @@
 // `EditorState.readOnly`.
 import type { Extension } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
+import { stripInlineMarkdown } from "./commandSearch";
 import { type ConcealRule, concealRules } from "./concealMarkup";
 
 const TASK_PREFIX = /^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?\[([ xX])\]/;
+const DEFAULT_TASK_LABEL = "Toggle task";
+
+function taskLabel(raw: string): string {
+  const plain = stripInlineMarkdown(
+    raw.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1"),
+  );
+  return plain.length > 0 ? plain : DEFAULT_TASK_LABEL;
+}
 
 function taskCharAtWidget(
   view: EditorView,
@@ -37,19 +46,24 @@ class CheckboxWidget extends WidgetType {
   constructor(
     readonly checked: boolean,
     readonly readOnly: boolean,
+    readonly label: string,
   ) {
     super();
   }
 
   eq(other: CheckboxWidget): boolean {
-    return other.checked === this.checked && other.readOnly === this.readOnly;
+    return (
+      other.checked === this.checked &&
+      other.readOnly === this.readOnly &&
+      other.label === this.label
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.className = "cm-md-task";
-    input.setAttribute("aria-label", "Toggle task");
+    input.setAttribute("aria-label", this.label);
     input.checked = this.checked;
     input.disabled = this.readOnly;
     input.addEventListener("change", () => {
@@ -78,6 +92,7 @@ class CheckboxWidget extends WidgetType {
     }
     dom.checked = this.checked;
     dom.disabled = this.readOnly;
+    dom.setAttribute("aria-label", this.label);
     return true;
   }
 
@@ -97,19 +112,21 @@ const taskCheckboxRule: ConcealRule = {
     if (markerText[0] !== "[" || markerText[2] !== "]") {
       return;
     }
+    const markerLine = ctx.state.doc.lineAt(marker.to);
     const listItem = node.parent?.name === "ListItem" ? node.parent : null;
     const listMark = listItem?.getChild("ListMark") ?? null;
     const sameLine =
       listMark !== null &&
       listMark.to <= marker.from &&
-      ctx.state.doc.lineAt(listMark.from).number === ctx.state.doc.lineAt(marker.to).number;
+      ctx.state.doc.lineAt(listMark.from).number === markerLine.number;
     const replaceFrom = sameLine ? listMark.from : marker.from;
     const replaceTo = marker.to;
     if (ctx.touched(replaceFrom, replaceTo)) {
       return;
     }
     const checked = markerText[1] === "x" || markerText[1] === "X";
-    ctx.replace(replaceFrom, replaceTo, new CheckboxWidget(checked, ctx.state.readOnly));
+    const label = taskLabel(ctx.state.sliceDoc(marker.to, markerLine.to));
+    ctx.replace(replaceFrom, replaceTo, new CheckboxWidget(checked, ctx.state.readOnly, label));
   },
 };
 

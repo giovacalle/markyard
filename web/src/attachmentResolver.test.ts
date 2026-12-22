@@ -246,7 +246,7 @@ describe("resolveAttachmentRef", () => {
       expected: { status: "resolved", id: "img-spaced", src: "/api/files/img-spaced/blob" },
     },
     {
-      name: "percent-encoded spaced ref (Preview normalized form)",
+      name: "percent-encoded spaced ref (normalized URL form)",
       ref: "../_attachments/my%20shot.png",
       noteDir: ["Notes"],
       expected: { status: "resolved", id: "img-spaced", src: "/api/files/img-spaced/blob" },
@@ -258,7 +258,7 @@ describe("resolveAttachmentRef", () => {
       expected: { status: "resolved", id: "img-pct", src: "/api/files/img-pct/blob" },
     },
     {
-      name: "percent-encoded % in filename (Preview normalized form)",
+      name: "percent-encoded % in filename (normalized URL form)",
       ref: "../_attachments/100%25.png",
       noteDir: ["Notes"],
       expected: { status: "resolved", id: "img-pct", src: "/api/files/img-pct/blob" },

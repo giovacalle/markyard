@@ -326,7 +326,7 @@ describe("edit and save", () => {
     expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
 
     // Prefix first line as Heading 1.
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Heading 1" }));
+    fireEvent.click(within(toolbar).getByRole("button", { name: "H1 Heading 1" }));
     expect(view.state.doc.toString()).toBe("# **hello** world\nitem");
 
     // Turn second line into a task list item.

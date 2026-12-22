@@ -44,7 +44,7 @@ export interface FenceWidgetSlot {
    */
   readonly body: string | null;
   readonly mode: FenceWidgetMode;
-  /** 1-based position among this plugin's fences, in document order (matches Preview). */
+  /** 1-based position among this plugin's fences, in document order. */
   readonly ordinal: number;
 }
 
@@ -533,7 +533,7 @@ function buildDecorations(state: EditorState): DecorationSet {
   }
   const registry = state.facet(fenceWidgetRegistry);
   const ranges: Range<Decoration>[] = [];
-  // Each plugin's fences are visited in document order, matching Preview's numbering.
+  // Each plugin's fences are visited in document order.
   const ordinals = new Map<string, number>();
 
   syntaxTree(state).iterate({
@@ -558,7 +558,7 @@ function buildDecorations(state: EditorState): DecorationSet {
         return false;
       }
       const { language, rewritesOwnFence } = resolved;
-      // Preview also numbers a fence that its blockquote or list closes, so count before skipping.
+      // Also number a fence that its blockquote or list closes, so count before skipping.
       const ordinal = (ordinals.get(language) ?? 0) + 1;
       ordinals.set(language, ordinal);
       const marks = node.getChildren("CodeMark");

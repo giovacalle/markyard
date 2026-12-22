@@ -507,7 +507,7 @@ describe("Command Palette (Cmd+K)", () => {
     expect(posts).toEqual([{ name: expectedToday, content: expectedTodayContent }]);
   });
 
-  it("jumps to headings via # mode in both Preview and Editor without leaving Editor mode", async () => {
+  it("jumps to headings via # mode in the editor", async () => {
     history.replaceState(null, "", "/?file=a-id");
     const longMd = [
       "# Top Title",
@@ -545,7 +545,7 @@ describe("Command Palette (Cmd+K)", () => {
       const preview = await screen.findByRole("region", { name: "Editor" });
       await findNoteHeading(preview, "Top Title");
 
-      // In Preview mode, `#` lists headings and scrolls the chosen heading into view.
+      // `#` lists headings and scrolls the chosen heading into view.
       pressCmdK();
       let dialog = await screen.findByRole("dialog", { name: "Command palette" });
       let input = within(dialog).getByRole("combobox");

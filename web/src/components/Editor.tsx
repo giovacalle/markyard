@@ -431,8 +431,8 @@ function outdent(view: EditorView): boolean {
 const externalSync = Annotation.define<boolean>();
 
 /**
- * Brings a kept-alive editor up to date with `text` (e.g. a task ticked in Preview) using the
- * smallest single replacement, so the selection and undo history around it survive.
+ * Brings a kept-alive editor up to date with `text` (e.g. a task ticked in Tasks or a query block)
+ * using the smallest single replacement, so the selection and undo history around it survive.
  */
 function syncDocument(view: EditorView, text: string, addToHistory = false): void {
   const current = view.state.doc.toString();
@@ -1053,9 +1053,9 @@ export function Editor({
 
   // One row in this order; whatever does not fit moves, in order, to the overflow row.
   const toolbarItems: OverflowToolbarItem[] = [
-    action("h1", "Heading 1", "H1", () => run((v) => toggleHeading(v, 1))),
-    action("h2", "Heading 2", "H2", () => run((v) => toggleHeading(v, 2))),
-    action("h3", "Heading 3", "H3", () => run((v) => toggleHeading(v, 3))),
+    action("h1", "H1 Heading 1", "H1", () => run((v) => toggleHeading(v, 1))),
+    action("h2", "H2 Heading 2", "H2", () => run((v) => toggleHeading(v, 2))),
+    action("h3", "H3 Heading 3", "H3", () => run((v) => toggleHeading(v, 3))),
     action(
       "bold",
       "Bold",

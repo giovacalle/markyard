@@ -19,7 +19,7 @@ const CLOSE_DELAY_MS = 150;
 /** Gap between the link and its card, and the card's minimum distance from the viewport edge. */
 const GAP_PX = 8;
 
-// Disabled stand-in for renders outside a QueryClientProvider (standalone Preview tests, rich
+// Disabled stand-in for renders outside a QueryClientProvider (standalone link tests, rich
 // copy): its queries never run.
 let detachedClient: QueryClient | null = null;
 function detached(): QueryClient {
@@ -181,7 +181,7 @@ type ExternalLinkProps = Omit<ComponentPropsWithoutRef<"a">, "href"> & {
 };
 
 /**
- * An external Preview link: opens in a new tab and, unless link previews are off in Settings,
+ * An external Markdown link: opens in a new tab and, unless link previews are off in Settings,
  * shows a preview card after a short hover or keyboard focus.
  */
 export function ExternalLink({ onClick, ...props }: ExternalLinkProps) {

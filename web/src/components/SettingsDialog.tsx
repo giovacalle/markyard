@@ -538,7 +538,7 @@ export function SettingsDialog({
 }: {
   open: boolean;
   onClose: () => void;
-  /** Optional section to open on (e.g. `"plugins"` from a Preview approval notice). */
+  /** Optional section to open on (e.g. `"plugins"` from a plugin approval notice). */
   initialSection?: SettingsSection;
   backend?: VaultBackend;
   /** The active vault folder's name, when known. */

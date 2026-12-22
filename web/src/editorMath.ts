@@ -254,7 +254,7 @@ function stripInlineCodeSpans(line: string): string {
 
 /**
  * Reports whether Markdown `text` contains any inline or block math outside frontmatter,
- * fenced code blocks, and inline code spans. Shared by the editor and Preview so KaTeX
+ * fenced code blocks, and inline code spans. Used by the editor so KaTeX
  * stays lazy-loaded when a note has no math.
  */
 export function hasMath(text: string): boolean {

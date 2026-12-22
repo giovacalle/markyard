@@ -87,8 +87,8 @@ export interface KanbanBoardProps {
   drag?: boolean;
 }
 
-// Board controls sit inside Preview, whose click starts editing; their clicks (and the clicks a
-// ui-sdk popup bubbles to its surroundings) stay on the board.
+// Board controls sit inside an editor widget; their clicks (and the clicks a ui-sdk popup
+// bubbles to its surroundings) stay on the board.
 function stopPropagation(event: SyntheticEvent) {
   event.stopPropagation();
 }
@@ -135,7 +135,7 @@ function dropTargetAt(
 }
 
 // After a drag the browser still clicks where the pointer was released; that click must not
-// reach a card link or Preview's click-to-edit. It comes right after pointerup, if at all.
+// reach a card link or the surrounding editor. It comes right after pointerup, if at all.
 function swallowNextClick() {
   const swallow = (event: MouseEvent) => {
     event.preventDefault();

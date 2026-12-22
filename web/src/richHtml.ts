@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-/** Renders Markdown to static HTML with raw HTML skipped, like the Preview. */
+/** Renders Markdown to static HTML with raw HTML skipped. */
 export function markdownToHtml(markdown: string): string {
   return renderToStaticMarkup(
     createElement(Markdown, { remarkPlugins: [remarkGfm], skipHtml: true }, markdown),

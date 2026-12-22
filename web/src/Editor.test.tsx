@@ -334,6 +334,14 @@ describe("formatting toolbar actions from the former keyboard accessory bar", ()
     fireEvent.keyDown(buttons[1], { key: "ArrowLeft" });
     expect(buttons[0]).toHaveFocus();
   });
+  it("includes the visible H1/H2/H3 text in heading toolbar button accessible names", () => {
+    const row = headerRow();
+    mountEditor("item", { toolbarContainer: row });
+    const toolbar = within(row).getByRole("toolbar", { name: "Markdown formatting" });
+    expect(within(toolbar).getByRole("button", { name: "H1 Heading 1" })).toHaveTextContent("H1");
+    expect(within(toolbar).getByRole("button", { name: "H2 Heading 2" })).toHaveTextContent("H2");
+    expect(within(toolbar).getByRole("button", { name: "H3 Heading 3" })).toHaveTextContent("H3");
+  });
 });
 
 describe("task checkboxes in the note", () => {
@@ -362,15 +370,19 @@ describe("task checkboxes in the note", () => {
     const onRewriteNote = vi.fn();
     const { note, view } = await renderNote(text, { onRewriteNote });
     cursorToEnd(view);
-    const boxes = note.getAllByRole("checkbox", { name: "Toggle task" });
-    expect(boxes).toHaveLength(3);
+    const boxes = note.getAllByRole("checkbox");
+    expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual([
+      "first",
+      "nested done",
+      "ordered",
+    ]);
 
-    fireEvent.click(boxes[1]);
+    fireEvent.click(note.getByRole("checkbox", { name: "nested done" }));
     expect(onRewriteNote).toHaveBeenLastCalledWith(
       text.replace("  - [x] nested done", "  - [ ] nested done"),
     );
 
-    fireEvent.click(note.getAllByRole("checkbox", { name: "Toggle task" })[2]);
+    fireEvent.click(note.getByRole("checkbox", { name: "ordered" }));
     expect(onRewriteNote).toHaveBeenLastCalledWith(
       text
         .replace("  - [x] nested done", "  - [ ] nested done")
@@ -383,13 +395,13 @@ describe("task checkboxes in the note", () => {
     const { note, view } = await renderNote("\uFEFF- [ ] a\n- [ ] b", { onRewriteNote });
     cursorToEnd(view);
     // The editor keeps the BOM in its text, so only the second line parses as a task.
-    fireEvent.click(note.getAllByRole("checkbox", { name: "Toggle task" }).at(-1)!);
+    fireEvent.click(note.getByRole("checkbox", { name: "b" }));
     expect(onRewriteNote).toHaveBeenLastCalledWith("\uFEFF- [ ] a\n- [x] b");
   });
 
   it("keeps checkboxes disabled while the note is read-only", async () => {
     const { note, view } = await renderNote("- [ ] task");
     cursorToEnd(view);
-    expect(note.getByRole("checkbox", { name: "Toggle task" })).toBeDisabled();
+    expect(note.getByRole("checkbox", { name: "task" })).toBeDisabled();
   });
 });

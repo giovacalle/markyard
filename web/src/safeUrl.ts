@@ -1,5 +1,5 @@
 /**
- * The image URL the Preview may load, or `null`. Only root-relative same-origin paths pass
+ * The image URL the editor may load, or `null`. Only root-relative same-origin paths pass
  * (attachments are `/api/files/<id>/blob`): the CSP blocks other origins anyway, and schemes such
  * as `javascript:` or `data:` never reach an `<img>`.
  */

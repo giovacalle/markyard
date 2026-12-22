@@ -19,7 +19,7 @@ const INLINE_COMPONENTS = {
 const MARKUP = /[*_`~[\]<>\\!&]|:\/\/|www\.|\w@/;
 
 /**
- * A task's text rendered as inline Markdown, as Preview shows it after the checkbox: emphasis,
+ * A task's text rendered as inline Markdown, as the editor shows it after the checkbox: emphasis,
  * code, links and `[[wikilinks]]` resolved from `sourceId`'s note (the open note when omitted).
  * Raw HTML is dropped.
  */
@@ -33,7 +33,7 @@ export const InlineMarkdown = memo(function InlineMarkdown({
   if (!MARKUP.test(text)) {
     return text;
   }
-  // Parsed as a task item so a leading `2.`, `-`, `>` or `#` stays text, as in Preview.
+  // Parsed as a task item so a leading `2.`, `-`, `>` or `#` stays text.
   return (
     <WikilinkSourceContext.Provider value={sourceId}>
       <Markdown

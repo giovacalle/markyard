@@ -120,19 +120,21 @@ describe("Editor inline query previews integration", () => {
     });
 
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "Self task" })).toBeInTheDocument();
-      expect(within(view.dom).getByRole("checkbox", { name: "Other task" })).toBeInTheDocument();
+      const results = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(results).getByRole("checkbox", { name: "Self task" })).toBeInTheDocument();
+      expect(within(results).getByRole("checkbox", { name: "Other task" })).toBeInTheDocument();
     });
 
     // Toggling a task in the currently open note uses the live unsaved draft (preserving "Unsaved paragraph").
-    fireEvent.click(within(view.dom).getByRole("checkbox", { name: "Self task" }));
+    const results = within(view.dom).getByRole("region", { name: "Query results" });
+    fireEvent.click(within(results).getByRole("checkbox", { name: "Self task" }));
     expect(onToggleTask).toHaveBeenCalledWith(
       unsavedSelf.replace("- [ ] Self task", "- [x] Self task"),
     );
     expect(enqueueSave).not.toHaveBeenCalled();
 
     // Toggling a task in another note saves through SyncQueue.
-    fireEvent.click(within(view.dom).getByRole("checkbox", { name: "Other task" }));
+    fireEvent.click(within(results).getByRole("checkbox", { name: "Other task" }));
     expect(enqueueSave).toHaveBeenCalledWith(
       "n-other",
       otherText.replace("- [ ] Other task", "- [x] Other task"),
@@ -321,7 +323,8 @@ describe("Editor inline query previews integration", () => {
     });
 
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "Shared task" })).toBeInTheDocument();
+      const results = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(results).getByRole("checkbox", { name: "Shared task" })).toBeInTheDocument();
     });
 
     const widget = shadow.querySelector<HTMLElement>(".cm-query-widget")!;
@@ -737,15 +740,17 @@ describe("Editor inline query previews integration", () => {
     });
 
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
+      const results = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(results).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
     });
 
     // Focus B, click it -> immediately reads checked without waitFor and keeps shadow.activeElement.
-    const checkboxB = within(view.dom).getByRole("checkbox", { name: "B" });
+    const results = within(view.dom).getByRole("region", { name: "Query results" });
+    const checkboxB = within(results).getByRole("checkbox", { name: "B" });
     checkboxB.focus();
     expect(shadow.activeElement).toBe(checkboxB);
     fireEvent.click(checkboxB);
-    expect(within(view.dom).getByRole("checkbox", { name: "B" })).toBeChecked();
+    expect(within(results).getByRole("checkbox", { name: "B" })).toBeChecked();
     expect(shadow.activeElement).toBe(checkboxB);
 
     // Inserting a new task via view.dispatch updates the widget from the live draft.
@@ -754,7 +759,8 @@ describe("Editor inline query previews integration", () => {
     });
 
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "D" })).toBeInTheDocument();
+      const updated = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(updated).getByRole("checkbox", { name: "D" })).toBeInTheDocument();
     });
   });
 
@@ -1155,7 +1161,8 @@ describe("Editor inline query previews integration", () => {
     });
 
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "Toggle me" })).not.toBeChecked();
+      const results = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(results).getByRole("checkbox", { name: "Toggle me" })).not.toBeChecked();
     });
 
     // Hide the editor (as the merge view does), toggle the task elsewhere, then show it again.
@@ -1168,7 +1175,8 @@ describe("Editor inline query previews integration", () => {
     rerender(renderEditor());
 
     // Immediately reflects the outside toggle without waiting for LIVE_DRAFT_DEBOUNCE_MS.
-    expect(within(view.dom).getByRole("checkbox", { name: "Toggle me" })).toBeChecked();
+    const results = within(view.dom).getByRole("region", { name: "Query results" });
+    expect(within(results).getByRole("checkbox", { name: "Toggle me" })).toBeChecked();
   });
 
   it("keeps the same collapsed error alert DOM node across vault-docs refreshes and edits outside the block", async () => {

@@ -263,17 +263,21 @@ export interface HeadingItem {
   text: string;
   /** 1-based line number in the raw Markdown document. */
   line: number;
-  /** 0-based order among rendered headings (matches Preview heading DOM order). */
+  /** 0-based order among rendered headings (matches editor heading order). */
   index: number;
 }
 
-function cleanHeadingText(raw: string): string {
+/** Strips inline Markdown markers (images, links, code, emphasis, strikethrough) to plain text. */
+export function stripInlineMarkdown(raw: string): string {
   return raw
-    .replace(/\s+#+\s*$/, "")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/[`*_~]/g, "")
     .trim();
+}
+
+function cleanHeadingText(raw: string): string {
+  return stripInlineMarkdown(raw.replace(/\s+#+\s*$/, ""));
 }
 
 /** Extracts ATX Markdown headings (`#`..`######`), skipping YAML frontmatter and fenced code blocks. */
