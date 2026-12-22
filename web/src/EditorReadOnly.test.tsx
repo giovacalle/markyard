@@ -93,6 +93,7 @@ describe("Editor read-only lock", () => {
     const { view, findView, setLocked } = mountEditor(doc);
     expect(view.state.readOnly).toBe(false);
     expect(view.contentDOM.getAttribute("contenteditable")).toBe("true");
+    expect(view.contentDOM.getAttribute("tabindex")).toBe("0");
 
     setLocked(true);
     expect(findView()).toBe(view);
@@ -117,6 +118,7 @@ describe("Editor read-only lock", () => {
     expect(findView()).toBe(view);
     expect(view.state.readOnly).toBe(false);
     expect(view.contentDOM.getAttribute("contenteditable")).toBe("true");
+    expect(view.contentDOM.getAttribute("tabindex")).toBe("0");
     expect(view.state.doc.toString()).toBe(doc);
   });
 

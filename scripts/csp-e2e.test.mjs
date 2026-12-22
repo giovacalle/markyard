@@ -812,4 +812,83 @@ describe("CSP end-to-end check against the built app", () => {
       { extraFiles },
     );
   });
+
+  it("unlocking a read-only note from the header pill by keyboard keeps focus in the editor", async () => {
+    await withMockBrowser(async ({ server, page }) => {
+      const welcomeFileId = resolveFixturePathId(server.fixture, "Welcome.md");
+      assert.ok(welcomeFileId, "Expected Welcome.md in mock fixture");
+
+      await page.goto(`${server.baseUrl}/?file=${welcomeFileId}`, {
+        waitUntil: "domcontentloaded",
+      });
+
+      const editor = page.getByRole("region", { name: "Editor" });
+      await editor.waitFor({ state: "visible" });
+      await editor.locator('.cm-content[contenteditable="true"]').waitFor({ state: "visible" });
+
+      const lockViaPalette = async () => {
+        await page.keyboard.press("ControlOrMeta+k");
+        const dialog = page.getByRole("dialog", { name: /command palette/i });
+        await dialog.waitFor({ state: "visible" });
+        await dialog.getByRole("combobox").fill(">lock");
+        await dialog.getByRole("option", { name: /^Lock note$/ }).click();
+        await dialog.waitFor({ state: "hidden" });
+      };
+
+      const readDeepActiveElement = () =>
+        page.evaluate(() => {
+          let el = document.activeElement;
+          while (el?.shadowRoot?.activeElement) {
+            el = el.shadowRoot.activeElement;
+          }
+          return {
+            tag: el?.tagName ?? null,
+            role: el?.getAttribute?.("role") ?? null,
+            ariaLabel: el?.getAttribute?.("aria-label") ?? null,
+            contentEditable: el?.getAttribute?.("contenteditable") ?? null,
+          };
+        });
+
+      for (const [key, marker] of [
+        ["Enter", "UNLOCK_ENTER "],
+        ["Space", "UNLOCK_SPACE "],
+      ]) {
+        await lockViaPalette();
+        const pill = editor.getByRole("button", { name: "Read-only: Unlock note" });
+        await pill.waitFor({ state: "visible" });
+        await editor.locator('.cm-content[contenteditable="false"]').waitFor({ state: "visible" });
+
+        await pill.focus();
+        await page.keyboard.press(key);
+
+        await pill.waitFor({ state: "hidden" });
+        await editor.locator('.cm-content[contenteditable="true"]').waitFor({ state: "visible" });
+        await page.evaluate(
+          () =>
+            new Promise((done) => {
+              requestAnimationFrame(() => setTimeout(done, 50));
+            }),
+        );
+
+        const active = await readDeepActiveElement();
+        assert.deepEqual(
+          active,
+          {
+            tag: "DIV",
+            role: "textbox",
+            ariaLabel: "Note text",
+            contentEditable: "true",
+          },
+          `Expected focus to stay in the editor textbox after unlocking with ${key}, got ${JSON.stringify(active)}`,
+        );
+
+        await page.keyboard.type(marker);
+        const text = await editor.locator(".cm-content").textContent();
+        assert.ok(
+          text?.includes(marker),
+          `Expected typed text "${marker}" to reach the note after unlocking with ${key}`,
+        );
+      }
+    });
+  });
 });

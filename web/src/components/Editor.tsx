@@ -122,17 +122,11 @@ const refuseUserEdits = EditorState.transactionFilter.of((tr) =>
 );
 
 /**
- * The read-only lock: no edits, no contenteditable, selection and copy still work. The
- * `tabindex` keeps the text focusable, so clicking into it moves focus off the lock toggle.
+ * The read-only lock: no edits, no contenteditable, selection and copy still work.
  */
 function readOnlyLock(locked: boolean) {
   return locked
-    ? [
-        EditorState.readOnly.of(true),
-        EditorView.editable.of(false),
-        EditorView.contentAttributes.of({ tabindex: "0" }),
-        refuseUserEdits,
-      ]
+    ? [EditorState.readOnly.of(true), EditorView.editable.of(false), refuseUserEdits]
     : [];
 }
 
@@ -829,7 +823,9 @@ export function Editor({
         focusModeRef.current.of(initialPrefs.focusMode ? focusMode : []),
         typewriterRef.current.of(initialPrefs.typewriterMode ? typewriterMode : []),
         readOnlyRef.current.of(readOnlyLock(readOnlyValueRef.current)),
-        EditorView.contentAttributes.of({ "aria-label": "Note text" }),
+        // Permanent tabindex="0" keeps the editor focusable when locked (contenteditable="false")
+        // and avoids a brief unfocusable gap when unlocking, which otherwise blurs in Chrome.
+        EditorView.contentAttributes.of({ "aria-label": "Note text", tabindex: "0" }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const serialized = update.state.doc.sliceString(0, undefined, separator);
