@@ -327,6 +327,23 @@ describe("PUT /api/vault/root", () => {
     }
   });
 
+  it("a_choice_that_cannot_be_stored_is_502_and_keeps_the_old_root_in_the_cookie", async () => {
+    // The first statement that fails: the read of the stored state, then only the write.
+    for (const failing of ["SELECT state_json", "INSERT INTO user_state"]) {
+      const db = new FakeD1();
+      const prepare = db.prepare.bind(db);
+      db.prepare = (query) => {
+        if (query.includes(failing)) db.failWith = "D1 down";
+        return prepare(query);
+      };
+      const google = new FakeGoogle([getsFile("vault-1", folder("vault-1", "Vault"))]);
+      const res = await send(await putRoot("vault-1"), { google, stateDb: db });
+      expect(db.failWith, failing).toBe("D1 down");
+      expect(res.status, failing).toBe(502);
+      expect(sessionCookieOf(res), failing).toBeUndefined();
+    }
+  });
+
   it("takes_the_root_alias_as_all_of_my_drive", async () => {
     // The picker sends `root` for "My Drive itself"; Drive answers the alias with the real id,
     // which is what the session and the synced state must then hold.

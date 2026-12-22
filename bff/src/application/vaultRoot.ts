@@ -93,8 +93,6 @@ export const selectVaultRoot = (
     const folder = yield* vaultStore.getItem(folderId);
     if (!isLiveFolderItem(folder) || !isValidId(folder.id)) return yield* Effect.fail(notFound());
 
-    yield* resealSession({ ...session, rootFolderId: folder.id });
-
     const store = yield* StateStore;
     if (store.enabled) {
       const existing = yield* store.get(session.email);
@@ -102,5 +100,7 @@ export const selectVaultRoot = (
       const updatedAt = Math.max(nowMs, (existing?.updatedAt ?? 0) + 1);
       yield* store.put(session.email, { ...existing?.state, rootFolderId: folder.id }, updatedAt);
     }
+    // Last: a recorded cookie also goes out with an error response.
+    yield* resealSession({ ...session, rootFolderId: folder.id });
     return { root: nodeOf(folder) };
   });
