@@ -94,7 +94,7 @@ describe("POST /api/auth/code: signing in", () => {
     });
   });
 
-  it("seals the live epoch and OWNER_EMAIL as given", async () => {
+  it("seals the live epoch and OWNER_EMAIL lowercased (matches the Google account key of the web cache)", async () => {
     const db = new FakeD1();
     db.epochs.set(EMAIL, 4);
     const res = await signIn(TEST_ACCESS_CODE, true, {
@@ -104,7 +104,7 @@ describe("POST /api/auth/code: signing in", () => {
 
     expect(res.status).toBe(204);
     expect(await unsealWith(KEYS_1, sessionCookieOf(res)!.value)).toEqual({
-      email: "Owner@Example.com",
+      email: "owner@example.com",
       iat: NOW,
       ep: 4,
       rm: true,

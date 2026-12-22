@@ -129,7 +129,7 @@ export const codeSignIn = (
 
     const random = yield* entropy.random64;
     const sealed = yield* (yield* CookieSealer).seal(
-      encodeOidcSession({ email: accessCode.ownerEmail, iat: now, ep, rm: input.remember }),
+      encodeOidcSession({ email: accessCode.ownerKey, iat: now, ep, rm: input.remember }),
       nonceOf(random),
     );
     (yield* ResponseSink).setCookie(sessionCookieHeader(sealed, input.remember));
