@@ -96,6 +96,13 @@ export class FenceWidgetRegistry {
     if (dom.getAttribute("style") === "") {
       dom.removeAttribute("style");
     }
+    const slot = this.slots.get(dom);
+    if (slot !== undefined) {
+      const height = dom.getBoundingClientRect().height;
+      if (height > 0) {
+        this.recordHeight(slot.language, slot.ordinal, height);
+      }
+    }
   }
 
   mount(
@@ -769,14 +776,14 @@ const fenceDeleteKeymap = Prec.highest(
 
 const FENCE_PREVIEW_THEME = EditorView.theme({
   ".cm-fence-widget": {
-    margin: "0.5rem 0 0.75rem",
-    padding: "0",
+    margin: "0",
+    padding: "0.5rem 0 0.75rem",
     border: "0 solid transparent",
     backgroundColor: "transparent",
     whiteSpace: "normal",
   },
   ".cm-fence-widget-live": {
-    marginTop: "0.375rem",
+    paddingTop: "0.375rem",
   },
   ".cm-fence-header": {
     display: "flex",

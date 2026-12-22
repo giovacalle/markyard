@@ -199,7 +199,7 @@
     @apply space-y-2;
   }
   .markdown-preview .user-plugin-frame {
-    @apply block w-full max-h-[80vh] rounded-lg border-0 bg-transparent;
+    @apply block h-0 w-full max-h-[80vh] rounded-lg border-0 bg-transparent;
   }
   .markdown-preview .user-plugin-approval {
     @apply space-y-2;

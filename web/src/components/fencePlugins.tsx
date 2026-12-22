@@ -24,6 +24,8 @@ export interface FencePluginProps {
    * byte-exactly; `source` is then the exact raw body. Returns false when the proposal is stale.
    */
   rewrite?: (nextSource: string) => boolean;
+  /** Last known body height in CSS pixels when remounting a previously measured widget. */
+  initialHeight?: number;
   /** Called once asynchronous or variable-height content settles so the host can re-measure. */
   onContentChange?: () => void;
 }

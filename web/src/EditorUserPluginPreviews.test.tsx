@@ -573,4 +573,173 @@ describe("Editor user-plugin live previews", () => {
       expect(body.hasAttribute("style")).toBe(false);
     });
   });
+
+  it("keeps height reserved across initial ready until first resize, avoiding a 150px iframe flash", async () => {
+    const entry = makePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+
+    const doc = "intro\n\n```hello\nhi\n```\n\nafter\n";
+    const { getByTestId } = render(<Editor initialText={doc} onChange={vi.fn()} />);
+    const { shadow, view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      view.dispatch({ selection: EditorSelection.cursor(0) });
+    });
+
+    const iframe = await waitFor(() => {
+      const found = view.dom.querySelector<HTMLIFrameElement>('iframe[title="Hello plugin"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const body = view.dom.querySelector<HTMLElement>(".cm-hello-widget .cm-fence-body")!;
+    const block = view.dom.querySelector<HTMLElement>(".cm-hello-widget .user-plugin-block")!;
+
+    // Shadow-root CSS gives unmeasured iframes a 0px default height instead of the 150px browser default.
+    const shadowCss = [
+      ...shadow.adoptedStyleSheets,
+      ...Array.from(shadow.querySelectorAll("style"), (style) => style.sheet),
+    ]
+      .flatMap((sheet) => Array.from(sheet?.cssRules ?? [], (rule) => rule.cssText))
+      .join("\n");
+    expect(shadowCss).toMatch(/\.cm-fence-widget \.user-plugin-frame \{[^}]*height:\s*0(?:px)?;/);
+
+    // Simulate a reserved height on body and a 46px fallback block before ready arrives.
+    body.style.setProperty("min-height", "46px");
+    vi.spyOn(block, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 46,
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 46,
+      toJSON: () => ({}),
+    });
+
+    const sandbox = attachFakeSandbox(iframe);
+    fireEvent.load(iframe);
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+
+    // Initial ready unhides the iframe without settling body min-height before the first resize.
+    expect(iframe.hidden).toBe(false);
+    expect(body.style.getPropertyValue("min-height")).toBe("46px");
+    expect(block.style.getPropertyValue("min-height")).toBe("46px");
+
+    // Once the first resize arrives, the iframe takes its measured height and reservations clear.
+    sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "resize", height: 21 });
+    expect(iframe.style.getPropertyValue("height")).toBe("21px");
+    expect(block.style.getPropertyValue("min-height")).toBe("");
+    expect(block.hasAttribute("style")).toBe(false);
+    expect(body.style.getPropertyValue("min-height")).toBe("");
+    expect(body.hasAttribute("style")).toBe(false);
+  });
+
+  it("pre-sizes remounted user-plugin widgets from cached height until resize or error settles", async () => {
+    const entry = makePluginEntry();
+    setUserPluginCatalogForTests({ entries: [entry], loaded: true });
+
+    const doc = "intro\n\n```hello\nhi\n```\n\nafter\n";
+    const { getByTestId } = render(<Editor initialText={doc} onChange={vi.fn()} />);
+    const { view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      view.dispatch({ selection: EditorSelection.cursor(0) });
+    });
+
+    const iframe1 = await waitFor(() => {
+      const found = view.dom.querySelector<HTMLIFrameElement>('iframe[title="Hello plugin"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const body1 = view.dom.querySelector<HTMLElement>(".cm-hello-widget .cm-fence-body")!;
+    vi.spyOn(body1, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 21,
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 21,
+      toJSON: () => ({}),
+    });
+
+    const sandbox1 = attachFakeSandbox(iframe1);
+    fireEvent.load(iframe1);
+    sandbox1.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    sandbox1.send({ v: PLUGIN_PROTOCOL_VERSION, type: "resize", height: 21 });
+
+    // Unclosing and re-closing the fence forces a fresh widget mount (as CodeMirror does on scroll).
+    const closePos = view.state.doc.toString().lastIndexOf("```");
+    act(() => {
+      view.dispatch({ changes: { from: closePos, to: closePos + 3, insert: "" } });
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+    expect(view.dom.querySelector('iframe[title="Hello plugin"]')).toBeNull();
+
+    act(() => {
+      view.dispatch({ changes: { from: closePos, to: closePos, insert: "```" } });
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+
+    const iframe2 = await waitFor(() => {
+      const found = view.dom.querySelector<HTMLIFrameElement>('iframe[title="Hello plugin"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const body2 = view.dom.querySelector<HTMLElement>(".cm-hello-widget .cm-fence-body")!;
+    const block2 = view.dom.querySelector<HTMLElement>(".cm-hello-widget .user-plugin-block")!;
+
+    // While loading, the container locks to the cached 21px height and the iframe is pre-sized to 21px.
+    expect(body2.style.getPropertyValue("min-height")).toBe("21px");
+    expect(block2.style.getPropertyValue("height")).toBe("21px");
+    expect(block2.style.getPropertyValue("overflow")).toBe("hidden");
+    expect(iframe2.style.getPropertyValue("height")).toBe("21px");
+
+    const sandbox2 = attachFakeSandbox(iframe2);
+    fireEvent.load(iframe2);
+    sandbox2.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
+    expect(iframe2.hidden).toBe(false);
+    expect(iframe2.style.getPropertyValue("height")).toBe("21px");
+    expect(body2.style.getPropertyValue("min-height")).toBe("21px");
+
+    // First resize after ready releases both the container lock and the body reservation.
+    sandbox2.send({ v: PLUGIN_PROTOCOL_VERSION, type: "resize", height: 21 });
+    expect(iframe2.style.getPropertyValue("height")).toBe("21px");
+    expect(block2.style.getPropertyValue("height")).toBe("");
+    expect(block2.style.getPropertyValue("overflow")).toBe("");
+    expect(block2.hasAttribute("style")).toBe(false);
+    expect(body2.style.getPropertyValue("min-height")).toBe("");
+    expect(body2.hasAttribute("style")).toBe(false);
+
+    // On a subsequent remount that errors, the cached height lock is released so the alert + fallback aren't clipped.
+    const closePos2 = view.state.doc.toString().lastIndexOf("```");
+    act(() => {
+      view.dispatch({ changes: { from: closePos2, to: closePos2 + 3, insert: "" } });
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+      view.dispatch({ changes: { from: closePos2, to: closePos2, insert: "```" } });
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+    const iframe3 = await waitFor(() => {
+      const found = view.dom.querySelector<HTMLIFrameElement>('iframe[title="Hello plugin"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const body3 = view.dom.querySelector<HTMLElement>(".cm-hello-widget .cm-fence-body")!;
+    const block3 = view.dom.querySelector<HTMLElement>(".cm-hello-widget .user-plugin-block")!;
+    expect(block3.style.getPropertyValue("height")).toBe("21px");
+
+    const sandbox3 = attachFakeSandbox(iframe3);
+    fireEvent.load(iframe3);
+    sandbox3.send({ v: PLUGIN_PROTOCOL_VERSION, type: "error", message: "boom" });
+    await waitFor(() => {
+      expect(within(view.dom).getByRole("alert")).toHaveTextContent(/boom/);
+      expect(block3.style.getPropertyValue("height")).toBe("");
+      expect(block3.style.getPropertyValue("overflow")).toBe("");
+      expect(block3.hasAttribute("style")).toBe(false);
+      expect(body3.style.getPropertyValue("min-height")).toBe("");
+      expect(body3.hasAttribute("style")).toBe(false);
+    });
+  });
 });

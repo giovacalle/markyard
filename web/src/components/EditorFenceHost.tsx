@@ -13,12 +13,14 @@ export function EditorFenceHost({
   plugin,
   view,
   fallback,
+  initialHeight,
   onContentChange,
 }: {
   slot: FenceWidgetSlot;
   plugin: FencePlugin;
   view?: EditorView | null;
   fallback?: ReactNode;
+  initialHeight?: number;
   onContentChange?: () => void;
 }) {
   const { Renderer, failed } = useFenceRenderer(plugin);
@@ -65,6 +67,7 @@ export function EditorFenceHost({
       ordinal={slot.ordinal}
       fallback={fallbackNode}
       rewrite={rewrite}
+      initialHeight={initialHeight}
       onContentChange={onContentChange}
     />
   );

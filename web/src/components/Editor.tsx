@@ -1271,6 +1271,7 @@ export function Editor({
               slot={slot}
               plugin={plugin}
               view={viewRef.current}
+              initialHeight={fenceWidgets.heightFor(slot.language, slot.ordinal)}
               onContentChange={onSlotContentChange(slot.dom)}
             />,
             slot.dom,

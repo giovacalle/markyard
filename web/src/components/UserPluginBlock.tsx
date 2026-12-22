@@ -63,17 +63,31 @@ function normalizeProposedBody(body: string, currentSource: string): string {
   return `${body}${eol}`;
 }
 
+function clearContainerHeight(el: HTMLElement | null): void {
+  if (el === null) {
+    return;
+  }
+  el.style.removeProperty("height");
+  el.style.removeProperty("min-height");
+  el.style.removeProperty("overflow");
+  if (el.getAttribute("style") === "") {
+    el.removeAttribute("style");
+  }
+}
+
 export function UserPluginBlock({
   entry,
   source,
   fallback,
   rewrite,
+  initialHeight,
   onContentChange,
 }: {
   entry: ValidPluginEntry;
   source: string;
   fallback?: ReactNode;
   rewrite?: (nextSource: string) => boolean;
+  initialHeight?: number;
   onContentChange?: () => void;
 }) {
   const theme = usePluginTheme();
@@ -88,6 +102,7 @@ export function UserPluginBlock({
 
   const initializedRef = useRef(false);
   const revRef = useRef(0);
+  const initialHeightRef = useRef(initialHeight);
   const latestSourceRef = useRef(source);
   const latestThemeRef = useRef(theme);
   const latestRewriteRef = useRef(rewrite);
@@ -102,10 +117,34 @@ export function UserPluginBlock({
   latestOnContentChangeRef.current = onContentChange;
 
   useLayoutEffect(() => {
-    if (status === "ready" || status === "error" || status === "offline") {
+    if (status === "error" || status === "offline") {
+      clearContainerHeight(containerRef.current);
       latestOnContentChangeRef.current?.();
+      return;
     }
-  }, [status]);
+    if (status === "ready" && lastReportedHeightRef.current !== null) {
+      clearContainerHeight(containerRef.current);
+      latestOnContentChangeRef.current?.();
+      return;
+    }
+    if (
+      status === "loading" &&
+      lastReportedHeightRef.current === null &&
+      initialHeightRef.current !== undefined &&
+      initialHeightRef.current > 0
+    ) {
+      const clamped = clampPluginHeight(initialHeightRef.current);
+      const container = containerRef.current;
+      if (container !== null) {
+        container.style.setProperty("height", `${clamped}px`);
+        container.style.setProperty("overflow", "hidden");
+      }
+      const iframe = iframeRef.current;
+      if (iframe !== null) {
+        iframe.style.setProperty("height", `${clamped}px`);
+      }
+    }
+  }, [mounted, status, attempt]);
 
   const failOrOffline = useCallback((message: string) => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -200,8 +239,20 @@ export function UserPluginBlock({
       }
       if (message.type === "ready") {
         if (status === "ready") {
+          clearContainerHeight(containerRef.current);
           latestOnContentChangeRef.current?.();
         } else {
+          if (lastReportedHeightRef.current === null) {
+            const cached = initialHeightRef.current;
+            if (cached !== undefined && cached > 0) {
+              applyHeight(cached);
+            } else {
+              const fallbackHeight = containerRef.current?.getBoundingClientRect().height ?? 0;
+              if (fallbackHeight > 0) {
+                containerRef.current?.style.setProperty("min-height", `${fallbackHeight}px`);
+              }
+            }
+          }
           setStatus("ready");
         }
         return;
@@ -209,7 +260,10 @@ export function UserPluginBlock({
       if (message.type === "resize") {
         lastReportedHeightRef.current = message.height;
         applyHeight(message.height);
-        latestOnContentChangeRef.current?.();
+        if (status === "ready") {
+          clearContainerHeight(containerRef.current);
+          latestOnContentChangeRef.current?.();
+        }
         return;
       }
       if (message.type === "propose") {
@@ -424,6 +478,7 @@ export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
     source,
     fallback,
     rewrite,
+    initialHeight,
     onContentChange,
   }) => (
     <UserPluginBlock
@@ -431,6 +486,7 @@ export function toUserFencePlugin(entry: ValidPluginEntry): FencePlugin {
       source={source}
       fallback={fallback}
       rewrite={rewrite}
+      initialHeight={initialHeight}
       onContentChange={onContentChange}
     />
   );

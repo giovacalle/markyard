@@ -289,6 +289,7 @@ export const fenceWidgetTheme: Extension = EditorView.theme({
   ".cm-fence-widget .user-plugin-frame": {
     display: "block",
     width: "100%",
+    height: "0",
     maxHeight: "80vh",
     borderRadius: "0.5rem",
     border: "0",

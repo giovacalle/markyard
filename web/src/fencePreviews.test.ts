@@ -406,4 +406,36 @@ describe("fencePreviews generic CodeMirror extension", () => {
     expect(registry.getSnapshot().map((s) => s.language)).toEqual(["diagram"]);
     expect(registry.getSnapshot()[0]?.dom).toBe(diagramDomBefore);
   });
+
+  it("records settled widget body height on settle() and uses padding instead of vertical margin on .cm-fence-widget", () => {
+    const doc = ["Intro", "", "```board", "- One", "```", "", "Outro"].join("\n");
+    const { view, registry } = mountView(doc, 0, [boardMeta]);
+
+    const body = registry.getSnapshot()[0]!.dom;
+    body.style.setProperty("min-height", "96px");
+    vi.spyOn(body, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 28,
+      top: 0,
+      left: 0,
+      right: 400,
+      bottom: 28,
+      toJSON: () => ({}),
+    });
+
+    registry.settle(body);
+    expect(body.style.getPropertyValue("min-height")).toBe("");
+    expect(body.hasAttribute("style")).toBe(false);
+    expect(registry.heightFor("board", 1)).toBe(28);
+
+    const css = Array.from(document.querySelectorAll("style"), (el) => el.textContent ?? "").join(
+      "\n",
+    );
+    expect(css).toMatch(/\.cm-fence-widget\s*\{[^}]*margin:\s*0(?:px)?;/);
+    expect(css).toMatch(/\.cm-fence-widget\s*\{[^}]*padding:\s*0\.5rem 0 0\.75rem;/);
+    expect(css).toMatch(/\.cm-fence-widget-live\s*\{[^}]*padding-top:\s*0\.375rem;/);
+    expect(view.dom.querySelector(".cm-fence-widget")).not.toBeNull();
+  });
 });
