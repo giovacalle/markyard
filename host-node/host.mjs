@@ -56,8 +56,8 @@ export const createHost = ({ distDir, env, fetch: upstreamFetch, resolve, entrop
   const bff = makeFetch({
     fetch: upstreamFetch ?? createGuardedFetch({ resolve }),
     // `S3_ENDPOINT` is the operator's choice and may be private (MinIO on the Docker network), so
-    // only the object store skips the guard.
-    storageFetch: upstreamFetch ?? ((request) => fetch(request)),
+    // only the object store skips the guard. A redirect could lead anywhere, so it is not followed.
+    storageFetch: upstreamFetch ?? ((request) => fetch(request, { redirect: "manual" })),
     entropy: entropy ?? systemEntropy,
     google,
     // The socket peer (srvx `request.ip`), never a client-supplied `CF-Connecting-IP`.

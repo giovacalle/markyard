@@ -447,6 +447,18 @@ describe("S3 folder-marker metadata self-test (#239)", () => {
     expect(await index.json()).toMatchObject({ folders: [], files: [] });
   });
 
+  it("refuses_a_backend_that_hides_folder_markers", async () => {
+    const s3 = new FakeS3();
+    s3.failOnceOn = {
+      method: "HEAD",
+      key: `vaults/${EMAIL}/.markyard/folder-marker-probe/`,
+      status: 404,
+    };
+    const res = await chooseRoot(s3);
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { code: string }).code).toBe("backend_unsupported");
+  });
+
   it("reports_an_unreachable_store_when_the_marker_probe_fails", async () => {
     const s3 = new FakeS3();
     s3.failOnceOn = {

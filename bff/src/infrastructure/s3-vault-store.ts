@@ -387,8 +387,8 @@ export const s3VaultStore = (
         yield* S3.putObject(config, key, new Uint8Array(0), NON_NATIVE_FILE_MIME, {
           [CLAIM_META_KEY]: MARKER_PROBE_CLAIM,
         });
-        const marker = yield* S3.headObject(config, key);
-        if (marker.metadata[CLAIM_META_KEY] !== MARKER_PROBE_CLAIM) {
+        const marker = yield* headOrUndefined(key);
+        if (marker?.metadata[CLAIM_META_KEY] !== MARKER_PROBE_CLAIM) {
           return yield* Effect.fail(folderMarkerMetadataUnsupported());
         }
       });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -265,7 +266,43 @@ describe("createHost outbound fetch (#221)", () => {
     assert.match(hits[0], /^\/notes-bucket\/?\?/);
   });
 
-  it("still refuses a link preview whose name resolves to the S3 address", async () => {
+  it("does not follow a redirect from the S3 endpoint", async () => {
+    let followed = 0;
+    const internal = createServer((_req, res) => {
+      followed++;
+      res.end("internal");
+    });
+    const store = createServer((_req, res) => {
+      res.writeHead(307, { location: `http://127.0.0.1:${internal.address().port}/` });
+      res.end();
+    });
+    await Promise.all([internal, store].map((s) => new Promise((r) => s.listen(0, "127.0.0.1", r))));
+    try {
+      const host = createHost({
+        distDir: dir,
+        env: bffEnvFrom(s3Env({ S3_ENDPOINT: `http://127.0.0.1:${store.address().port}` })),
+        entropy,
+      });
+      const res = await host(
+        new Request("http://host.test/api/folders/root/children", {
+          headers: { cookie: await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 }) },
+        }),
+      );
+      assert.equal(res.status, 502);
+      assert.equal(followed, 0);
+    } finally {
+      for (const s of [internal, store]) {
+        s.closeAllConnections();
+        await new Promise((r) => s.close(r));
+      }
+    }
+  });
+
+  it("still refuses a link preview whose name resolves to the S3 address", async (t) => {
+    const refusals = [];
+    const onConnectError = ({ error }) => refusals.push(error.code);
+    subscribe("undici:client:connectError", onConnectError);
+    t.after(() => unsubscribe("undici:client:connectError", onConnectError));
     // `localhost.example` names the S3 server; the BFF's URL check passes it, the guard must not.
     hits.length = 0;
     const calls = [];
@@ -288,6 +325,8 @@ describe("createHost outbound fetch (#221)", () => {
       assert.equal(res.status, 502, path);
     }
     assert.deepEqual(calls, ["localhost.example", "localhost.example"]);
+    // The guard refused, rather than nothing listening on the preview's port.
+    assert.deepEqual(refusals, ["ERR_SSRF_BLOCKED", "ERR_SSRF_BLOCKED"]);
     assert.deepEqual(hits, []);
   });
 });
