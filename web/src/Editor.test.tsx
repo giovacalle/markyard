@@ -191,6 +191,29 @@ describe("Editor", () => {
     fireEvent.click(boxes[0]);
     expect(onChange).toHaveBeenLastCalledWith("Intro\r\n- [x] Ship task\r\n- [x] Done task\r\n");
   });
+
+  it("renders callouts live in the mounted Editor and reveals source on cursor", () => {
+    const doc = "> [!warning] Careful\n> Details here\n\nTail";
+    const { view } = mountEditor(doc);
+    act(() => {
+      forceParsing(view, view.state.doc.length, 5_000);
+      view.dispatch({ selection: { anchor: doc.indexOf("Tail") } });
+    });
+
+    const lines = Array.from(view.contentDOM.querySelectorAll(".cm-line"));
+    expect(lines[0]).toHaveClass("cm-md-callout", "cm-md-callout-warning");
+    expect(lines[0].querySelector(".cm-md-callout-title")?.textContent).toBe("Careful");
+    expect(lines[1]).toHaveClass("cm-md-callout", "cm-md-callout-warning");
+    expect(lines[1].textContent).toBe("Details here");
+
+    act(() => {
+      view.dispatch({ selection: { anchor: doc.indexOf("Details") } });
+    });
+    expect(view.contentDOM.querySelector(".cm-md-callout-title")).toBeNull();
+    expect(view.contentDOM.querySelectorAll(".cm-line")[0].textContent).toBe(
+      "> [!warning] Careful",
+    );
+  });
 });
 
 describe("Editor focus and typewriter modes", () => {

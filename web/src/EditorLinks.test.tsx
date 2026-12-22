@@ -211,8 +211,11 @@ describe("Editor live links", () => {
     const { view, shadow } = mountEditor("Intro\nSee [^1]\n> [!note] Info\n[^1]: Note text\n");
 
     expect(within(view.dom).queryAllByRole("link")).toEqual([]);
+    expect(shadow.querySelector(".cm-md-link")).toBeNull();
     expect(shadow.querySelectorAll(".cm-line")[1].textContent).toBe("See [^1]");
-    expect(shadow.querySelectorAll(".cm-line")[2].textContent).toBe("[!note] Info");
+    expect(
+      shadow.querySelectorAll(".cm-line")[2].querySelector(".cm-md-callout-title")?.textContent,
+    ).toBe("Info");
   });
 
   it("keeps links and wikilinks clickable when EditorState.readOnly is true", () => {

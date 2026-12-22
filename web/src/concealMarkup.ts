@@ -35,6 +35,10 @@ export interface ConcealContext {
   line(pos: number, spec: ConcealDecorationSpec): void;
   touched(from: number, to: number): boolean;
   linesTouched(from: number, to: number): boolean;
+  /** Stop lower-precedence rules on the same node from running (still descends into children). */
+  claim(): void;
+  /** Suppress `hide`, `replace`, and `mark` emitted by later rules overlapping `[from, to]`. */
+  suppress(from: number, to: number): void;
 }
 
 export interface ConcealRule {
@@ -250,24 +254,29 @@ export function concealDecorations(
   const tree = syntaxTree(state);
 
   for (const visible of ranges) {
+    const suppressed: Array<{ readonly from: number; readonly to: number }> = [];
+    const isSuppressed = (from: number, to: number): boolean =>
+      suppressed.some((range) => from < range.to && to > range.from);
+    let claimed = false;
+
     const ctx: ConcealContext = {
       state,
       visibleFrom: visible.from,
       visibleTo: visible.to,
       hide(from, to) {
-        if (from < to && from >= visible.from && to <= visible.to) {
+        if (from < to && from >= visible.from && to <= visible.to && !isSuppressed(from, to)) {
           decorations.push(HIDE_DECORATION.range(from, to));
         }
       },
       replace(from, to, widget) {
-        if (from < to && from >= visible.from && to <= visible.to) {
+        if (from < to && from >= visible.from && to <= visible.to && !isSuppressed(from, to)) {
           decorations.push(Decoration.replace({ widget }).range(from, to));
         }
       },
       mark(from, to, spec) {
         const clampedFrom = Math.max(from, visible.from);
         const clampedTo = Math.min(to, visible.to);
-        if (clampedFrom < clampedTo) {
+        if (clampedFrom < clampedTo && !isSuppressed(clampedFrom, clampedTo)) {
           decorations.push(Decoration.mark(spec).range(clampedFrom, clampedTo));
         }
       },
@@ -283,6 +292,14 @@ export function concealDecorations(
       linesTouched(from, to) {
         return linesTouched(state, from, to);
       },
+      claim() {
+        claimed = true;
+      },
+      suppress(from, to) {
+        if (from < to) {
+          suppressed.push({ from, to });
+        }
+      },
     };
 
     tree.iterate({
@@ -296,8 +313,12 @@ export function concealDecorations(
         const node = ref.node;
         let skipChildren = false;
         for (const rule of matched) {
+          claimed = false;
           if (rule.decorate(node, ctx) === false) {
             skipChildren = true;
+          }
+          if (claimed) {
+            break;
           }
         }
         if (skipChildren) {

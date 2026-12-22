@@ -2,6 +2,7 @@
 // Subsequent rendering slices add their extensions here.
 import type { Extension } from "@codemirror/state";
 import { concealMarkup } from "./concealMarkup";
+import { editorCallouts } from "./editorCallouts";
 import { type EditorLinkSlot, editorLinks } from "./editorLinks";
 import { editorMath } from "./editorMath";
 import { editorTasks } from "./editorTasks";
@@ -12,5 +13,11 @@ export interface LivePreviewOptions {
 }
 
 export function livePreview(options: LivePreviewOptions = {}): Extension {
-  return [concealMarkup, editorLinks({ registry: options.linkSlots }), editorTasks, editorMath()];
+  return [
+    concealMarkup,
+    editorCallouts,
+    editorLinks({ registry: options.linkSlots }),
+    editorTasks,
+    editorMath(),
+  ];
 }

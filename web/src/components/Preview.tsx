@@ -23,7 +23,7 @@ import {
 import { normalizeFrontmatterFence } from "../frontmatter";
 import { hasMath } from "../editorMath";
 import { isExternalHref, safeImageSrc } from "../safeUrl";
-import { CALLOUT_LABELS, type CalloutType, remarkCallouts } from "../remarkCallouts";
+import { type CalloutType, isCalloutType, remarkCallouts } from "../remarkCallouts";
 import { remarkWikilinks } from "../remarkWikilinks";
 import { toggleTaskAt } from "../taskToggle";
 import {
@@ -490,9 +490,9 @@ const MARKDOWN_COMPONENTS = {
   div: ({ node: _node, children, ...props }) => {
     const type = (props as Record<string, unknown>)["data-callout"];
     const title = (props as Record<string, unknown>)["data-callout-title"];
-    if (typeof type === "string" && Object.hasOwn(CALLOUT_LABELS, type)) {
+    if (typeof type === "string" && isCalloutType(type)) {
       return (
-        <Callout type={type as CalloutType} title={String(title)} className={props.className}>
+        <Callout type={type} title={String(title)} className={props.className}>
           {children}
         </Callout>
       );
