@@ -751,7 +751,7 @@ describe("S3 attachment sidecar, tags, listing and rename/move (#117)", () => {
     });
   });
 
-  it("answers_502_when_a_listing_is_cut_off_and_201_when_only_the_sidecar_read_is", async () => {
+  it("answers_502_when_a_listing_is_cut_off_but_uploads_and_moves_when_only_the_sidecar_read_is", async () => {
     const s3 = new FakeS3();
     await s3.seed(`${PREFIX}/Vault/`, "");
     await s3.seed(`${PREFIX}/Vault/_attachments/`, "");
@@ -788,6 +788,19 @@ describe("S3 attachment sidecar, tags, listing and rename/move (#117)", () => {
     );
     expect(upload.status).toBe(201);
     expect(s3.objects.has(`${PREFIX}/Vault/_attachments/shot.png`)).toBe(true);
+
+    // The image is already moved when the sidecars are updated, so it is not reported as failed.
+    await s3.seed(`${PREFIX}/Vault/Archive/`, "");
+    const move = await send(
+      request("PATCH", `/api/files/${pathId("Vault/_attachments/shot.png")}`, {
+        cookie,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ parentId: pathId("Vault/Archive") }),
+      }),
+      s3Opts(cutting((url) => url.pathname.endsWith(".json"))),
+    );
+    expect(move.status).toBe(200);
+    expect(s3.objects.has(`${PREFIX}/Vault/Archive/shot.png`)).toBe(true);
   });
 
   it("moves_sidecar_entries_on_rename_and_cross_folder_move", async () => {
