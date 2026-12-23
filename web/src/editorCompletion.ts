@@ -217,8 +217,13 @@ function compute(
   if (options.length === 0 && trigger.kind === "wikilink") {
     return null;
   }
+  // The highlight survives a recompute of the same query (templates loading in the background);
+  // a new query ranks the options again, so its best match takes over.
   const keep =
-    previous !== null && previous.trigger.kind === trigger.kind && previous.trigger.from === from
+    previous !== null &&
+    previous.trigger.kind === trigger.kind &&
+    previous.trigger.from === from &&
+    previous.trigger.query === trigger.query
       ? options.findIndex((option) => option.id === previous.options[previous.selected]?.id)
       : -1;
   return {
