@@ -302,6 +302,8 @@ describe("CSP end-to-end check against the built app", () => {
         pageErrors.push(err.message);
       });
 
+      // The editor draws only the lines near the visible area: keep the whole note in it.
+      await page.setViewportSize({ width: 1280, height: 1600 });
       await page.goto(`${server.baseUrl}/?file=${server.imagesFileId}`, {
         waitUntil: "domcontentloaded",
       });
