@@ -286,6 +286,22 @@ class MarkyardDB extends Dexie {
         .table<PendingWrite>("outbox")
         .filter((entry) => entry.baseText !== undefined)
         .modify({ baseRevision: "" });
+      // A queued deletion did not say whether the note's text was an unsent edit: upload it, after
+      // comparing it with the server's, if the deletion is discarded.
+      const asUnsent = (file: DeletedFileSnapshot): void => {
+        file.revision = "";
+        file.pending = { text: file.text, baseRevision: "", seq: 1, updatedAt: Date.now() };
+      };
+      await tx
+        .table<PendingOp>("ops")
+        .toCollection()
+        .modify((op) => {
+          if (op.kind === "delete_file" && op.previousFile !== undefined) {
+            asUnsent(op.previousFile);
+          } else if (op.kind === "delete_folder") {
+            op.previousSubtree?.files.forEach(asUnsent);
+          }
+        });
     });
   }
 }

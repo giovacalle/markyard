@@ -422,12 +422,13 @@ export class SyncQueue {
   ): { epoch: EpochToken; writePromise: Promise<PendingWrite | undefined> } {
     const synced = this.syncedRevisions.get(fileId);
     const syncedText = this.syncedTexts.get(fileId);
-    // Only inherit `syncedRevisions` when the caller has no tag, already names that tag, is
-    // chaining on our own confirmed upload, or proves its base text matches the observed remote
-    // revision. Otherwise keep the caller's tag so an unrelated background GET never masks a 412.
+    // Only inherit `syncedRevisions` when the caller knows neither a tag nor its base text, already
+    // names that tag, is chaining on our own confirmed upload, or proves its base text matches the
+    // observed remote revision. Otherwise keep the caller's tag so an unrelated background GET never
+    // masks a 412.
     const canInheritSynced =
       synced !== undefined &&
-      (fallbackRevision.length === 0 ||
+      ((fallbackRevision.length === 0 && fallbackBaseText === undefined) ||
         synced === fallbackRevision ||
         this.syncedBySelf.has(fileId) ||
         (fallbackBaseText !== undefined && syncedText === fallbackBaseText));

@@ -859,7 +859,8 @@ function DocumentSession({
       return;
     }
     if (hasUnflushedDraft || isPendingLocal || isSyncing || saveError !== null) {
-      if (base.revision === "" && remote.revision !== "") {
+      // Only when the draft started from that very text: saving over another one would erase it.
+      if (base.revision === "" && remote.revision !== "" && remote.text === base.text) {
         setBase(remote);
       }
       // Not applied yet: the draft may still be undone, and the note must catch up then.

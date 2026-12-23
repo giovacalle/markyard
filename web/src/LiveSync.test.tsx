@@ -187,6 +187,43 @@ describe("live Drive sync", () => {
       expect(await readCachedFile("doc-1")).toEqual({ text: "theirs", revision: '"r2"' });
     });
 
+    it("does not save over an external edit when typing starts before the note was compared", async () => {
+      history.replaceState(null, "", "/?file=doc-1");
+      signedIn();
+      await changesFeed();
+      // As the database upgrade leaves it: a text without a revision.
+      await writeCachedFile("doc-1", "old", "");
+      const note = { text: "theirs", etag: '"r2"' };
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      const saves: (string | null)[] = [];
+      server.use(
+        http.get("/api/files/doc-1/content", async () => {
+          await answered;
+          return contentResponse(note.text, note.etag);
+        }),
+        http.put("/api/files/doc-1/content", async ({ request }) => {
+          saves.push(request.headers.get("If-Match"));
+          note.text = await request.text();
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"r3"' } });
+        }),
+      );
+
+      render(<App />);
+      const view = await findNoteText(await screen.findByRole("region", { name: "Editor" }), "old");
+      act(() => view.dispatch({ changes: { from: 3, insert: " and mine" } }));
+      answer();
+      await vi.waitFor(async () => expect((await readCachedFile("doc-1"))?.revision).toBe('"r2"'));
+      pressSave();
+
+      expect(await screen.findByText(/This note changed on Drive/)).toBeInTheDocument();
+      expect(saves).toEqual([]);
+      expect(note.text).toBe("theirs");
+      expect(await readPendingWrite("doc-1")).toMatchObject({ text: "old and mine" });
+    });
+
     it("opens a stored note without downloading it again when it did not change", async () => {
       history.replaceState(null, "", "/?file=doc-1");
       signedIn();

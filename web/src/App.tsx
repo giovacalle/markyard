@@ -1030,11 +1030,7 @@ function SessionContent({
         return queryClient.invalidateQueries({
           predicate: (query) => {
             if (query.queryKey[0] === "files" && typeof query.queryKey[1] === "string") {
-              if (
-                isLocalId(query.queryKey[1]) ||
-                query.state.dataUpdatedAt >= startedAt ||
-                syncQueue.hasPendingForFile(query.queryKey[1])
-              ) {
+              if (isLocalId(query.queryKey[1]) || query.state.dataUpdatedAt >= startedAt) {
                 return false;
               }
             }
