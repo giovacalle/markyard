@@ -23,6 +23,7 @@ import {
   setUserPluginCatalogForTests,
   subscribeOpenPluginSettings,
 } from "./userPlugins";
+import { getShadowView } from "./test-editor";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -36,9 +37,7 @@ afterEach(() => {
   }
   activeViews = [];
   vi.restoreAllMocks();
-  history.replaceState(null, "", "/");
   updateSettings({ userPlugins: true });
-  resetUserPluginsForTests();
 });
 
 function makePluginEntry(overrides: Partial<ValidPluginEntry> = {}): ValidPluginEntry {
@@ -102,15 +101,6 @@ function attachFakeSandbox(iframe: HTMLIFrameElement) {
       });
     },
   };
-}
-
-function getShadowView(host: HTMLElement): { shadow: ShadowRoot; view: EditorView } {
-  const shadow = host.shadowRoot;
-  if (!shadow) throw new Error("Missing shadow root");
-  const textbox = shadow.querySelector<HTMLElement>('[role="textbox"]');
-  const view = textbox ? EditorView.findFromDOM(textbox) : null;
-  if (!view) throw new Error("Missing EditorView");
-  return { shadow, view };
 }
 
 describe("Editor user-plugin live previews", () => {

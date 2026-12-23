@@ -2,9 +2,8 @@ import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
 import type { ReactNode } from "react";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor } from "./components/DocumentView";
 import {
@@ -25,32 +24,20 @@ import { OpsQueue } from "./opsQueue";
 import { updateSettings } from "./settings";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { findNoteImage } from "./test-editor";
+import { MODIFIED, node, startServer } from "./test-app";
+import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
-const server = setupServer();
+const server = startServer();
 
 beforeAll(async () => {
-  server.listen({ onUnhandledFrame: "error" });
   await preloadEditor();
 });
 
 afterEach(() => {
   dismissAttachmentsMoveNotices();
   vi.restoreAllMocks();
-  server.resetHandlers();
-  localStorage.clear();
-  history.replaceState(null, "", "/");
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
 
 interface Patch {
   kind: "files" | "folders";
@@ -294,9 +281,7 @@ describe("moving notes and folders", () => {
     fireEvent.drop(row("Sub"), { dataTransfer: transfer });
     fireEvent.dragEnd(row("Projects"));
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settled();
     expect(patches).toEqual([]);
   });
 
@@ -588,7 +573,7 @@ describe("moving notes and folders", () => {
     );
 
     // Go offline, then move a.md into Projects.
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     act(() => {
       window.dispatchEvent(new Event("offline"));
     });
@@ -598,7 +583,7 @@ describe("moving notes and folders", () => {
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
     // Reconnect and let opsQueue + syncQueue replay.
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    setOnline(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
@@ -705,9 +690,7 @@ describe("moving notes and folders", () => {
     fireEvent.keyDown(renameInput, { key: "Enter" });
 
     await screen.findAllByText("renamed.md");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
+    await settled();
     expect(puts).toEqual([]);
   });
 
@@ -949,9 +932,7 @@ describe("moving notes and folders", () => {
         },
       ]),
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
+    await settled();
     expect(puts).toHaveLength(1);
   });
 
@@ -1084,9 +1065,7 @@ describe("moving notes and folders", () => {
       act(() => {
         showMoveQueued(opsQueue, undefined, "a.md", "Notes");
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      });
+      await settled();
       expect(screen.queryByText(/will move/)).not.toBeInTheDocument();
     } finally {
       opsQueue.dispose();

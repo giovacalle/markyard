@@ -1,8 +1,7 @@
 import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { PLUGIN_SANDBOX_SRC } from "./components/PluginSandboxWarmup";
 import { writeCachedSession } from "./localCache";
@@ -10,6 +9,8 @@ import { DEFAULT_SETTINGS, getSettings, SETTINGS_STORAGE_KEY, updateSettings } f
 import { writeExpandedFolders } from "./treeExpanded";
 import { approveUserPlugin, getUserPluginCatalog } from "./userPlugins";
 import { findNoteHeading } from "./test-editor";
+import { startServer } from "./test-app";
+import { settled } from "./test-settled";
 
 // App hydrates the query cache from Dexie once on mount. Tests can observe or pause the mount
 // hydration to cover sign-out racing with an in-flight IndexedDB read.
@@ -35,7 +36,7 @@ vi.mock("./localCache", async (importOriginal) => {
   };
 });
 
-const server = setupServer(
+const server = startServer(
   http.get("/api/root", () =>
     HttpResponse.json({
       id: "root-id",
@@ -47,20 +48,10 @@ const server = setupServer(
   http.get("/api/folders/:id/children", () => HttpResponse.json({ nodes: [] })),
 );
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
 afterEach(() => {
-  history.replaceState(null, "", "/");
-  server.resetHandlers();
   focusManager.setFocused(undefined);
   hydrationControl.pending.length = 0;
   hydrationControl.gate = null;
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const ENDED_MESSAGE = "Your session has ended. Sign in again.";
@@ -452,9 +443,7 @@ describe("App", () => {
     await screen.findByText("owner@example.com");
 
     refocus();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    await settled();
 
     expect(calls).toBe(2);
     expect(screen.getByText("owner@example.com")).toBeInTheDocument();

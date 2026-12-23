@@ -1,15 +1,16 @@
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
-import { Editor, type EditorHandle } from "./components/Editor";
+import { Editor, type EditorHandle, LIVE_DRAFT_DEBOUNCE_MS } from "./components/Editor";
 import { parseFrontmatter } from "./frontmatter";
 import { type PkmApi, PkmContext } from "./pkm";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { childrenKey } from "./treeCache";
+import { getShadowView } from "./test-editor";
+import { settled } from "./test-settled";
 
 const readStoredNotesSpy = vi.hoisted(() => vi.fn());
 vi.mock("./localCache", async (importOriginal) => {
@@ -80,15 +81,6 @@ function setupEditorVault(notes: { id: string; name: string; text: string }[], c
   const syncQueue = new SyncQueue(queryClient);
   const enqueueSave = vi.spyOn(syncQueue, "enqueueSave").mockImplementation(() => {});
   return { queryClient, pkm, openNote, syncQueue, enqueueSave };
-}
-
-function getShadowView(host: HTMLElement): { shadow: ShadowRoot; view: EditorView } {
-  const shadow = host.shadowRoot;
-  if (!shadow) throw new Error("Missing shadow root");
-  const textbox = shadow.querySelector<HTMLElement>('[role="textbox"]');
-  const view = textbox ? EditorView.findFromDOM(textbox) : null;
-  if (!view) throw new Error("Missing EditorView");
-  return { shadow, view };
 }
 
 describe("Editor inline query previews integration", () => {
@@ -1287,6 +1279,7 @@ describe("Editor inline query previews integration", () => {
         </SyncQueueContext.Provider>
       </QueryClientProvider>
     );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     const { getByTestId, rerender } = render(element());
     const { view } = getShadowView(getByTestId("editor-host"));
     act(() => {
@@ -1294,7 +1287,8 @@ describe("Editor inline query previews integration", () => {
     });
     await within(view.dom).findByRole("checkbox", { name: "Other task" });
     // Past the first settling renders, such as the live draft's.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    await act(() => vi.advanceTimersByTimeAsync(LIVE_DRAFT_DEBOUNCE_MS));
+    await settled();
 
     resultRenders.mockClear();
     for (const char of "ped") {

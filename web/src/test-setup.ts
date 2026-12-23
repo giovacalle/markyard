@@ -1,12 +1,13 @@
 import "fake-indexeddb/auto";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
-import { afterEach, beforeEach } from "vite-plus/test";
+import { afterEach, beforeEach, vi } from "vite-plus/test";
 import { resetCustomCssForTests } from "./customCss";
 import { resetUserPluginsForTests } from "./userPlugins";
-import { clearLocalCache } from "./localCache";
+import { resetLocalCacheForTests } from "./localCache";
 import { resetLockedNotes } from "./lockedNotes";
 import { resetSettings } from "./settings";
+import { resetOnline } from "./test-online";
 import { resetViewPrefs } from "./viewPrefs";
 
 // @ui-sdk/core calls getAnimations() unguarded when expanding/collapsing panels.
@@ -113,14 +114,20 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   cleanup();
+  // Lets the zero-delay timers of this test run before the next one starts: after a drop, for
+  // example, the Kanban board swallows clicks until such a timer fires.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   resetCustomCssForTests();
   resetUserPluginsForTests();
   localStorage.clear();
   resetViewPrefs();
   resetLockedNotes();
   resetSettings();
+  resetOnline();
+  history.replaceState(null, "", "/");
   document.documentElement.classList.remove("dark");
   document.documentElement.removeAttribute("data-layout");
-  await clearLocalCache();
+  await resetLocalCacheForTests();
 });

@@ -1,8 +1,9 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { type ComponentProps, Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { type PkmApi, PkmContext } from "./pkm";
 import { clickWrapper, renderNote } from "./test-note";
+import { settled } from "./test-settled";
 
 const kanbanImports = vi.hoisted(() => ({ count: 0 }));
 
@@ -47,9 +48,7 @@ describe("Kanban fence in the note", () => {
   // Runs first: proves notes without a kanban fence never import the kanban chunk.
   it("loads the kanban chunk only once a note has a kanban fence", async () => {
     const plain = await renderNote("# Plain\n\n```js\nlet a = 1;\n```\n");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settled();
     expect(kanbanImports.count).toBe(0);
     plain.unmount();
 
@@ -456,9 +455,7 @@ describe("Kanban fence drag and drop", () => {
     pointerMove(cardOf(board, "Four"));
     fireEvent.keyDown(document, { key: "Escape" });
     // The button is released well after Escape.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settled();
     pointerUp(one);
     fireEvent.click(one);
     expect(onContainerClick).not.toHaveBeenCalled();

@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 describe("ui-sdk live announcer test setup", () => {
   afterEach(() => {
-    vi.useRealTimers();
     for (const el of document.querySelectorAll("[data-ui-sdk-announcer]")) {
       el.remove();
     }

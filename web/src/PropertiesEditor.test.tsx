@@ -1,15 +1,14 @@
 import { ensureSyntaxTree } from "@codemirror/language";
-import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { LIVE_DRAFT_DEBOUNCE_MS } from "./components/Editor";
-import { clearLocalCache, writeCachedFile } from "./localCache";
+import { writeCachedFile } from "./localCache";
 import { setNoteLocked } from "./lockedNotes";
-import { findNoteHeading, findNoteView, waitForNoteView } from "./test-editor";
-import { resetViewPrefs } from "./viewPrefs";
+import { findNoteHeading, findNoteView, getNoteView, waitForNoteView } from "./test-editor";
+import { contentResponse, nodesModifiedAt, pressSave, startServer } from "./test-app";
+import { settled } from "./test-settled";
 
 const vaultReads = vi.hoisted(() => vi.fn());
 vi.mock("./localCache", async (importOriginal) => {
@@ -27,52 +26,9 @@ vi.mock("./localCache", async (importOriginal) => {
   };
 });
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(async () => {
-  vi.useRealTimers();
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-  window.localStorage.clear();
-  resetViewPrefs();
-  await clearLocalCache();
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-23T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: string, etag = '"etag-1"') {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
-
-function getEditorView(region: HTMLElement): EditorView {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const textbox = host?.shadowRoot?.querySelector<HTMLElement>(
-    '[role="textbox"][aria-label="Note text"]',
-  );
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found");
-  }
-  const view = EditorView.findFromDOM(textbox);
-  if (!view) {
-    throw new Error("EditorView not found");
-  }
-  return view;
-}
+const node = nodesModifiedAt("2026-11-23T12:00:00.000Z");
 
 function setupNote(
   markdown: string,
@@ -92,14 +48,6 @@ function setupNote(
       return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
     }),
   );
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
 }
 
 describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", () => {
@@ -164,9 +112,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     // Enter Edit mode.
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settled();
 
     // Zero duplicate `<details aria-label="Properties">` in Edit mode.
     expect(editor.querySelector("details[aria-label='Properties']")).toBeNull();
@@ -191,7 +137,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     expect(propsEditor).toHaveTextContent("status: ready");
 
     // CodeMirror contains body ONLY (no raw YAML fences).
-    const view = getEditorView(editor);
+    const view = getNoteView(editor);
     expect(view.state.doc.toString()).toBe("# Body\n\nParagraph.\n");
     expect(view.state.doc.toString()).not.toContain("status: ready");
   });
@@ -343,7 +289,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     fireEvent.click(within(propsEditor()).getByRole("button", { name: "Edit in </>" }));
     expect(within(propsEditor()).getByText("YAML frontmatter")).toBeInTheDocument();
 
-    const view = getEditorView(editor);
+    const view = getNoteView(editor);
     expect(view.state.doc.toString()).toContain("  author: Alice");
     expect(view.state.doc.toString()).toContain("status: draft");
 
@@ -399,7 +345,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     expect(
       within(propsEditor()).getByRole("button", { name: "Remove tag design" }),
     ).toBeInTheDocument();
-    expect(getEditorView(editor).state.doc.toString()).toBe("# Plain note\n\nBody text.\n");
+    expect(getNoteView(editor).state.doc.toString()).toBe("# Plain note\n\nBody text.\n");
 
     pressSave();
     await screen.findByText("Saved");
@@ -414,7 +360,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = getEditorView(editor);
+    const view = getNoteView(editor);
 
     // Paste a frontmatter block directly into CodeMirror while in Visual mode.
     act(() => {
@@ -448,7 +394,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = getEditorView(editor);
+    const view = getNoteView(editor);
     expect(view.state.doc.toString()).toBe("Body");
 
     // Insert leading newline at start of body, then type `x` at end.
@@ -596,7 +542,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     fireEvent.blur(input);
     fireEvent.click(yamlBtn);
 
-    expect(getEditorView(editor).state.doc.toString()).toContain("status: final");
+    expect(getNoteView(editor).state.doc.toString()).toContain("status: final");
   });
 
   it("keeps typed frontmatter YAML in the active editor buffer when toggling a task from an inline query widget", async () => {
@@ -644,7 +590,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = getEditorView(editor);
+    const view = getNoteView(editor);
     expect(view.state.doc.toString()).toBe("");
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

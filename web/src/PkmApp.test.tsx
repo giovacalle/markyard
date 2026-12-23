@@ -1,39 +1,18 @@
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { App } from "./App";
 import { formatLocalDate, todayNoteName } from "./commandSearch";
 import { writeCachedFile } from "./localCache";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
 import { findNoteHeading, findNoteText, parseNote } from "./test-editor";
 import { setViewPref } from "./viewPrefs";
+import { nodesModifiedAt, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  resetSettings();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-01T10:00:00.000Z";
-const node = (id: string, name: string, kind: "markdown" | "folder" = "markdown") => ({
-  id,
-  name,
-  kind,
-  modifiedTime: MODIFIED,
-});
-
+const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 const PLAN = "# Plan\n\n## Risks\n";
 const ALPHA = "Intro\r\n- see [[plan|the plan]] here\r\n";
 

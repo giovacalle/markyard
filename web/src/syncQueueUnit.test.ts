@@ -1,8 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import { ApiError } from "./api";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { ApiError, fetchContent } from "./api";
 import {
   deleteCachedRemoteFile,
   deleteCachedSubtree,
@@ -16,42 +15,13 @@ import {
 import { MAX_PARALLEL_UPLOADS, SyncQueue, UPLOAD_SLOT_MS } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 import { readTemplates } from "./vaultDocuments";
+import { contentResponse, deferred, nodesModifiedAt, startServer } from "./test-app";
+import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-23T10:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: string, etag: string) {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
+const node = nodesModifiedAt("2026-11-23T10:00:00.000Z");
 
 function makeQueue() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -360,7 +330,7 @@ describe("SyncQueue unit tests", () => {
 
   it("reverts db.files and React Query on discardFile (and deletes when baseText is missing)", async () => {
     const { queryClient, queue } = makeQueue();
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
 
     queue.enqueueSave("doc-1", "unsynced edit", '"etag-1"', "original text");
     await vi.waitFor(async () =>
@@ -408,13 +378,13 @@ describe("SyncQueue unit tests", () => {
     await queue.cancelDeletedFile("deleted-doc");
     queryClient.removeQueries({ queryKey: ["files", "deleted-doc", "content"] });
     put1Gate.resolve(new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } }));
-    await new Promise((r) => setTimeout(r, 30));
+    await settled();
     expect(queue.getFileState("deleted-doc").status).toBe("idle");
     expect(await readPendingWrite("deleted-doc")).toBeUndefined();
     expect(queryClient.getQueryData(["files", "deleted-doc", "content"])).toBeUndefined();
     // Stale unmount enqueueSave for deleted file is suppressed.
     queue.enqueueSave("deleted-doc", "resurrected", '"etag-1"', "old");
-    await new Promise((r) => setTimeout(r, 20));
+    await settled();
     expect(await readPendingWrite("deleted-doc")).toBeUndefined();
 
     // 2. In-flight PUT fails AFTER discardFile: must not record error or schedule retry.
@@ -424,7 +394,7 @@ describe("SyncQueue unit tests", () => {
     put2Gate.resolve(
       HttpResponse.json({ code: "upstream_error", message: "Fail" }, { status: 502 }),
     );
-    await new Promise((r) => setTimeout(r, 30));
+    await settled();
     expect(queue.getFileState("discarded-doc").status).toBe("idle");
 
     // 3. In-flight PUT resolves AFTER resetAll: must not write back to cache or state.
@@ -435,7 +405,7 @@ describe("SyncQueue unit tests", () => {
     expect(queue.sessionEpoch).toBe(epochBefore + 1);
     queryClient.clear();
     put3Gate.resolve(new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } }));
-    await new Promise((r) => setTimeout(r, 30));
+    await settled();
     expect(queue.getFileState("reset-doc").status).toBe("idle");
     expect(queryClient.getQueryData(["files", "reset-doc", "content"])).toBeUndefined();
     queue.dispose();
@@ -590,7 +560,7 @@ describe("SyncQueue unit tests", () => {
     });
 
     // Go offline: second read uses IndexedDB cache without hitting the network.
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     const second = await readTemplates(queryClient);
     expect(second).toEqual([{ id: "tpl-1", name: "Daily.md", text: "# {{date}}\n" }]);
     expect(fetches).toBe(1);
@@ -666,18 +636,59 @@ describe("SyncQueue unit tests", () => {
         { ifMatch: '"etag-2"', text: "rewritten" },
       ]);
       expect(await readPendingWrite("settle-rebase")).toBeUndefined();
+      expect(await readCachedFile("settle-rebase")).toEqual({
+        text: "rewritten",
+        revision: '"etag-3"',
+      });
+      queue.dispose();
+    });
+
+    it("treats a 412 as done when Drive already holds the edit (an earlier answer was lost)", async () => {
+      const { queue } = makeQueue();
+      let putCalls = 0;
+      server.use(
+        http.put("/api/files/settle-lost/content", () => {
+          putCalls += 1;
+          return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+        }),
+        http.get("/api/files/settle-lost/content", () => contentResponse("mine", '"etag-2"')),
+      );
+
+      const state = await queue.saveAndSettle("settle-lost", "mine", '"etag-1"', "original");
+      expect(state).toEqual({ status: "synced" });
+      expect(putCalls).toBe(1);
+      expect(await readPendingWrite("settle-lost")).toBeUndefined();
+      expect(await readCachedFile("settle-lost")).toEqual({ text: "mine", revision: '"etag-2"' });
+      queue.dispose();
+    });
+
+    it("sends a strong If-Match even when a proxy weakened Drive's ETag", async () => {
+      const { queue } = makeQueue();
+      const ifMatches: (string | null)[] = [];
+      server.use(
+        http.get("/api/files/settle-weak/content", () => contentResponse("start", 'W/"etag-1"')),
+        http.put("/api/files/settle-weak/content", ({ request }) => {
+          ifMatches.push(request.headers.get("If-Match"));
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+        }),
+      );
+
+      const { text, revision } = await fetchContent("settle-weak");
+      const state = await queue.saveAndSettle("settle-weak", "mine", revision, text);
+      expect(state).toEqual({ status: "synced" });
+      expect(ifMatches).toEqual(['"etag-1"']);
       queue.dispose();
     });
 
     it("settles with pending when offline and error (keeping outbox) on server failure", async () => {
       const { queue } = makeQueue();
 
-      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      setOnline(false);
       const offlineState = await queue.saveAndSettle("settle-off", "next", '"etag-1"', "orig");
       expect(offlineState).toEqual({ status: "pending" });
       expect(queue.hasPendingForFile("settle-off")).toBe(true);
 
-      Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      setOnline(true);
       server.use(
         http.put("/api/files/settle-500/content", () =>
           HttpResponse.json({ code: "upstream", message: "Boom" }, { status: 500 }),

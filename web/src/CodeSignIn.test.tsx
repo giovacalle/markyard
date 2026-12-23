@@ -1,11 +1,11 @@
-import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { App } from "./App";
+import { startServer } from "./test-app";
+import { waitForNoteView } from "./test-editor";
 
-const server = setupServer(
+const server = startServer(
   http.get("/api/root", () =>
     HttpResponse.json({
       id: "root-id",
@@ -16,19 +16,6 @@ const server = setupServer(
   ),
   http.get("/api/folders/:id/children", () => HttpResponse.json({ nodes: [] })),
 );
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  history.replaceState(null, "", "/");
-  server.resetHandlers();
-});
-
-afterAll(() => {
-  server.close();
-});
 
 const NOT_SIGNED_IN_CODE = { code: "unauthenticated", message: "Not signed in", authMode: "code" };
 
@@ -210,7 +197,7 @@ describe("access-code sign-in", () => {
     const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({
         changes: { from: 0, to: "original text".length, insert: "unsaved precious draft" },
@@ -241,18 +228,3 @@ describe("access-code sign-in", () => {
     expect(screen.queryByRole("region", { name: "Sign in" })).not.toBeInTheDocument();
   });
 });
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  const find = () => {
-    const textbox = region
-      .querySelector('[data-testid="editor-host"]')
-      ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-    const view = textbox ? EditorView.findFromDOM(textbox) : null;
-    if (!view) {
-      throw new Error("CodeMirror EditorView not found");
-    }
-    return view;
-  };
-  await vi.waitFor(find);
-  return find();
-}

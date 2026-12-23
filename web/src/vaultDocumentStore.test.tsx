@@ -12,6 +12,7 @@ import {
 } from "./localCache";
 import { childrenKey } from "./treeCache";
 import { useVaultDocuments } from "./useVaultDocuments";
+import { settled } from "./test-settled";
 import { useVaultNotes } from "./vaultDocuments";
 
 const reads = vi.hoisted(() => vi.fn<(ids: readonly string[] | "all") => void | Promise<void>>());
@@ -39,24 +40,26 @@ function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
-/** Longer than the store's debounce, for asserting that nothing more happens. */
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+/** Moves the clock past the store's debounce, to then assert that nothing more happened. */
+async function settledPastDebounce() {
+  await act(() => vi.advanceTimersByTimeAsync(400));
+  await settled();
+}
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
   reads.mockReset();
-  queryClient = new QueryClient();
+  // The clock moves by minutes here, which would otherwise expire the listing below.
+  queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
   queryClient.setQueryData(childrenKey("root"), NOTES);
   await writeCachedSession("owner@example.com");
   await writeCachedFile("a", "a one", "r1");
   await writeCachedFile("b", "b one", "r1");
 });
 
-afterEach(async () => {
-  // Before the real timers return, or a spy on the fake ones would bring those back.
+afterEach(() => {
   vi.restoreAllMocks();
-  vi.useRealTimers();
   queryClient.clear();
-  await clearLocalCache();
 });
 
 it("reads every note once for all views, then only the ones that were written", async () => {
@@ -84,7 +87,7 @@ it("keeps the same documents when a query event changes no data", async () => {
     await queryClient.invalidateQueries({ queryKey: childrenKey("root") });
     queryClient.setQueryData(childrenKey("root"), structuredClone(NOTES));
   });
-  await settle();
+  await settledPastDebounce();
 
   expect(result.current).toBe(before);
   expect(reads).toHaveBeenCalledTimes(1);
@@ -110,7 +113,7 @@ it("sees a note written after its last view closed", async () => {
 
 it("reads nothing while disabled", async () => {
   renderHook(() => useVaultDocuments(false), { wrapper });
-  await settle();
+  await settledPastDebounce();
   expect(reads).not.toHaveBeenCalled();
 });
 
@@ -203,7 +206,7 @@ it("reads everything again when the page returns from the back/forward cache", a
     tx.oncomplete = resolve;
   });
   db.close();
-  await settle();
+  await settledPastDebounce();
   expect(result.current?.[0].text).toBe("a one");
 
   act(() => {
@@ -232,7 +235,7 @@ it("keeps a note's last known text while its pending edit cannot be read", async
   const hasFailed = failNextRead("get", "outbox");
   await act(() => writeCachedFile("a", "a remote", "r2"));
   await waitFor(() => expect(hasFailed()).toBe(true));
-  await settle();
+  await settledPastDebounce();
   expect(result.current?.map((doc) => doc.text)).toEqual(["a edited", "b one"]);
 
   reads.mockClear();
@@ -243,7 +246,6 @@ it("keeps a note's last known text while its pending edit cannot be read", async
 });
 
 it("reads again by itself after a failed first read, a few times at most", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const timers = vi.spyOn(globalThis, "setTimeout");
   const getAll = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(() => {
     throw new DOMException("Storage error", "UnknownError");
@@ -288,10 +290,8 @@ it("reads notes and pending edits in one transaction, so a save cannot land in b
 it("lets the texts go some time after the last view closed", async () => {
   const first = renderHook(() => useVaultDocuments(), { wrapper });
   await waitFor(() => expect(first.result.current).toHaveLength(2));
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   first.unmount();
   vi.advanceTimersByTime(10_000);
-  vi.useRealTimers();
 
   const { result } = renderHook(() => useVaultDocuments(), { wrapper });
   expect(result.current).toBeNull();
@@ -314,16 +314,14 @@ it.each([
   ["a second read still queued", 2],
 ])("ignores %s when its views closed for good", async (_case, views) => {
   const release = holdNextRead();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   for (let i = 0; i < views; i += 1) {
     renderHook(() => useVaultDocuments(), { wrapper }).unmount();
   }
   await act(async () => {});
   expect(reads).toHaveBeenCalledTimes(1);
   vi.advanceTimersByTime(10_000);
-  vi.useRealTimers();
   release();
-  await settle();
+  await settledPastDebounce();
   // Nothing watches the stored notes now, so nothing would have caught this write.
   await writeCachedFile("a", "a two", "r2");
 

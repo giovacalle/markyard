@@ -1,19 +1,16 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vite-plus/test";
+import { beforeEach, expect, it } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { writeCachedFile, writeCachedSession } from "./localCache";
 import { SyncQueue } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 import { freshNote, readVaultDocuments, saveVaultDocument } from "./vaultDocuments";
+import { startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 beforeEach(() => writeCachedSession("owner@example.com"));
-afterEach(() => server.resetHandlers());
-afterAll(() => server.close());
 
 it("reports a conflict when the text in memory is older than the stored copy", async () => {
   let driveText = "theirs";

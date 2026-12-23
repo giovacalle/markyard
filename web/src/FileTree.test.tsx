@@ -1,33 +1,20 @@
 import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { writeCachedFolder } from "./localCache";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
+import { nodesModifiedAt, startServer } from "./test-app";
+import { settled } from "./test-settled";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
   focusManager.setFocused(undefined);
-  resetSettings();
 });
 
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-01T10:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
+const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 
 function refocus() {
   act(() => {
@@ -158,32 +145,30 @@ describe("file tree of the root folder", () => {
     expect(screen.queryByRole("tree", { name: "Notes" })).not.toBeInTheDocument();
   });
 
-  // test-timeout-allowed: waits out the real 1 s Retry-After delay the assertions measure.
   it("retries a rate_limited answer after the delay the BFF gives, without an error flash", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     signedInWithRoot();
-    const calledAt: number[] = [];
+    let calls = 0;
     server.use(
       http.get("/api/folders/:id/children", () => {
-        calledAt.push(Date.now());
-        return calledAt.length === 1
+        calls += 1;
+        return calls === 1
           ? rateLimited("1")
           : HttpResponse.json({ nodes: [node("1", "a.md", "markdown")] });
       }),
     );
     render(<App />);
 
-    await screen.findByText("Loading folder…");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
-    expect(calledAt).toHaveLength(1);
+    await settled();
+    await act(() => vi.advanceTimersByTimeAsync(900));
+    await settled();
+    expect(calls).toBe(1);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByText("Loading folder…")).toBeInTheDocument();
 
-    // test-timeout-allowed: waits out the real 1 s Retry-After delay the next assertion measures.
-    await screen.findByRole("tree", { name: "Notes" }, { timeout: 3000 });
-    expect(calledAt).toHaveLength(2);
-    expect(calledAt[1] - calledAt[0]).toBeGreaterThanOrEqual(900);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    await vi.waitFor(() => expect(screen.getByRole("tree", { name: "Notes" })).toBeInTheDocument());
+    expect(calls).toBe(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 

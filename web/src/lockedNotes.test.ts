@@ -12,7 +12,6 @@ import {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  localStorage.clear();
   resetLockedNotes();
 });
 

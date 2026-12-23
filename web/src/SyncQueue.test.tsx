@@ -1,9 +1,6 @@
-import { EditorView } from "@codemirror/view";
-import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
 import {
@@ -15,81 +12,19 @@ import {
   writeCachedRoot,
   writeCachedSession,
 } from "./localCache";
-import { findNoteHeading } from "./test-editor";
+import { enterEditor, findNoteHeading, waitForNoteView } from "./test-editor";
+import { contentResponse, node, pressSave, startServer } from "./test-app";
+import { changeConnection } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 
 beforeAll(async () => {
-  server.listen({ onUnhandledFrame: "error" });
   await preloadEditor();
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
-  onlineManager.setOnline(true);
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: BodyInit, etag = '"etag-1"') {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
-
-function getEditorTextbox(region: HTMLElement): HTMLElement {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const shadow = host?.shadowRoot;
-  const textbox = shadow?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found inside shadow root");
-  }
-  return textbox;
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  await vi.waitFor(() => getEditorTextbox(region));
-  const view = EditorView.findFromDOM(getEditorTextbox(region));
-  if (!view) {
-    throw new Error("CodeMirror EditorView not found on textbox");
-  }
-  return view;
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
-
-function setOnline(value: boolean) {
-  Object.defineProperty(navigator, "onLine", { configurable: true, value });
-  act(() => {
-    window.dispatchEvent(new Event(value ? "online" : "offline"));
-  });
-}
-
-async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Editor" });
-  const canvas = await within(preview).findByTestId("editor-canvas");
-  fireEvent.click(canvas);
-  return screen.findByRole("region", { name: "Editor" });
-}
 
 const OFFLINE_EDIT_DOC = node("doc-1", "a.md", "markdown");
 const OFFLINE_EDIT_PENDING = {
@@ -144,11 +79,11 @@ describe("local-first writes and background sync queue", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("# Initial"));
 
     // Go offline, edit the note, and press Cmd+S.
-    setOnline(false);
+    changeConnection(false);
     act(() => {
       view.dispatch({ changes: { from: 0, to: "# Initial".length, insert: "# Offline edit" } });
     });
@@ -189,9 +124,9 @@ describe("local-first writes and background sync queue", () => {
       !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 
     render(<App />);
-    const view = await getEditorView(await enterEditor());
+    const view = await waitForNoteView(await enterEditor());
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("# Initial"));
-    setOnline(false);
+    changeConnection(false);
     act(() => {
       view.dispatch({ changes: { from: 0, to: "# Initial".length, insert: "# Offline edit" } });
     });
@@ -205,7 +140,7 @@ describe("local-first writes and background sync queue", () => {
     ).toBeInTheDocument();
     expect(isCloseBlocked()).toBe(true);
 
-    setOnline(true);
+    changeConnection(true);
     await vi.waitFor(() => expect(puts).toEqual(["# Offline edit"]));
     await vi.waitFor(() => expect(isCloseBlocked()).toBe(false));
   });
@@ -213,7 +148,7 @@ describe("local-first writes and background sync queue", () => {
   it("reopens an offline edit after reload and syncs to Drive automatically on reconnect", async () => {
     const puts: { ifMatch: string | null; text: string }[] = [];
     await seedOfflineEdit();
-    setOnline(false);
+    changeConnection(false);
     server.use(
       http.get("/api/session", () => HttpResponse.error()),
       http.get("/api/root", () => HttpResponse.error()),
@@ -242,7 +177,7 @@ describe("local-first writes and background sync queue", () => {
       ),
       http.get("/api/files/doc-1/content", () => contentResponse("# Initial", '"etag-1"')),
     );
-    setOnline(true);
+    changeConnection(true);
 
     expect(await within(offlinePreview).findByText("Saved")).toBeInTheDocument();
     expect(puts).toEqual([{ ifMatch: '"etag-1"', text: "# Offline edit" }]);
@@ -289,7 +224,7 @@ describe("local-first writes and background sync queue", () => {
       render(<App />);
       fireEvent.click(await screen.findByRole("treeitem", { name: /a\.md/ }));
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
 
       act(() => {
         view.dispatch({ changes: { from: 0, to: "# A".length, insert: "# A saved in bg" } });
@@ -350,7 +285,7 @@ describe("local-first writes and background sync queue", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("v0"));
 
     // Save v1 (stays in flight).
@@ -405,7 +340,7 @@ describe("local-first writes and background sync queue", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("hello"));
 
     act(() => {

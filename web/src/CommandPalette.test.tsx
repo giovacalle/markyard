@@ -1,8 +1,6 @@
-import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import {
   clearRecentFiles,
@@ -13,65 +11,21 @@ import {
   todayNoteInitialContent,
   todayNoteName,
 } from "./commandSearch";
-import { clearLocalCache, writeCachedFile } from "./localCache";
-import { resetSettings, updateSettings } from "./settings";
+import { writeCachedFile } from "./localCache";
+import { updateSettings } from "./settings";
 import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
-import { findNoteHeading } from "./test-editor";
+import { findNoteHeading, getNoteView } from "./test-editor";
+import { contentResponse, nodesModifiedAt, pressCmdK, startServer } from "./test-app";
+import { settled } from "./test-settled";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(async () => {
-  server.resetHandlers();
-  resetSettings();
-  history.replaceState(null, "", "/");
+afterEach(() => {
   clearRecentFiles();
-  window.localStorage.clear();
-  await clearLocalCache();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const MODIFIED = "2026-11-21T01:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: string, etag = '"etag-1"') {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
-
-function pressCmdK() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
-
-function getEditorView(region: HTMLElement): EditorView {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const textbox = host?.shadowRoot?.querySelector<HTMLElement>(
-    '[role="textbox"][aria-label="Note text"]',
-  );
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found");
-  }
-  const view = EditorView.findFromDOM(textbox);
-  if (!view) {
-    throw new Error("EditorView not found");
-  }
-  return view;
-}
+const node = nodesModifiedAt(MODIFIED);
 
 describe("commandSearch unit helpers", () => {
   it("scores fuzzy matches and returns highlight indices", () => {
@@ -606,7 +560,7 @@ describe("Command Palette (Cmd+K)", () => {
       // Enter Editor mode, open Cmd+K (should stay in Editor!), and jump to `## Architecture` (line 5).
       fireEvent.click(within(preview).getByTestId("editor-canvas"));
       const editor = await screen.findByRole("region", { name: "Editor" });
-      await vi.waitFor(() => getEditorView(editor));
+      await vi.waitFor(() => getNoteView(editor));
 
       pressCmdK();
       dialog = await screen.findByRole("dialog", { name: "Command palette" });
@@ -617,7 +571,7 @@ describe("Command Palette (Cmd+K)", () => {
       fireEvent.keyDown(input, { key: "Enter" });
 
       await vi.waitFor(() => {
-        const view = getEditorView(editor);
+        const view = getNoteView(editor);
         const cursorLine = view.state.doc.lineAt(view.state.selection.main.head).number;
         expect(cursorLine).toBe(5);
       });
@@ -920,7 +874,7 @@ describe("Command Palette (Cmd+K)", () => {
       within(editor).getByRole("heading", { level: 2, name: "Launch Plan.md" }),
     ).toBeInTheDocument();
     await vi.waitFor(() => {
-      const view = getEditorView(editor);
+      const view = getNoteView(editor);
       expect(view.state.doc.toString()).toBe(expectedBody);
       expect(view.state.selection.main.head).toBe(expectedCursor);
     });
@@ -1038,15 +992,16 @@ describe("Command Palette (Cmd+K)", () => {
 
     pressCmdK();
     const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "orchid" } });
+    // Past the 220 ms debounce of a Drive search.
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    await settled();
 
-    expect(await within(palette).findByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
+    expect(within(palette).getByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
     expect(within(palette).getByText(/pin the vault offline/i)).toBeInTheDocument();
     expect(within(palette).queryByText(/Searching Drive/i)).toBeNull();
     expect(within(palette).queryByText(/Searching Google Drive/i)).toBeNull();
-
-    // Wait past the 220ms Drive-search debounce to verify /api/search is never called.
-    await new Promise((resolve) => setTimeout(resolve, 300));
     expect(searchCalls).toBe(0);
     expect(within(palette).queryByRole("option", { name: /remote\.md/ })).toBeNull();
   });

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { concealMarkup } from "./concealMarkup";
 import { matchCodeLanguage } from "./editorCodeLanguages";
 import { editorTasks } from "./editorTasks";
+import { lineTexts } from "./test-editor";
 
 let activeViews: EditorView[] = [];
 
@@ -50,12 +51,6 @@ function mountView(
 
 function checkboxes(view: EditorView): HTMLInputElement[] {
   return Array.from(view.contentDOM.querySelectorAll<HTMLInputElement>("input.cm-md-task"));
-}
-
-function lineTexts(view: EditorView): string[] {
-  return Array.from(view.contentDOM.querySelectorAll(".cm-line")).map(
-    (line) => line.textContent ?? "",
-  );
 }
 
 describe("editorTasks", () => {

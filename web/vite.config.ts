@@ -107,6 +107,39 @@ function pwaServiceWorker(): Plugin {
   };
 }
 
+/** Tests of plain logic: no DOM, no IndexedDB, so they run in Node without `test-setup.ts`. */
+const NODE_TESTS = [
+  "src/attachmentRefs.test.ts",
+  "src/attachmentResolver.test.ts",
+  "src/attachmentTags.test.ts",
+  "src/attachmentUsage.test.ts",
+  "src/documentStats.test.ts",
+  "src/editorCodeLanguages.test.ts",
+  "src/fenceRewrite.test.ts",
+  "src/folderPath.test.ts",
+  "src/frontmatter.test.ts",
+  "src/imageCache.test.ts",
+  "src/kanban.test.ts",
+  "src/linkIndex.test.ts",
+  "src/markdownEditing.test.ts",
+  "src/noteAttachments.test.ts",
+  "src/platform.test.ts",
+  "src/pluginCatalog.test.ts",
+  "src/pluginProtocol.test.ts",
+  "src/pluginSandboxPage.test.ts",
+  "src/pluginSandboxTokens.test.ts",
+  "src/queryBoardMove.test.ts",
+  "src/queryBoard.test.ts",
+  "src/queryEngineMemo.test.ts",
+  "src/queryEngine.test.ts",
+  "src/sw.test.ts",
+  "src/tasks.test.ts",
+  "src/taskToggle.test.ts",
+  "src/templates.test.ts",
+  "src/toolbarOverflow.test.ts",
+  "src/wikilinks.test.ts",
+];
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), pluginSandboxPage(), pwaServiceWorker()],
   build: {
@@ -153,8 +186,21 @@ export default defineConfig({
     },
   },
   test: {
-    environment: "jsdom",
-    setupFiles: ["./src/test-setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}"],
+    projects: [
+      {
+        extends: true,
+        test: { name: "node", environment: "node", include: NODE_TESTS },
+      },
+      {
+        extends: true,
+        test: {
+          name: "jsdom",
+          environment: "jsdom",
+          setupFiles: ["./src/test-setup.ts"],
+          include: ["src/**/*.test.{ts,tsx}"],
+          exclude: NODE_TESTS,
+        },
+      },
+    ],
   },
 });

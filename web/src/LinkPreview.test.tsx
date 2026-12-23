@@ -1,26 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { ExternalLink } from "./components/LinkPreview";
 import { renderNote } from "./test-note";
+import { startServer } from "./test-app";
+import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
-const server = setupServer();
+const server = startServer();
 const requested: string[] = [];
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
 afterEach(() => {
-  server.resetHandlers();
   requested.length = 0;
   vi.restoreAllMocks();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const RICH = {
@@ -92,9 +85,12 @@ describe("external link hover preview", () => {
     expect(card).toHaveAttribute("data-open");
     expect(requested).toEqual(["https://example.com/post"]);
 
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.pointerLeave(link, { pointerType: "mouse", relatedTarget: card });
     fireEvent.pointerEnter(card, { pointerType: "mouse" });
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    // Past the 150 ms close delay.
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    vi.useRealTimers();
     expect(screen.getByLabelText("Link preview")).toBeInTheDocument();
 
     act(() => {
@@ -194,12 +190,14 @@ describe("external link hover preview", () => {
       "[post](https://example.com/post) and [local](/api/files/x/blob)",
       null,
     );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     keyboardFocus(note.getByRole("link", { name: "post" }));
     keyboardFocus(note.getByRole("link", { name: "local" }));
     hover(note.getByRole("link", { name: "post" }));
     expect(note.getByRole("link", { name: "local" })).not.toHaveAttribute("target");
     // Past the 200 ms open delay, so an opened card would have had time to fetch.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    await settled();
     expect(requested).toEqual([]);
   });
 });
@@ -228,7 +226,7 @@ describe("bare URL bookmark card", () => {
     );
     const note = await renderLinks("https://a.test/");
     await waitFor(() => expect(requested).toEqual(["https://a.test/"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     expect(note.queryByTestId("link-bookmark")).toBeNull();
     expect(note.getByRole("link", { name: "https://a.test/" })).toBeInTheDocument();
     expect(note.queryByRole("alert")).toBeNull();
@@ -238,16 +236,16 @@ describe("bare URL bookmark card", () => {
     serve(() => HttpResponse.json({ error: "boom" }, { status: 500 }));
     const note = await renderLinks("https://b.test/");
     await waitFor(() => expect(requested).toEqual(["https://b.test/"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     expect(note.queryByTestId("link-bookmark")).toBeNull();
     expect(note.getByRole("link", { name: "https://b.test/" })).toBeInTheDocument();
   });
 
   it("does not fetch while offline", async () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setOnline(false);
     serve(() => HttpResponse.json(RICH));
     const note = await renderLinks("https://c.test/");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await settled();
     expect(requested).toEqual([]);
     expect(note.getByRole("link", { name: "https://c.test/" })).toBeInTheDocument();
   });

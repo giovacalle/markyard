@@ -3,29 +3,16 @@ import { forceParsing } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { useState } from "react";
 import { MAX_ATTACHMENT_BYTES, type UploadedAttachment } from "./api";
 import { relativeReference, resolveAttachmentRef } from "./attachmentResolver";
 import { Editor } from "./components/Editor";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
+import { startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  resetSettings();
-  Reflect.deleteProperty(navigator, "onLine");
-});
-
-afterAll(() => {
-  server.close();
-});
+const server = startServer();
 
 /** Renders the editor with a stand-in for the note header row its formatting toolbar renders into. */
 function EditorWithToolbarRow(props: Parameters<typeof Editor>[0]) {
@@ -226,7 +213,7 @@ describe("Editor inline images", () => {
     pasteFiles(view, [image("huge.png", "image/png", MAX_ATTACHMENT_BYTES + 1)]);
     expect(screen.getByRole("alert")).toHaveTextContent("“huge.png” is larger than 10 MB");
 
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     pasteFiles(view, [image()]);
     expect(screen.getByRole("alert")).toHaveTextContent("You are offline");
 

@@ -1,7 +1,6 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import {
   CACHE_STALE_TIMESTAMP,
@@ -27,15 +26,15 @@ import {
   resolveVaultFolderSync,
   withoutAttachmentsFolder,
 } from "./vaultFolders";
+import { nodesModifiedAt, startServer } from "./test-app";
+import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
-const server = setupServer();
+const server = startServer();
 
 const MODIFIED = "2026-11-21T09:05:00.000Z";
+const node = nodesModifiedAt(MODIFIED);
 const ROOT: DriveNode = { id: "root-id", name: "Notes", kind: "folder", modifiedTime: MODIFIED };
-
-function node(id: string, name: string, kind: DriveNode["kind"] = "folder"): DriveNode {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
 
 function makeClient(rootChildren?: DriveNode[]): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -46,28 +45,10 @@ function makeClient(rootChildren?: DriveNode[]): QueryClient {
   return client;
 }
 
-function setOnline(online: boolean): void {
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: online });
-}
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(async () => {
-  server.resetHandlers();
-  setOnline(true);
-  await clearLocalCache();
-});
-
-afterAll(() => {
-  server.close();
-});
-
 describe("matchFolderChild", () => {
   it("matches case-insensitively and prefers exact case regardless of order", () => {
-    const lower = node("dir-lower", "templates");
-    const exact = node("dir-exact", "Templates");
+    const lower = node("dir-lower", "templates", "folder");
+    const exact = node("dir-exact", "Templates", "folder");
     const file = node("file-1", "Templates", "markdown");
 
     expect(matchFolderChild([file, lower, exact], "Templates")).toEqual(exact);
@@ -79,8 +60,8 @@ describe("matchFolderChild", () => {
 
 describe("resolveVaultFolderSync", () => {
   it("resolves single-segment, nested, and empty (vault root) paths with pathIds and nodes", () => {
-    const meta = node("meta-id", "Meta");
-    const templates = node("tpl-id", "Templates");
+    const meta = node("meta-id", "Meta", "folder");
+    const templates = node("tpl-id", "Templates", "folder");
     const client = makeClient([meta]);
     client.setQueryData(childrenKey(meta.id), [templates]);
 
@@ -105,12 +86,12 @@ describe("resolveVaultFolderSync", () => {
   });
 
   it("prefers exact case over case-insensitive matches at every level", () => {
-    const metaLower = node("meta-lower", "meta");
-    const metaExact = node("meta-exact", "Meta");
-    const tplLower = node("tpl-lower", "templates");
-    const tplExact = node("tpl-exact", "Templates");
+    const metaLower = node("meta-lower", "meta", "folder");
+    const metaExact = node("meta-exact", "Meta", "folder");
+    const tplLower = node("tpl-lower", "templates", "folder");
+    const tplExact = node("tpl-exact", "Templates", "folder");
     const client = makeClient([metaLower, metaExact]);
-    client.setQueryData(childrenKey(metaLower.id), [node("wrong-tpl", "Templates")]);
+    client.setQueryData(childrenKey(metaLower.id), [node("wrong-tpl", "Templates", "folder")]);
     client.setQueryData(childrenKey(metaExact.id), [tplLower, tplExact]);
 
     const exact = resolveVaultFolderSync(client, "Meta/Templates");
@@ -124,16 +105,16 @@ describe("resolveVaultFolderSync", () => {
     const insensitive = resolveVaultFolderSync(client, "META/TEMPLATES");
     expect(insensitive).toEqual({
       status: "found",
-      folder: node("wrong-tpl", "Templates"),
+      folder: node("wrong-tpl", "Templates", "folder"),
       pathIds: [ROOT.id, metaLower.id, "wrong-tpl"],
-      nodes: [metaLower, node("wrong-tpl", "Templates")],
+      nodes: [metaLower, node("wrong-tpl", "Templates", "folder")],
     });
   });
 
   it("reports missing at root or nested level with traversed pathIds", () => {
-    const meta = node("meta-id", "Meta");
+    const meta = node("meta-id", "Meta", "folder");
     const client = makeClient([meta]);
-    client.setQueryData(childrenKey(meta.id), [node("other-id", "Other")]);
+    client.setQueryData(childrenKey(meta.id), [node("other-id", "Other", "folder")]);
 
     expect(resolveVaultFolderSync(client, "Missing/Sub")).toEqual({
       status: "missing",
@@ -161,7 +142,7 @@ describe("resolveVaultFolderSync", () => {
       remainingSegments: ["Meta", "Templates"],
     });
 
-    const meta = node("meta-id", "Meta");
+    const meta = node("meta-id", "Meta", "folder");
     const client = makeClient([meta]);
     expect(resolveVaultFolderSync(client, "Meta/Templates")).toEqual({
       status: "unknown",
@@ -173,8 +154,8 @@ describe("resolveVaultFolderSync", () => {
   });
 
   it("reflects ancestor renames and deletions on re-resolution", () => {
-    const meta = node("meta-id", "Meta");
-    const templates = node("tpl-id", "Templates");
+    const meta = node("meta-id", "Meta", "folder");
+    const templates = node("tpl-id", "Templates", "folder");
     const client = makeClient([meta]);
     client.setQueryData(childrenKey(meta.id), [templates]);
 
@@ -199,8 +180,8 @@ describe("resolveVaultFolderSync", () => {
 
 describe("resolveVaultFolder", () => {
   it("fetches missing intermediate listings online, caches them, and calls onCacheWrite", async () => {
-    const meta = node("meta-id", "Meta");
-    const templates = node("tpl-id", "Templates");
+    const meta = node("meta-id", "Meta", "folder");
+    const templates = node("tpl-id", "Templates", "folder");
     const client = makeClient([meta]);
     const cacheWrites = vi.fn((write: () => void) => write());
 
@@ -225,7 +206,7 @@ describe("resolveVaultFolder", () => {
   });
 
   it("returns unknown offline when an intermediate listing is not cached, with zero HTTP calls", async () => {
-    const meta = node("meta-id", "Meta");
+    const meta = node("meta-id", "Meta", "folder");
     const client = makeClient([meta]);
     setOnline(false);
 
@@ -240,7 +221,7 @@ describe("resolveVaultFolder", () => {
   });
 
   it("returns unknown when an online fetch fails", async () => {
-    const meta = node("meta-id", "Meta");
+    const meta = node("meta-id", "Meta", "folder");
     const client = makeClient([meta]);
     server.use(
       http.get("/api/folders/meta-id/children", () => new HttpResponse(null, { status: 500 })),
@@ -257,7 +238,7 @@ describe("resolveVaultFolder", () => {
   });
 
   it("never fetches local: folder IDs over HTTP", async () => {
-    const localMeta = node(makeLocalId(), "Meta");
+    const localMeta = node(makeLocalId(), "Meta", "folder");
     const client = makeClient([localMeta]);
 
     const res = await resolveVaultFolder(client, "Meta/Templates");
@@ -271,8 +252,8 @@ describe("resolveVaultFolder", () => {
   });
 
   it("refetches stale or invalidated intermediate listings online instead of reporting missing", async () => {
-    const meta = node("meta-id", "Meta");
-    const templates = node("tpl-id", "Templates");
+    const meta = node("meta-id", "Meta", "folder");
+    const templates = node("tpl-id", "Templates", "folder");
     const brief = node("brief-id", "Brief.md", "markdown");
     const client = makeClient([meta]);
     client.setQueryData(childrenKey(meta.id), [], { updatedAt: CACHE_STALE_TIMESTAMP });
@@ -306,8 +287,8 @@ describe("resolveVaultFolder", () => {
   });
 
   it("refetches a stale target templates folder listing online", async () => {
-    const meta = node("meta-id", "Meta");
-    const templates = node("tpl-id", "Templates");
+    const meta = node("meta-id", "Meta", "folder");
+    const templates = node("tpl-id", "Templates", "folder");
     const brief = node("brief-id", "Brief.md", "markdown");
     const client = makeClient([meta]);
     client.setQueryData(childrenKey(meta.id), [templates]);
@@ -325,8 +306,8 @@ describe("resolveVaultFolder", () => {
   });
 
   it("falls back to stale cached listings for readTemplates when a refresh fails with 503", async () => {
-    const meta = node("meta-id", "Meta");
-    const templates = node("tpl-id", "Templates");
+    const meta = node("meta-id", "Meta", "folder");
+    const templates = node("tpl-id", "Templates", "folder");
     const brief = node("brief-id", "Brief.md", "markdown");
     const client = makeClient([meta]);
     client.setQueryData(childrenKey(meta.id), [templates], { updatedAt: CACHE_STALE_TIMESTAMP });
@@ -343,14 +324,14 @@ describe("resolveVaultFolder", () => {
   });
 
   it("defers root fetches under requireRootListing when unloaded or actively observed, but refetches an inactive invalidated root", async () => {
-    const meta = node("meta-id", "Meta");
-    const templates = node("tpl-id", "Templates");
+    const meta = node("meta-id", "Meta", "folder");
+    const templates = node("tpl-id", "Templates", "folder");
     let rootFetches = 0;
 
     server.use(
       http.get("/api/folders/root-id/children", () => {
         rootFetches += 1;
-        return HttpResponse.json({ nodes: [node("meta-id", "Archive")] });
+        return HttpResponse.json({ nodes: [node("meta-id", "Archive", "folder")] });
       }),
     );
 
@@ -411,7 +392,7 @@ describe("resolveVaultFolder", () => {
 
 describe("loadFolderChildren", () => {
   it("rejects only the aborting caller and lets the shared fetch finish for the others", async () => {
-    const fresh = [node("fresh-id", "Fresh")];
+    const fresh = [node("fresh-id", "Fresh", "folder")];
     let release: (() => void) | null = null;
     server.use(
       http.get("/api/folders/root-id/children", async () => {
@@ -422,7 +403,7 @@ describe("loadFolderChildren", () => {
       }),
     );
     const client = makeClient();
-    client.setQueryData(childrenKey(ROOT.id), [node("meta-id", "Meta")], {
+    client.setQueryData(childrenKey(ROOT.id), [node("meta-id", "Meta", "folder")], {
       updatedAt: CACHE_STALE_TIMESTAMP,
     });
 
@@ -451,7 +432,7 @@ describe("loadFolderChildren", () => {
         await new Promise<void>((resolve) => {
           release = resolve;
         });
-        return HttpResponse.json({ nodes: [node("secret-id", "Secret")] });
+        return HttpResponse.json({ nodes: [node("secret-id", "Secret", "folder")] });
       }),
     );
     const client = makeClient();
@@ -465,7 +446,7 @@ describe("loadFolderChildren", () => {
 
     release!();
     await loading;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     expect(await readAllCachedFolders()).toEqual([]);
   });
 
@@ -476,7 +457,7 @@ describe("loadFolderChildren", () => {
         await new Promise<void>((resolve) => {
           release = resolve;
         });
-        return HttpResponse.json({ nodes: [node("templates-id", "Templates")] });
+        return HttpResponse.json({ nodes: [node("templates-id", "Templates", "folder")] });
       }),
     );
     const client = makeClient();
@@ -495,7 +476,7 @@ describe("loadFolderChildren", () => {
     await vi.waitFor(() => {
       expect(client.getQueryState(childrenKey(ROOT.id))?.fetchStatus).toBe("idle");
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     expect(await readAllCachedFolders()).toEqual([]);
   });
 });
@@ -508,12 +489,12 @@ describe("resolveVaultFolder shared root refresh", () => {
         await new Promise<void>((resolve) => {
           release = resolve;
         });
-        return HttpResponse.json({ nodes: [node("meta-id", "Meta")] });
+        return HttpResponse.json({ nodes: [node("meta-id", "Meta", "folder")] });
       }),
     );
     // The stale cached listing predates the "Meta" folder.
     const client = makeClient();
-    client.setQueryData(childrenKey(ROOT.id), [node("old-id", "Old")], {
+    client.setQueryData(childrenKey(ROOT.id), [node("old-id", "Old", "folder")], {
       updatedAt: CACHE_STALE_TIMESTAMP,
     });
 
@@ -565,7 +546,7 @@ describe("ensureVaultFolder", () => {
         const body = (await request.json()) as { name: string };
         created.push({ parentId: String(params.parentId), name: body.name });
         const id = body.name === "Journal" ? "journal-id" : "daily-id";
-        return HttpResponse.json(node(id, body.name), { status: 201 });
+        return HttpResponse.json(node(id, body.name, "folder"), { status: 201 });
       }),
     );
 
@@ -575,18 +556,18 @@ describe("ensureVaultFolder", () => {
       { parentId: "journal-id", name: "Daily" },
     ]);
     expect(first).toEqual({
-      folder: node("daily-id", "Daily"),
+      folder: node("daily-id", "Daily", "folder"),
       pathIds: [ROOT.id, "journal-id", "daily-id"],
-      nodes: [node("journal-id", "Journal"), node("daily-id", "Daily")],
+      nodes: [node("journal-id", "Journal", "folder"), node("daily-id", "Daily", "folder")],
       created: true,
     });
 
     // Second call finds both segments in cache without creating anything.
     const second = await ensureVaultFolder(client, opsQueue, ROOT, "journal/daily");
     expect(second).toEqual({
-      folder: node("daily-id", "Daily"),
+      folder: node("daily-id", "Daily", "folder"),
       pathIds: [ROOT.id, "journal-id", "daily-id"],
-      nodes: [node("journal-id", "Journal"), node("daily-id", "Daily")],
+      nodes: [node("journal-id", "Journal", "folder"), node("daily-id", "Daily", "folder")],
       created: false,
     });
     expect(created).toHaveLength(2);
@@ -597,8 +578,8 @@ describe("ensureVaultFolder", () => {
     const client = makeClient([]);
     const syncQueue = new SyncQueue(client);
     const opsQueue = new OpsQueue(client, syncQueue);
-    const journal = node("journal-remote", "Journal");
-    const daily = node("daily-remote", "Daily");
+    const journal = node("journal-remote", "Journal", "folder");
+    const daily = node("daily-remote", "Daily", "folder");
 
     server.use(
       http.post("/api/folders/root-id/folders", () =>
@@ -645,8 +626,8 @@ describe("ensureVaultFolder", () => {
 
     // Reconnect: Journal already exists (409 adopt preferring exact case over `journal`), and
     // Daily gets created under the adopted ID.
-    const journalRemote = node("journal-real", "Journal");
-    const dailyRemote = node("daily-real", "Daily");
+    const journalRemote = node("journal-real", "Journal", "folder");
+    const dailyRemote = node("daily-real", "Daily", "folder");
     const postCalls: { parentId: string; name: string }[] = [];
     server.use(
       http.post("/api/folders/:parentId/folders", async ({ params, request }) => {
@@ -658,7 +639,7 @@ describe("ensureVaultFolder", () => {
         return HttpResponse.json(dailyRemote, { status: 201 });
       }),
       http.get("/api/folders/root-id/children", () =>
-        HttpResponse.json({ nodes: [node("journal-lower", "journal"), journalRemote] }),
+        HttpResponse.json({ nodes: [node("journal-lower", "journal", "folder"), journalRemote] }),
       ),
       http.get("/api/folders/journal-real/children", () => HttpResponse.json({ nodes: [] })),
     );
@@ -674,9 +655,9 @@ describe("ensureVaultFolder", () => {
   });
 
   it("adopts a case-differing remote folder on reconnect without creating a duplicate and keeps siblings", async () => {
-    const journal = node("journal-id", "Journal");
-    const remoteDaily = node("daily-lower", "daily");
-    const remoteTemplates = node("tpl-sibling", "Templates");
+    const journal = node("journal-id", "Journal", "folder");
+    const remoteDaily = node("daily-lower", "daily", "folder");
+    const remoteTemplates = node("tpl-sibling", "Templates", "folder");
     const client = makeClient([journal]);
     const syncQueue = new SyncQueue(client);
     const opsQueue = new OpsQueue(client, syncQueue);
@@ -707,7 +688,7 @@ describe("ensureVaultFolder", () => {
       http.post("/api/folders/:parentId/folders", async ({ params, request }) => {
         const body = (await request.json()) as { name: string };
         postCalls.push({ parentId: String(params.parentId), name: body.name });
-        return HttpResponse.json(node("dup-daily", body.name), { status: 201 });
+        return HttpResponse.json(node("dup-daily", body.name, "folder"), { status: 201 });
       }),
     );
 
@@ -727,8 +708,8 @@ describe("ensureVaultFolder", () => {
   });
 
   it("refetches a stale parent listing online before creating a subfolder", async () => {
-    const journal = node("journal-id", "Journal");
-    const daily = node("daily-id", "daily");
+    const journal = node("journal-id", "Journal", "folder");
+    const daily = node("daily-id", "daily", "folder");
     const client = makeClient([journal]);
     client.setQueryData(childrenKey(journal.id), [], { updatedAt: CACHE_STALE_TIMESTAMP });
     const syncQueue = new SyncQueue(client);
@@ -757,8 +738,8 @@ describe("ensureVaultFolder", () => {
     expect(ensured.created).toBe(true);
     expect(await readAllPendingOps()).toHaveLength(2);
 
-    const remoteJournal = node("journal-lower", "journal");
-    const remoteDaily = node("daily-lower", "daily");
+    const remoteJournal = node("journal-lower", "journal", "folder");
+    const remoteDaily = node("daily-lower", "daily", "folder");
     const postCalls: { parentId: string; name: string }[] = [];
     server.use(
       http.get("/api/folders/root-id/children", () =>
@@ -770,7 +751,7 @@ describe("ensureVaultFolder", () => {
       http.post("/api/folders/:parentId/folders", async ({ params, request }) => {
         const body = (await request.json()) as { name: string };
         postCalls.push({ parentId: String(params.parentId), name: body.name });
-        return HttpResponse.json(node("dup-id", body.name), { status: 201 });
+        return HttpResponse.json(node("dup-id", body.name, "folder"), { status: 201 });
       }),
     );
 
@@ -837,12 +818,12 @@ describe("resolveFolderInMap, resolveAttachmentsFolderId and withoutAttachmentsF
   it("resolves attachments folder id from cached listings even when root query is absent", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData(childrenKey("root-id"), [
-      node("assets-id", "Assets"),
-      node("root-images", "Images"),
+      node("assets-id", "Assets", "folder"),
+      node("root-images", "Images", "folder"),
     ]);
     client.setQueryData(childrenKey("assets-id"), [
-      node("img-lower", "images"),
-      node("img-exact", "Images"),
+      node("img-lower", "images", "folder"),
+      node("img-exact", "Images", "folder"),
     ]);
 
     expect(resolveAttachmentsFolderId(client, "root-id", "Assets/Images")).toBe("img-exact");

@@ -1,10 +1,10 @@
 import { forceParsing } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { act, render, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import type { AttachmentHelpers } from "./useAttachmentRefs";
 import { Editor } from "./components/Editor";
-import { resetViewPrefs, setViewPref } from "./viewPrefs";
+import { setViewPref } from "./viewPrefs";
 
 const toolbarRenders = vi.hoisted(() => vi.fn());
 vi.mock("./components/OverflowToolbar", async (importOriginal) => {
@@ -19,10 +19,6 @@ vi.mock("./components/OverflowToolbar", async (importOriginal) => {
 });
 
 const TEXT = "Intro\n\nMiddle\n\n![Map](map.png)\n";
-
-afterEach(() => {
-  resetViewPrefs();
-});
 
 /** An editor whose image lookups are counted: one per image each time the previews are built. */
 function mount() {

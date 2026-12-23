@@ -1,8 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import type { DriveNode } from "./api";
 import { BackendContext } from "./capabilities";
@@ -14,28 +13,9 @@ import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 import { readExpandedFolders, writeExpandedFolders } from "./treeExpanded";
 import { findNoteHeading } from "./test-editor";
+import { MODIFIED, node, startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  localStorage.clear();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
+const server = startServer();
 
 function signedInWithRoot(
   nodes = [node("dir-1", "Projects", "folder")],

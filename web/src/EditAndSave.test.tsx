@@ -4,34 +4,22 @@ import { getChunks, rejectChunk } from "@codemirror/merge";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { clearLocalCache } from "./localCache";
 import { setNoteLocked } from "./lockedNotes";
 import { resetViewPrefs, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
-import { findNoteHeading, findNoteView } from "./test-editor";
+import {
+  enterEditor,
+  findNoteHeading,
+  findNoteView,
+  getNoteView,
+  waitForNoteView,
+} from "./test-editor";
+import { contentResponse, nodesModifiedAt, pressSave, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-01T10:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
+const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 
 function signedInWithRoot(nodes = [node("doc-id", "a.md", "markdown")]) {
   server.use(
@@ -41,53 +29,8 @@ function signedInWithRoot(nodes = [node("doc-id", "a.md", "markdown")]) {
   );
 }
 
-function contentResponse(body: BodyInit, etag = '"etag-1"') {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/octet-stream",
-      ETag: etag,
-    },
-  });
-}
-
-function getEditorTextbox(region: HTMLElement): HTMLElement {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const shadow = host?.shadowRoot;
-  const textbox = shadow?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found inside shadow root");
-  }
-  return textbox;
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  await vi.waitFor(() => getEditorTextbox(region));
-  const textbox = getEditorTextbox(region);
-  const view = EditorView.findFromDOM(textbox);
-  if (!view) {
-    throw new Error("CodeMirror EditorView not found on textbox");
-  }
-  return view;
-}
-
 function utf8Bytes(text: string): number[] {
   return Array.from(new TextEncoder().encode(text));
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
-
-async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Editor" });
-  const canvas = await within(preview).findByTestId("editor-canvas");
-  fireEvent.click(canvas);
-  return screen.findByRole("region", { name: "Editor" });
 }
 
 describe("edit and save", () => {
@@ -121,7 +64,7 @@ describe("edit and save", () => {
     render(<App />);
 
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     const docText = view.state.doc.toString();
     const from = docText.indexOf("old line");
@@ -165,7 +108,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
       // Off the task line, so the checkbox widget replaces the `[ ]` source.
@@ -213,7 +156,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
       view.dispatch({});
@@ -279,7 +222,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     expect(view.dom.querySelector(".cm-placeholder")).toHaveTextContent(
       "Click anywhere to start writing…",
     );
@@ -297,7 +240,7 @@ describe("edit and save", () => {
     render(<App />);
 
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     const toolbar = await within(editor).findByRole("toolbar", { name: "Markdown formatting" });
 
     // The toolbar is the note header's second row, not part of the scroll area.
@@ -350,7 +293,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    await getEditorView(editor);
+    await waitForNoteView(editor);
     expect(
       await within(editor).findByRole("toolbar", { name: "Markdown formatting" }),
     ).toBeInTheDocument();
@@ -394,7 +337,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    await getEditorView(editor);
+    await waitForNoteView(editor);
 
     // Clean Ctrl+S prevents default and sends no PUT.
     const cleanEvent = new KeyboardEvent("keydown", {
@@ -407,7 +350,7 @@ describe("edit and save", () => {
     expect(cleanEvent.defaultPrevented).toBe(true);
     expect(puts).toHaveLength(0);
 
-    const textbox = getEditorTextbox(editor);
+    const textbox = getNoteView(editor).contentDOM;
     const view = EditorView.findFromDOM(textbox)!;
 
     act(() => {
@@ -469,7 +412,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     act(() => {
       view.dispatch({ changes: { from: 0, to: 2, insert: "v2" } });
@@ -488,62 +431,56 @@ describe("edit and save", () => {
     expect(tags).toEqual(['"etag-1"', '"etag-2"']);
   });
 
-  it("preserves CRLF on inserted newlines, round-trips LF, and normalizes mixed endings to the first separator", async () => {
-    const cases = [
-      {
-        id: "crlf-doc",
-        initial: "first\r\nsecond\r\n",
-        action: (view: EditorView) => {
-          view.dispatch({ selection: { anchor: "first".length } });
-          insertNewline(view);
-        },
-        expected: "first\r\n\r\nsecond\r\n",
+  it.each([
+    {
+      id: "crlf-doc",
+      initial: "first\r\nsecond\r\n",
+      action: (view: EditorView) => {
+        view.dispatch({ selection: { anchor: "first".length } });
+        insertNewline(view);
       },
-      {
-        id: "lf-doc",
-        initial: "first\nsecond\n",
-        action: (view: EditorView) => {
-          view.dispatch({ selection: { anchor: "first".length } });
-          insertNewline(view);
-        },
-        expected: "first\n\nsecond\n",
+      expected: "first\r\n\r\nsecond\r\n",
+    },
+    {
+      id: "lf-doc",
+      initial: "first\nsecond\n",
+      action: (view: EditorView) => {
+        view.dispatch({ selection: { anchor: "first".length } });
+        insertNewline(view);
       },
-      {
-        id: "mixed-doc",
-        initial: "a\r\nb\nc\r\n",
-        action: (view: EditorView) => {
-          const from = view.state.doc.toString().indexOf("c");
-          view.dispatch({ changes: { from, to: from + 1, insert: "d" } });
-        },
-        expected: "a\r\nb\r\nd\r\n",
+      expected: "first\n\nsecond\n",
+    },
+    {
+      id: "mixed-doc",
+      initial: "a\r\nb\nc\r\n",
+      action: (view: EditorView) => {
+        const from = view.state.doc.toString().indexOf("c");
+        view.dispatch({ changes: { from, to: from + 1, insert: "d" } });
       },
-    ];
+      expected: "a\r\nb\r\nd\r\n",
+    },
+  ])("saves the line endings of $id", async (c) => {
+    history.replaceState(null, "", `/?file=${c.id}`);
+    signedInWithRoot([node(c.id, `${c.id}.md`, "markdown")]);
+    const bodies: number[][] = [];
+    server.use(
+      http.get("/api/files/:id/content", () => contentResponse(c.initial, '"etag-1"')),
+      http.put("/api/files/:id/content", async ({ request }) => {
+        bodies.push(Array.from(new Uint8Array(await request.arrayBuffer())));
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
 
-    for (const c of cases) {
-      history.replaceState(null, "", `/?file=${c.id}`);
-      signedInWithRoot([node(c.id, `${c.id}.md`, "markdown")]);
-      const bodies: number[][] = [];
-      server.use(
-        http.get("/api/files/:id/content", () => contentResponse(c.initial, '"etag-1"')),
-        http.put("/api/files/:id/content", async ({ request }) => {
-          bodies.push(Array.from(new Uint8Array(await request.arrayBuffer())));
-          return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
-        }),
-      );
+    render(<App />);
+    const editor = await enterEditor();
+    const view = await waitForNoteView(editor);
 
-      const { unmount } = render(<App />);
-      const editor = await enterEditor();
-      const view = await getEditorView(editor);
-
-      act(() => {
-        c.action(view);
-      });
-      pressSave();
-      expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-      expect(bodies).toEqual([utf8Bytes(c.expected)]);
-      unmount();
-      server.resetHandlers();
-    }
+    act(() => {
+      c.action(view);
+    });
+    pressSave();
+    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
+    expect(bodies).toEqual([utf8Bytes(c.expected)]);
   });
 
   it("a refused save (412) shows the conflict notice; Reload asks first, then replaces the editor text and tag", async () => {
@@ -582,7 +519,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "initial".length, insert: "local edit" } });
       });
@@ -612,14 +549,14 @@ describe("edit and save", () => {
       fireEvent.click(reloadButton);
       expect(confirmSpy).toHaveBeenCalledTimes(2);
       await vi.waitFor(async () =>
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("remote"),
+        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("remote"),
       );
       expect(getCalls).toBe(3);
       expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
       expect(within(editor).getByRole("status")).toHaveTextContent("");
       expect(document.activeElement).not.toBe(document.body);
 
-      const reloadedView = await getEditorView(editor);
+      const reloadedView = await waitForNoteView(editor);
       expect(reloadedView.state.doc.toString()).toBe("remote");
 
       act(() => {
@@ -658,7 +595,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ changes: { from: 0, to: 4, insert: "LINE" } });
     });
@@ -696,7 +633,7 @@ describe("edit and save", () => {
     expect(puts[1]).toEqual({ ifMatch: '"etag-9"', body: "LINE one\r\nline 2 (drive)\r\n" });
     await vi.waitFor(() => expect(within(editor).queryByRole("alert")).not.toBeInTheDocument());
     expect(within(editor).queryByRole("region", { name: "Compare and merge" })).toBeNull();
-    expect((await getEditorView(editor)).state.doc.toString()).toBe("LINE one\nline 2 (drive)\n");
+    expect((await waitForNoteView(editor)).state.doc.toString()).toBe("LINE one\nline 2 (drive)\n");
   });
 
   it("falls back to Reload when the Drive version cannot be fetched for comparison", async () => {
@@ -719,7 +656,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ changes: { from: 0, insert: "x" } });
     });
@@ -761,7 +698,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "initial".length, insert: "mine" } });
       });
@@ -777,7 +714,7 @@ describe("edit and save", () => {
 
       fireEvent.click(within(editor).getByRole("button", { name: "Reload the remote version" }));
       await vi.waitFor(async () =>
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("remote ok"),
+        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("remote ok"),
       );
       expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
     } finally {
@@ -785,118 +722,102 @@ describe("edit and save", () => {
     }
   });
 
-  it("keeps editor text and allows retry on network, rate limit, and backend save errors", async () => {
-    const cases = [
-      {
-        label: "network",
-        fail: () => HttpResponse.error(),
-        message:
-          "Unable to reach the server. Your changes are saved locally and will sync when online.",
-      },
-      {
-        label: "rate limit",
-        fail: () =>
-          HttpResponse.json(
-            { code: "rate_limited", message: "Busy" },
-            { status: 429, headers: { "Retry-After": "5" } },
-          ),
-        message: "Google Drive is busy. Your changes are saved locally and will sync when retried.",
-      },
-      {
-        label: "backend",
-        fail: () => HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 502 }),
-        message: "Unable to sync to Drive. Your changes are saved locally.",
-      },
-    ];
+  it.each([
+    {
+      label: "network",
+      fail: () => HttpResponse.error(),
+      message:
+        "Unable to reach the server. Your changes are saved locally and will sync when online.",
+    },
+    {
+      label: "rate limit",
+      fail: () =>
+        HttpResponse.json(
+          { code: "rate_limited", message: "Busy" },
+          { status: 429, headers: { "Retry-After": "5" } },
+        ),
+      message: "Google Drive is busy. Your changes are saved locally and will sync when retried.",
+    },
+    {
+      label: "backend",
+      fail: () => HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 502 }),
+      message: "Unable to sync to Drive. Your changes are saved locally.",
+    },
+  ])("keeps editor text and allows retry on a $label save error", async (c) => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+    let putCalls = 0;
+    server.use(
+      http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
+      http.put("/api/files/:id/content", () => {
+        putCalls += 1;
+        return putCalls === 1
+          ? c.fail()
+          : new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
 
-    for (const c of cases) {
-      history.replaceState(null, "", "/?file=doc-id");
-      signedInWithRoot();
-      let putCalls = 0;
-      server.use(
-        http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
-        http.put("/api/files/:id/content", () => {
-          putCalls += 1;
-          return putCalls === 1
-            ? c.fail()
-            : new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
-        }),
-      );
+    render(<App />);
+    const editor = await enterEditor();
+    await vi.waitFor(async () => {
+      expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
+    });
+    const view = await waitForNoteView(editor);
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: "start".length, insert: `edited-${c.label}` } });
+    });
 
-      const { unmount } = render(<App />);
-      const editor = await enterEditor();
-      await vi.waitFor(async () => {
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("start");
-      });
-      const view = await getEditorView(editor);
-      act(() => {
-        view.dispatch({ changes: { from: 0, to: "start".length, insert: `edited-${c.label}` } });
-      });
+    pressSave();
+    expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
+    expect(view.state.doc.toString()).toBe(`edited-${c.label}`);
 
-      pressSave();
-      expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
-      expect(view.state.doc.toString()).toBe(`edited-${c.label}`);
+    const retry = within(editor).getByRole("button", { name: "Retry" });
+    retry.focus();
+    fireEvent.click(retry);
 
-      const retry = within(editor).getByRole("button", { name: "Retry" });
-      retry.focus();
-      fireEvent.click(retry);
-
-      expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-      expect(screen.getByRole("region", { name: "Editor" })).toBeInTheDocument();
-      expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
-      expect(document.activeElement).not.toBe(document.body);
-      expect(putCalls).toBe(2);
-
-      unmount();
-      await clearLocalCache();
-      server.resetHandlers();
-    }
+    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Editor" })).toBeInTheDocument();
+    expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(putCalls).toBe(2);
   });
 
-  it("shows non-retryable save errors for 404 and 413 while keeping editor text", async () => {
-    const cases = [
-      {
-        status: 404,
-        code: "not_found",
-        message:
-          "This note could not be found. It may have been deleted. Your changes are not saved.",
-      },
-      {
-        status: 413,
-        code: "too_large",
-        message: "This note is larger than 10 MB and cannot be saved.",
-      },
-    ];
+  it.each([
+    {
+      status: 404,
+      code: "not_found",
+      message:
+        "This note could not be found. It may have been deleted. Your changes are not saved.",
+    },
+    {
+      status: 413,
+      code: "too_large",
+      message: "This note is larger than 10 MB and cannot be saved.",
+    },
+  ])("shows a $status save error without a retry and keeps the editor text", async (c) => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+    server.use(
+      http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
+      http.put("/api/files/:id/content", () =>
+        HttpResponse.json({ code: c.code, message: "err" }, { status: c.status }),
+      ),
+    );
 
-    for (const c of cases) {
-      history.replaceState(null, "", "/?file=doc-id");
-      signedInWithRoot();
-      server.use(
-        http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
-        http.put("/api/files/:id/content", () =>
-          HttpResponse.json({ code: c.code, message: "err" }, { status: c.status }),
-        ),
-      );
+    render(<App />);
+    const editor = await enterEditor();
+    await vi.waitFor(async () => {
+      expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
+    });
+    const view = await waitForNoteView(editor);
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: "start".length, insert: "kept text" } });
+    });
 
-      const { unmount } = render(<App />);
-      const editor = await enterEditor();
-      await vi.waitFor(async () => {
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("start");
-      });
-      const view = await getEditorView(editor);
-      act(() => {
-        view.dispatch({ changes: { from: 0, to: "start".length, insert: "kept text" } });
-      });
-
-      pressSave();
-      expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
-      expect(within(editor).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-      expect(view.state.doc.toString()).toBe("kept text");
-
-      unmount();
-      await clearLocalCache();
-      server.resetHandlers();
-    }
+    pressSave();
+    expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
+    expect(within(editor).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(view.state.doc.toString()).toBe("kept text");
   });
 
   it("allows editing and saving again after a 413 too_large error once the draft is shortened", async () => {
@@ -917,7 +838,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
 
     // Oversized edit hits 413; pressing Cmd+S without changing text does not resend it.
@@ -963,7 +884,7 @@ describe("edit and save", () => {
 
       fireEvent.click(oneItem);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "# One".length, insert: "# One edited" } });
       });
@@ -1003,7 +924,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "# One".length, insert: "# Dirty" } });
       });
@@ -1062,7 +983,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "# One".length, insert: "# One dirty" } });
       });
@@ -1093,7 +1014,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     act(() => {
       view.dispatch({ changes: { from: 0, to: "clean".length, insert: "dirty" } });
@@ -1121,7 +1042,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ selection: { anchor: 0 } });
       view.contentDOM.blur();
@@ -1144,7 +1065,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     const canvas = within(editor).getByTestId("editor-canvas");
     fireEvent.mouseDown(canvas, { button: 0 });
     fireEvent.click(canvas, { button: 0 });
@@ -1181,7 +1102,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({
         changes: { from: 0, to: "original text".length, insert: "unsaved precious draft" },
@@ -1226,7 +1147,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    await getEditorView(editor);
+    await waitForNoteView(editor);
 
     const host = editor.querySelector('[data-testid="editor-host"]');
     const shadow = host?.shadowRoot;
@@ -1293,7 +1214,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     // Opening alone triggers zero PUTs.
     expect(puts).toEqual([]);

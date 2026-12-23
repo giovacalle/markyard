@@ -1,9 +1,7 @@
-import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { ConflictMerge } from "./components/ConflictMerge";
 import { Editor } from "./components/Editor";
@@ -44,36 +42,17 @@ import { updateSettings } from "./settings";
 import { clearSelfWrites } from "./selfWrites";
 import { childrenKey } from "./treeCache";
 import { readFolderNotes } from "./vaultDocuments";
+import { MODIFIED, contentResponse, node, pressSave, startServer } from "./test-app";
+import { waitForNoteView } from "./test-editor";
+import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
   clearSelfWrites();
-  history.replaceState(null, "", "/");
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
   vi.restoreAllMocks();
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown", modifiedTime = MODIFIED) {
-  return { id, name, kind, modifiedTime };
-}
-
-function markdown(text: string, etag: string) {
-  return new HttpResponse(text, {
-    headers: { "Content-Type": "application/octet-stream", ETag: `"${etag}"` },
-  });
-}
 
 function sheetCssText(): string {
   const sheet = getCustomCssSheet();
@@ -81,27 +60,6 @@ function sheetCssText(): string {
     return "";
   }
   return Array.from(sheet.cssRules, (rule) => rule.cssText).join("\n");
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  return vi.waitFor(() => {
-    const textbox = region
-      .querySelector('[data-testid="editor-host"]')
-      ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-    const view = textbox ? EditorView.findFromDOM(textbox) : null;
-    if (!view) {
-      throw new Error("CodeMirror EditorView not mounted");
-    }
-    return view;
-  });
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
 }
 
 describe("extractCssBlocks and compileCustomCssWithNotes", () => {
@@ -459,7 +417,7 @@ describe("custom CSS cache generation fencing", () => {
       http.get("/api/files/look-id/content", async () => {
         contentRequested();
         await contentBlocked;
-        return markdown("```css\n.delayed { color: red; }\n```", "e1");
+        return contentResponse("```css\n.delayed { color: red; }\n```", '"e1"');
       }),
     );
 
@@ -467,9 +425,7 @@ describe("custom CSS cache generation fencing", () => {
     await contentStarted;
     await clearLocalCache();
     releaseContent();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    await settled();
 
     expect(await readCachedCustomCss()).toBeUndefined();
   });
@@ -489,7 +445,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
       http.get("/api/folders/styles-dir/children", () =>
         HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
       ),
-      http.get("/api/files/look-id/content", () => markdown(savedText, "e1")),
+      http.get("/api/files/look-id/content", () => contentResponse(savedText, '"e1"')),
       http.put("/api/files/look-id/content", async ({ request }) => {
         savedText = await request.text();
         return HttpResponse.json(
@@ -516,7 +472,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     act(() => {
       view.dispatch({
@@ -555,7 +511,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
       localCacheToken(),
     );
     setCustomCss(bootCss);
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
 
     server.use(
       http.get("/api/session", () => HttpResponse.error()),
@@ -564,9 +520,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     );
 
     render(<App />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await settled();
 
     expect(sheetCssText()).toContain("rgb(10, 20, 30)");
     expect(await readCachedCustomCss()).toMatchObject({ css: bootCss, updatedAt: 1234 });
@@ -594,9 +548,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /_styles/ });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await settled();
 
     expect(sheetCssText()).toContain("rgb(11, 22, 33)");
     expect(await readCachedCustomCss()).toMatchObject({ css: bootCss, updatedAt: 4321 });
@@ -613,7 +565,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
       localCacheToken(),
     );
     setCustomCss(bootCss);
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
 
     server.use(
       http.get("/api/session", () => HttpResponse.error()),
@@ -624,9 +576,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /_styles/ });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await settled();
 
     expect(sheetCssText()).toContain("rgb(44, 55, 66)");
     expect(await readCachedCustomCss()).toMatchObject({ css: bootCss, updatedAt: 5678 });
@@ -699,11 +649,11 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
       }),
       http.get("/api/files/look-id/content", () => {
         lookRequests += 1;
-        return markdown("```css\n.v2 { color: rgb(2, 2, 2); }\n```", "r2");
+        return contentResponse("```css\n.v2 { color: rgb(2, 2, 2); }\n```", '"r2"');
       }),
       http.get("/api/files/other-id/content", () => {
         otherRequests += 1;
-        return markdown("# Other", "o1");
+        return contentResponse("# Other", '"o1"');
       }),
     );
 
@@ -714,9 +664,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     await vi.waitFor(() => {
       expect(poll).toBeGreaterThanOrEqual(1);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
+    await settled();
     expect(lookRequests).toBe(0);
     expect(otherRequests).toBe(0);
 
@@ -768,10 +716,10 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
         HttpResponse.json({ nodes: [node("b-id", "b.md", "markdown")] }),
       ),
       http.get("/api/files/a-id/content", () =>
-        markdown("```css\n.from-styles { color: rgb(100, 0, 0); }\n```", "e1"),
+        contentResponse("```css\n.from-styles { color: rgb(100, 0, 0); }\n```", '"e1"'),
       ),
       http.get("/api/files/b-id/content", () =>
-        markdown("```css\n.from-theme { color: rgb(0, 0, 100); }\n```", "e2"),
+        contentResponse("```css\n.from-theme { color: rgb(0, 0, 100); }\n```", '"e2"'),
       ),
     );
 
@@ -813,7 +761,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
         HttpResponse.json({ nodes: [node("note-a", "a.md", "markdown")] }),
       ),
       http.get("/api/files/note-a/content", () =>
-        markdown("```css\n.vault-a { color: rgb(111, 0, 0); }\n```", "ea"),
+        contentResponse("```css\n.vault-a { color: rgb(111, 0, 0); }\n```", '"ea"'),
       ),
       http.get("/api/folders/root-b/children", () =>
         HttpResponse.json({ nodes: [node("styles-b", "_styles", "folder")] }),
@@ -822,7 +770,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
         HttpResponse.json({ nodes: [node("note-b", "b.md", "markdown")] }),
       ),
       http.get("/api/files/note-b/content", () =>
-        markdown("```css\n.vault-b { color: rgb(0, 111, 0); }\n```", "eb"),
+        contentResponse("```css\n.vault-b { color: rgb(0, 111, 0); }\n```", '"eb"'),
       ),
     );
 
@@ -869,7 +817,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
         HttpResponse.json({ nodes: [node("note-a", "a.md", "markdown")] }),
       ),
       http.get("/api/files/note-a/content", () =>
-        markdown("```css\n.vault-a { color: rgb(111, 0, 0); }\n```", "ea"),
+        contentResponse("```css\n.vault-a { color: rgb(111, 0, 0); }\n```", '"ea"'),
       ),
       http.get("/api/folders/root-b/children", () =>
         HttpResponse.json({ nodes: [node("doc-b", "hello.md", "markdown")] }),
@@ -914,7 +862,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
         HttpResponse.json({ nodes: [node("note-a", "look.md", "markdown")] }),
       ),
       http.get("/api/files/note-a/content", () =>
-        markdown("```css\n.same-vault { color: rgb(200, 10, 10); }\n```", "ea"),
+        contentResponse("```css\n.same-vault { color: rgb(200, 10, 10); }\n```", '"ea"'),
       ),
     );
 
@@ -976,12 +924,12 @@ describe("nested Styles folder paths and live path-watching sync", () => {
         HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
       ),
       http.get("/api/files/wrong-1/content", () =>
-        markdown("```css\n.wrong-1 { color: rgb(1, 1, 1); }\n```", "w1"),
+        contentResponse("```css\n.wrong-1 { color: rgb(1, 1, 1); }\n```", '"w1"'),
       ),
       http.get("/api/files/wrong-2/content", () =>
-        markdown("```css\n.wrong-2 { color: rgb(2, 2, 2); }\n```", "w2"),
+        contentResponse("```css\n.wrong-2 { color: rgb(2, 2, 2); }\n```", '"w2"'),
       ),
-      http.get("/api/files/look-id/content", () => markdown(savedText, "e1")),
+      http.get("/api/files/look-id/content", () => contentResponse(savedText, '"e1"')),
       http.put("/api/files/look-id/content", async ({ request }) => {
         savedText = await request.text();
         return HttpResponse.json(
@@ -1009,7 +957,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
     const preview = await screen.findByRole("region", { name: "Editor" });
     fireEvent.click(await within(preview).findByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     act(() => {
       view.dispatch({
@@ -1072,7 +1020,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       }),
       http.get("/api/files/look-id/content", () => {
         lookRequests += 1;
-        return markdown("```css\n.v2 { color: rgb(4, 4, 4); }\n```", "r2");
+        return contentResponse("```css\n.v2 { color: rgb(4, 4, 4); }\n```", '"r2"');
       }),
     );
 
@@ -1083,9 +1031,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
     await vi.waitFor(() => {
       expect(poll).toBeGreaterThanOrEqual(1);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
+    await settled();
     expect(lookRequests).toBe(0);
 
     queuedChanges = [
@@ -1135,10 +1081,10 @@ describe("nested Styles folder paths and live path-watching sync", () => {
         HttpResponse.json({ nodes: [node("fresh-id", "fresh.md", "markdown")] }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.inner-v1 { color: rgb(70, 80, 90); }\n```", "e1"),
+        contentResponse("```css\n.inner-v1 { color: rgb(70, 80, 90); }\n```", '"e1"'),
       ),
       http.get("/api/files/fresh-id/content", () =>
-        markdown("```css\n.inner-v2 { color: rgb(91, 92, 93); }\n```", "e2"),
+        contentResponse("```css\n.inner-v2 { color: rgb(91, 92, 93); }\n```", '"e2"'),
       ),
       http.get("/api/changes", () => {
         const changes = queuedChanges;
@@ -1236,10 +1182,10 @@ describe("nested Styles folder paths and live path-watching sync", () => {
         HttpResponse.json({ nodes: [node("recreated-id", "recreated.md", "markdown")] }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.anc-v1 { color: rgb(15, 25, 35); }\n```", "e1"),
+        contentResponse("```css\n.anc-v1 { color: rgb(15, 25, 35); }\n```", '"e1"'),
       ),
       http.get("/api/files/recreated-id/content", () =>
-        markdown("```css\n.anc-v2 { color: rgb(45, 55, 65); }\n```", "e2"),
+        contentResponse("```css\n.anc-v2 { color: rgb(45, 55, 65); }\n```", '"e2"'),
       ),
       http.get("/api/changes", () => {
         const changes = queuedChanges;
@@ -1366,7 +1312,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
         HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.local-anc { color: rgb(21, 31, 41); }\n```", "e1"),
+        contentResponse("```css\n.local-anc { color: rgb(21, 31, 41); }\n```", '"e1"'),
       ),
       http.patch("/api/folders/:id", async ({ params, request }) => {
         const body = (await request.json()) as { name: string };
@@ -1437,7 +1383,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
         }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.moved-fresh { color: rgb(4, 5, 6); }\n```", "r2"),
+        contentResponse("```css\n.moved-fresh { color: rgb(4, 5, 6); }\n```", '"r2"'),
       ),
       http.get("/api/changes", () => {
         const changes = queuedChanges;
@@ -1511,9 +1457,9 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       http.get("/api/folders/styles-2/children", () =>
         HttpResponse.json({ nodes: [node("recreated-id", "recreated.md", "markdown")] }),
       ),
-      http.get("/api/files/look-id/content", () => markdown(lookCss, lookRev)),
+      http.get("/api/files/look-id/content", () => contentResponse(lookCss, `"${lookRev}"`)),
       http.get("/api/files/recreated-id/content", () =>
-        markdown("```css\n.gc-v3 { color: rgb(30, 40, 50); }\n```", "r3"),
+        contentResponse("```css\n.gc-v3 { color: rgb(30, 40, 50); }\n```", '"r3"'),
       ),
       http.get("/api/changes", () => {
         const changes = queuedChanges;
@@ -1523,8 +1469,10 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       }),
     );
 
+    const GC_MS = 60_000;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 25 } },
+      defaultOptions: { queries: { retry: false, gcTime: GC_MS } },
     });
     const rootNode = node("root-id", "Notes", "folder");
     queryClient.setQueryData(["root"], rootNode);
@@ -1563,9 +1511,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       await driveChanges.poll();
 
       // Wait past TanStack Query gcTime so unpinned inactive listings would be collected.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await act(() => vi.advanceTimersByTimeAsync(GC_MS));
 
       // 1. Remote edit to look.md inside collapsed Meta/Styles still updates CSS.
       lookCss = "```css\n.gc-v2 { color: rgb(20, 30, 40); }\n```";
@@ -1585,9 +1531,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       });
 
       // Wait past gcTime again before renaming Styles under collapsed Meta.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await act(() => vi.advanceTimersByTimeAsync(GC_MS));
 
       // 2. Remote rename Styles -> OldStyles under collapsed Meta clears CSS.
       metaChildren = [node("styles-dir", "OldStyles", "folder", "2026-11-20T14:00:00.000Z")];
@@ -1607,9 +1551,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
 
       // Wait past gcTime again while Styles is missing; ancestor Meta must remain pinned.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await act(() => vi.advanceTimersByTimeAsync(GC_MS));
 
       // 3. Remote creation of Styles under collapsed Meta restores CSS.
       metaChildren = [
@@ -1638,9 +1580,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
     }
 
     // After unmount, pinned observers are released so listings can be garbage-collected.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await act(() => vi.advanceTimersByTimeAsync(GC_MS));
     expect(queryClient.getQueryData(childrenKey("meta-dir"))).toBeUndefined();
     expect(queryClient.getQueryData(childrenKey("styles-2"))).toBeUndefined();
   });
@@ -1665,7 +1605,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
         HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.active-obs { color: rgb(7, 8, 9); }\n```", "e1"),
+        contentResponse("```css\n.active-obs { color: rgb(7, 8, 9); }\n```", '"e1"'),
       ),
     );
 
@@ -1716,16 +1656,12 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       await vi.waitFor(() => {
         expect(releaseSecondMetaFetch).not.toBeNull();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       expect(metaFetches).toBe(2);
 
       releaseSecondMetaFetch!();
       await invalidatePromise;
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       expect(metaFetches).toBe(2);
     } finally {
       unmount();
@@ -1803,7 +1739,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
         HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.cold-start { color: rgb(9, 2, 1); }\n```", "e1"),
+        contentResponse("```css\n.cold-start { color: rgb(9, 2, 1); }\n```", '"e1"'),
       ),
     );
     const queryClient = hydratedClient();
@@ -1816,9 +1752,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
     // The tree mounts on the stale listing mid-fetch.
     const tree = subscribeTree(queryClient);
     try {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       held.release();
 
       await vi.waitFor(() => {
@@ -1846,9 +1780,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
     });
     const tree = subscribeTree(queryClient);
     try {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       // Custom CSS aborts its recompute (e.g. unmount) while the tree waits on the same listing.
       unmount();
       held.release();
@@ -1900,9 +1832,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
       await vi.waitFor(() => {
         expect(contentFetches).toBe(2);
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await settled();
       expect(contentFetches).toBe(2);
       expect(held.count).toBe(1);
     } finally {
@@ -1970,9 +1900,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
       await vi.waitFor(() => {
         expect(contentFetches).toBe(1);
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await settled();
       expect(held.count).toBe(1);
       expect(contentFetches).toBe(1);
       expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root-id"))).toHaveLength(2);

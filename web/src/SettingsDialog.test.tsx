@@ -2,25 +2,27 @@ import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import type { ComponentProps } from "react";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import type { ComponentProps, JSXElementConstructor, ReactNode } from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getCustomCssSheet, resetCustomCssForTests } from "./customCss";
 import { isNoteLocked, setNoteLocked } from "./lockedNotes";
 import { getSettings, resetSettings, updateSettings } from "./settings";
+import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { resetUserPluginsForTests } from "./userPlugins";
 import { getViewPrefs } from "./viewPrefs";
 import { findNoteHeading } from "./test-editor";
 import { renderNote } from "./test-note";
+import { MODIFIED, contentResponse, node, pressCmdK, startServer } from "./test-app";
+import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
-const server = setupServer();
+const server = startServer();
 let linkPreviewRequests = 0;
 
 beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
   server.events.on("request:start", ({ request }) => {
     if (new URL(request.url).pathname.startsWith("/api/link-preview")) {
       linkPreviewRequests += 1;
@@ -29,26 +31,8 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
   linkPreviewRequests = 0;
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function markdown(text: string, etag: string) {
-  return new HttpResponse(text, {
-    headers: { "Content-Type": "application/octet-stream", ETag: `"${etag}"` },
-  });
-}
 
 function vault(
   session: { cloudSync?: boolean; backend?: "drive" | "s3" } = {},
@@ -68,16 +52,8 @@ function vault(
         truncated: false,
       }),
     ),
-    http.get("/api/files/a-id/content", () => markdown("# Alpha", "e1")),
+    http.get("/api/files/a-id/content", () => contentResponse("# Alpha", '"e1"')),
   );
-}
-
-function pressCmdK() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
 }
 
 async function openSettingsFromAccount() {
@@ -90,7 +66,10 @@ function showSection(dialog: HTMLElement, name: string) {
   fireEvent.click(within(dialog).getByRole("tab", { name }));
 }
 
-function renderSettings(overrides: Partial<ComponentProps<typeof SettingsDialog>> = {}) {
+function renderSettings(
+  overrides: Partial<ComponentProps<typeof SettingsDialog>> = {},
+  wrapper?: JSXElementConstructor<{ children: ReactNode }>,
+) {
   render(
     <SettingsDialog
       open
@@ -106,17 +85,27 @@ function renderSettings(overrides: Partial<ComponentProps<typeof SettingsDialog>
       onClearCache={vi.fn(async () => {})}
       {...overrides}
     />,
+    { wrapper },
   );
   return screen.getByRole("dialog", { name: "Settings" });
 }
 
 /** The dialog moves focus into itself after opening; wait for that before steering focus. */
-async function renderSettledSettings(
-  overrides: Partial<ComponentProps<typeof SettingsDialog>> = {},
-) {
-  const dialog = renderSettings(overrides);
+async function renderSettledSettings(...args: Parameters<typeof renderSettings>) {
+  const dialog = renderSettings(...args);
   await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body));
   return dialog;
+}
+
+/** The settled dialog with the query client and save queue the app gives it, to read the vault. */
+function renderVaultSettings() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const syncQueue = new SyncQueue(queryClient);
+  return renderSettledSettings({}, ({ children }) => (
+    <QueryClientProvider client={queryClient}>
+      <SyncQueueContext value={syncQueue}>{children}</SyncQueueContext>
+    </QueryClientProvider>
+  ));
 }
 
 const SECTIONS = ["Appearance", "Editor", "Vault", "Plugins", "Sync & Storage"];
@@ -348,10 +337,7 @@ describe("Settings dialog", () => {
   });
 
   it("edits folder settings, rejects invalid names and resets a customized folder", async () => {
-    vault();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const dialog = renderSettings();
     showSection(dialog, "Vault");
 
     const attachments = within(dialog).getByLabelText("Attachments folder");
@@ -395,10 +381,7 @@ describe("Settings dialog", () => {
   });
 
   it("validates and normalizes vault-relative paths for Attachments, Templates and Daily notes folders", async () => {
-    vault();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const dialog = renderSettings();
     showSection(dialog, "Vault");
 
     const attachments = within(dialog).getByLabelText("Attachments folder");
@@ -463,14 +446,12 @@ describe("Settings dialog", () => {
   });
 
   it("toggles theme, link previews and view modes, with no default mode setting", async () => {
-    vault();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const onThemeChange = vi.fn();
+    const dialog = renderSettings({ onThemeChange });
 
     const theme = within(dialog).getByRole("radiogroup", { name: "Theme" });
     fireEvent.click(within(theme).getByRole("radio", { name: "Dark" }));
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(onThemeChange).toHaveBeenCalledWith("dark");
 
     const layout = within(dialog).getByRole("radiogroup", { name: "Layout" });
     expect(within(layout).getByRole("radio", { name: "Default" })).toHaveAttribute(
@@ -514,6 +495,18 @@ describe("Settings dialog", () => {
     fireEvent.click(within(dialog).getByRole("switch", { name: "Typewriter mode" }));
     expect(getViewPrefs()).toMatchObject({ focusMode: true, typewriterMode: true });
     expect(within(dialog).queryByRole("switch", { name: "Read-only mode" })).toBeNull();
+  });
+
+  it("applies the theme picked in the settings to the app", async () => {
+    vault();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    const dialog = await openSettingsFromAccount();
+    expect(document.documentElement).not.toHaveClass("dark");
+
+    const theme = within(dialog).getByRole("radiogroup", { name: "Theme" });
+    fireEvent.click(within(theme).getByRole("radio", { name: "Dark" }));
+    expect(document.documentElement).toHaveClass("dark");
   });
 
   it("ignores a stored legacy defaultMode and opens notes in the editor", async () => {
@@ -575,7 +568,7 @@ describe("Settings dialog", () => {
     // Reloaded from Drive (not the cleared cache), and listed exactly once.
     expect(await screen.findByRole("treeitem", { name: /a\.md/ })).toBeInTheDocument();
     await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await settled();
     expect(listings).toBe(2);
   });
 
@@ -660,7 +653,7 @@ describe("Settings dialog", () => {
         HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.markdown-preview h1 { color: rgb(255, 0, 0); }\n```", "e1"),
+        contentResponse("```css\n.markdown-preview h1 { color: rgb(255, 0, 0); }\n```", '"e1"'),
       ),
     );
 
@@ -744,12 +737,9 @@ describe("Settings dialog", () => {
   });
 
   it("reports custom CSS disabled by ?nocss=1", async () => {
-    vault();
     history.replaceState(null, "", "/?nocss=1");
     resetCustomCssForTests();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const dialog = renderSettings();
     expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
       "Disabled for this load by ?nocss=1",
     );
@@ -771,7 +761,7 @@ describe("Settings dialog", () => {
       ),
       http.get("/api/folders/empty-styles-dir/children", () => HttpResponse.json({ nodes: [] })),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.nested-style { color: rgb(12, 34, 56); }\n```", "e1"),
+        contentResponse("```css\n.nested-style { color: rgb(12, 34, 56); }\n```", '"e1"'),
       ),
     );
 
@@ -851,10 +841,12 @@ describe("link previews setting", () => {
     const link = note.getByRole("link", { name: "the post" });
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
-    fireEvent.mouseEnter(link);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.pointerEnter(link, { pointerType: "mouse" });
     fireEvent.focus(link);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    await settled();
+    expect(screen.queryByLabelText("Link preview")).toBeNull();
     expect(note.getByRole("link", { name: "https://example.com/bare" })).toBeInTheDocument();
     expect(note.queryByTestId("link-bookmark")).toBeNull();
     expect(linkPreviewRequests).toBe(0);
@@ -906,7 +898,7 @@ describe("daily notes folder", () => {
       http.get("/api/folders/daily-folder/children", () =>
         HttpResponse.json({ nodes: [node("today-id", today, "markdown")] }),
       ),
-      http.get("/api/files/today-id/content", () => markdown("# Already here", "et")),
+      http.get("/api/files/today-id/content", () => contentResponse("# Already here", '"et"')),
     );
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
@@ -977,7 +969,9 @@ describe("daily notes folder", () => {
       http.get("/api/folders/daily-exact/children", () =>
         HttpResponse.json({ nodes: [node("today-nested", today, "markdown")] }),
       ),
-      http.get("/api/files/today-nested/content", () => markdown("# Nested daily", "et-nested")),
+      http.get("/api/files/today-nested/content", () =>
+        contentResponse("# Nested daily", '"et-nested"'),
+      ),
     );
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
@@ -1025,10 +1019,7 @@ describe("folder picker", () => {
 
   it("lists vault folders by full path from the vault index, filters as you type, and saves a chosen option", async () => {
     vaultWithNestedFolders();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     const templates = within(dialog).getByRole("combobox", { name: "Templates folder" });
@@ -1082,10 +1073,7 @@ describe("folder picker", () => {
 
   it("lists nested vault folders for the Styles folder and saves a nested selection", async () => {
     vaultWithNestedFolders();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     // Appearance tab is active and holds Styles folder, which accepts vault-relative paths.
     const styles = within(dialog).getByRole("combobox", { name: "Styles folder" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Show styles folder options" }));
@@ -1116,10 +1104,7 @@ describe("folder picker", () => {
 
   it("supports keyboard-only navigation, selection, Escape cancellation, and typing a new valid path", async () => {
     vaultWithNestedFolders();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     const daily = within(dialog).getByRole("combobox", { name: "Daily notes folder" });
@@ -1272,13 +1257,13 @@ describe("folder picker", () => {
     expect(puts[1]).toContain("![fallback](../_attachments/pixel.png)");
 
     // Going offline disables both actions.
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     act(() => {
       window.dispatchEvent(new Event("offline"));
     });
     expect(within(dialog).getByRole("button", { name: "Convert legacy links" })).toBeDisabled();
     expect(within(dialog).getByRole("button", { name: "Repair links" })).toBeDisabled();
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    setOnline(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
@@ -1289,10 +1274,7 @@ describe("folder picker", () => {
     server.use(
       http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
     );
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
@@ -1317,10 +1299,7 @@ describe("folder picker", () => {
     server.use(
       http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
     );
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     // Convert: opening confirm moves focus to Cancel instead of dropping to body.
@@ -1351,10 +1330,11 @@ describe("folder picker", () => {
     const status = await within(dialog).findByTestId("link-maintenance-status");
     await vi.waitFor(() => {
       expect(status).toHaveTextContent(/No legacy links needed conversion/i);
+      // An effect moves the focus just after the summary shows.
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole("button", { name: "Convert legacy links" }),
+      );
     });
-    expect(document.activeElement).toBe(
-      within(dialog).getByRole("button", { name: "Convert legacy links" }),
-    );
 
     // Repair: opening confirm moves focus to Cancel, cancel and completion restore Repair links.
     const repairTrigger = within(dialog).getByRole("button", { name: "Repair links" });
@@ -1381,10 +1361,11 @@ describe("folder picker", () => {
     );
     await vi.waitFor(() => {
       expect(status).toHaveTextContent(/No fallback image links needed repair/i);
+      // An effect moves the focus just after the summary shows.
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole("button", { name: "Repair links" }),
+      );
     });
-    expect(document.activeElement).toBe(
-      within(dialog).getByRole("button", { name: "Repair links" }),
-    );
   });
 });
 
@@ -1418,8 +1399,8 @@ describe("Settings Plugins section", () => {
           ],
         }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
-      http.get("/api/files/broken-id/content", () => markdown(BROKEN_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
+      http.get("/api/files/broken-id/content", () => contentResponse(BROKEN_PLUGIN, '"e1"')),
     );
 
     render(<App />);
@@ -1510,7 +1491,7 @@ describe("Settings Plugins section", () => {
       http.get("/api/folders/plugins-dir/children", () =>
         HttpResponse.json({ nodes: [node("chart-id", "chart.md", "markdown")] }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
     );
     history.replaceState(null, "", "/?noplugins=1");
     resetUserPluginsForTests();
@@ -1531,7 +1512,7 @@ describe("Settings Plugins section", () => {
       http.get("/api/folders/plugins-dir/children", () =>
         HttpResponse.json({ nodes: [node("chart-id", "chart.md", "markdown")] }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
     );
 
     render(<App />);
@@ -1592,9 +1573,9 @@ describe("Settings Plugins section", () => {
           ],
         }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
-      http.get("/api/files/chart2-id/content", () => markdown(CHART_TWO, "e1")),
-      http.get("/api/files/mermaid-id/content", () => markdown(SHADOWED_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
+      http.get("/api/files/chart2-id/content", () => contentResponse(CHART_TWO, '"e1"')),
+      http.get("/api/files/mermaid-id/content", () => contentResponse(SHADOWED_PLUGIN, '"e1"')),
     );
 
     render(<App />);
@@ -1641,7 +1622,7 @@ describe("Settings Plugins section", () => {
           nodes: [node("chart-id", "chart.md", "markdown")],
         }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(chartContent, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(chartContent, '"e1"')),
       http.put("/api/files/chart-id/content", async ({ request }) => {
         chartContent = await request.text();
         return HttpResponse.json(
@@ -1818,33 +1799,16 @@ describe("Settings backend-aware wording", () => {
 });
 
 describe("export attachment tags (#119)", () => {
-  it("shows the export action when backend is drive or omitted and hides it on s3", () => {
-    for (const backend of [undefined, "drive"] as const) {
-      const { unmount } = render(
-        <SettingsDialog
-          open
-          onClose={vi.fn()}
-          vaultName="Notes"
-          onChangeVault={vi.fn()}
-          theme="system"
-          onThemeChange={vi.fn()}
-          cloudSync={false}
-          vaultPinned={false}
-          onPinVaultChange={vi.fn()}
-          pendingSyncCount={0}
-          onClearCache={vi.fn(async () => {})}
-          backend={backend}
-        />,
-      );
-      const dialog = screen.getByRole("dialog", { name: "Settings" });
-      showSection(dialog, "Vault");
-      expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeInTheDocument();
-      unmount();
-    }
-
-    const s3Dialog = renderSettings({ backend: "s3" });
-    showSection(s3Dialog, "Vault");
-    expect(within(s3Dialog).queryByRole("button", { name: "Export tags" })).toBeNull();
+  it.each([
+    [undefined, true],
+    ["drive", true],
+    ["s3", false],
+  ] as const)("on backend %s, shows the export action: %s", (backend, shown) => {
+    const dialog = renderSettings({ backend });
+    showSection(dialog, "Vault");
+    expect(within(dialog).queryAllByRole("button", { name: "Export tags" })).toHaveLength(
+      shown ? 1 : 0,
+    );
   });
 
   it("POSTs to /api/attachments/export-tags with the configured folder and reports the result", async () => {
@@ -1927,15 +1891,9 @@ describe("export attachment tags (#119)", () => {
   });
 
   it("disables the export action while offline", () => {
-    const onLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
-    try {
-      const dialog = renderSettings({ backend: "drive" });
-      showSection(dialog, "Vault");
-      expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeDisabled();
-    } finally {
-      if (onLine) Object.defineProperty(navigator, "onLine", onLine);
-      else Reflect.deleteProperty(navigator, "onLine");
-    }
+    setOnline(false);
+    const dialog = renderSettings({ backend: "drive" });
+    showSection(dialog, "Vault");
+    expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeDisabled();
   });
 });

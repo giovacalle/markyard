@@ -11,6 +11,7 @@ import { EditorFenceHost } from "./components/EditorFenceHost";
 import { resolveFencePlugin } from "./components/fencePlugins";
 import { matchCodeLanguage } from "./editorCodeLanguages";
 import { fencePreviews, FenceWidgetRegistry } from "./fencePreviews";
+import { getShadowView } from "./test-editor";
 
 const DOC = "intro\n\n```kanban\n## Todo\n- One\n- Two\n## Done\n```\n\nafter\n";
 
@@ -25,15 +26,6 @@ afterEach(() => {
   activeViews = [];
   vi.restoreAllMocks();
 });
-
-function getShadowView(host: HTMLElement): { shadow: ShadowRoot; view: EditorView } {
-  const shadow = host.shadowRoot;
-  if (!shadow) throw new Error("Missing shadow root");
-  const textbox = shadow.querySelector<HTMLElement>('[role="textbox"]');
-  const view = textbox ? EditorView.findFromDOM(textbox) : null;
-  if (!view) throw new Error("Missing EditorView");
-  return { shadow, view };
-}
 
 function cardOf(board: HTMLElement, text: string): HTMLElement {
   const card = within(board)

@@ -1,16 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  fireEvent,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { delay, HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { AttachmentItem, AttachmentsResponse } from "./api";
 import {
   BackendContext,
@@ -26,23 +17,15 @@ import { dayRangeLabel } from "./components/UploadDateFilter";
 import { portableImageMarkdown } from "./attachmentResolver";
 import { VAULT_INDEX_KEY } from "./treeCache";
 import { useCopyImageMarkdown } from "./useAttachmentRefs";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
 import type { VaultDocument } from "./vaultDocuments";
+import { startServer } from "./test-app";
+import { settled } from "./test-settled";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
-  resetSettings();
   vi.restoreAllMocks();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const item = (
@@ -469,8 +452,6 @@ describe("AttachmentsPanel", () => {
     fireEvent.keyDown(input, { key: "Enter" });
   }
 
-  const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-
   it("keeps a tag added again after a failure when the list was being read", async () => {
     renderPanel();
     await screen.findByRole("list", { name: "Attachment list" });
@@ -482,7 +463,7 @@ describe("AttachmentsPanel", () => {
     addTag("orphan.png", "One");
     await waitFor(() => expect(saves).toHaveLength(2));
     lists[0]();
-    await settle();
+    await settled();
     addTag("orphan.png", "Two");
     saves[1].answer(true);
     await waitFor(() => expect(saves).toHaveLength(3));
@@ -504,7 +485,7 @@ describe("AttachmentsPanel", () => {
     saves[1].answer(false);
     expect(await screen.findByRole("alert")).toHaveTextContent("Failed");
     // Time for a list read to start, if the failure asks for one too early.
-    await settle();
+    await settled();
     expect(lists).toHaveLength(0);
     addTag("orphan.png", "Two");
     saves[0].answer(true);

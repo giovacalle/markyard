@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
-  clearLocalCache,
   readCachedFileStamps,
   readCachedFolder,
   readCachedFolderIds,
@@ -11,10 +10,8 @@ import {
 
 beforeEach(() => writeCachedSession("owner@example.com"));
 
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
-  vi.useRealTimers();
-  await clearLocalCache();
 });
 
 /** Every IndexedDB call that hands back whole rows, other than a read of one row by its key. */

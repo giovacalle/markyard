@@ -5,26 +5,15 @@ import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Editor } from "./components/Editor";
 import { type PkmApi, PkmContext } from "./pkm";
-import { resetSettings } from "./settings";
+import { startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
-  resetSettings();
   vi.restoreAllMocks();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const RICH_PREVIEW = {

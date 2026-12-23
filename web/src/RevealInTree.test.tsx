@@ -1,17 +1,16 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import type { DriveNode } from "./api";
 import { ancestorIdsFromPath } from "./treeCache";
+import { MODIFIED, node, pressCmdK, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
 const scrolled: Element[] = [];
 
 beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,
     writable: true,
@@ -22,33 +21,16 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
   scrolled.length = 0;
 });
 
 afterAll(() => {
-  server.close();
   if (originalScroll) {
     Object.defineProperty(Element.prototype, "scrollIntoView", originalScroll);
   } else {
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   }
 });
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: DriveNode["kind"]): DriveNode {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function pressCmdK() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
 
 /** The palette row for deep.md in Projects / drive-notes (not "Create deep.md"). */
 async function findNoteOption(dialog: HTMLElement): Promise<HTMLElement> {

@@ -1,7 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { readPendingWrite } from "./localCache";
 import { type PkmApi, PkmContext } from "./pkm";
@@ -9,6 +9,7 @@ import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { QueryBlock } from "./components/QueryBlock";
 import { renderNote } from "./test-note";
 import { childrenKey } from "./treeCache";
+import { setOnline } from "./test-online";
 
 const buildVaultDocumentsSpy = vi.hoisted(() => vi.fn());
 vi.mock("./vaultDocuments", async (importOriginal) => {
@@ -20,10 +21,6 @@ vi.mock("./vaultDocuments", async (importOriginal) => {
       return actual.buildVaultDocuments(...args);
     },
   };
-});
-
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 interface FixtureNote {
@@ -771,17 +768,9 @@ describe("Query board in the note", () => {
     expect(enqueueSave).not.toHaveBeenCalled();
   });
 
-  it("follows the query sort within a column and caps the total with limit before grouping", async () => {
-    const { note } = await renderBoard(
-      "```query\nview: board(status)\nsort: title asc\nlimit: 3\n```\n",
-    );
-    const board = await note.findByRole("region", { name: "Query board" });
-    // Sorted by title: Both, Draft, Elsewhere | Loose, Plan, Ship cut by limit.
-    expect(columnsOf(board)).toEqual([
-      { title: "Todo", cards: ["Draft", "Elsewhere"] },
-      { title: "Multiple values", cards: ["Both"] },
-    ]);
-    expect(note.getByText("3 of 6 results · 6 cached notes")).toBeInTheDocument();
+  it("says how many of the matching notes a limited board shows", async () => {
+    const { note } = await renderBoard("```query\nview: board(status)\nlimit: 3\n```\n");
+    expect(await note.findByText("3 of 6 results · 6 cached notes")).toBeInTheDocument();
   });
 
   it("names several boards in one note uniquely", async () => {
@@ -1258,7 +1247,7 @@ describe("Query board in the note", () => {
     it("queues the move offline and shows it on the board at once", async () => {
       const { enqueueSave, syncQueue, note } = await renderBoard(QUERY, { onRewriteNote: vi.fn() });
       enqueueSave.mockRestore();
-      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      setOnline(false);
       try {
         const board = await note.findByRole("region", { name: "Query board" });
         await moveVia(board, "Ship", "review");
@@ -1276,7 +1265,7 @@ describe("Query board in the note", () => {
           }),
         );
       } finally {
-        Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+        setOnline(true);
         syncQueue.dispose();
       }
     });

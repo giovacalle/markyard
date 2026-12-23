@@ -1,37 +1,12 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { isNoteLocked, setNoteLocked } from "./lockedNotes";
 import { findNoteHeading } from "./test-editor";
+import { contentResponse, node, startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function markdown(text: string, etag: string) {
-  return new HttpResponse(text, {
-    headers: { "Content-Type": "application/octet-stream", ETag: `"${etag}"` },
-  });
-}
+const server = startServer();
 
 /** Drive's folder tree as `GET /api/drive/folders` serves it. */
 function driveFolders() {
@@ -260,7 +235,7 @@ describe("changing vault from Settings", () => {
       http.get("/api/folders/old-id/children", () =>
         HttpResponse.json({ nodes: [node("old-note", "old.md", "markdown")] }),
       ),
-      http.get("/api/files/old-note/content", () => markdown("# Old", "e-old")),
+      http.get("/api/files/old-note/content", () => contentResponse("# Old", '"e-old"')),
       http.get("/api/folders/projects-id/children", () =>
         HttpResponse.json({ nodes: [node("new-note", "new.md", "markdown")] }),
       ),

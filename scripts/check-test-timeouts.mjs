@@ -5,9 +5,11 @@
 // Per `it(` / `test(` block it also fails on:
 // - Wait budget: literal real-time waits (`settle(<N>)`, `setTimeout(<fn>, <N>)`, `timeout: <N>`)
 //   adding up past 2000 ms, or `settle(` called more than once.
-// - Remounts: `render(<App` twice, or `render(` again after `unmount()`. One mount per test.
+// - Remounts: `render(<App` twice, `render(` again after `unmount()`, or `render(` inside a `for` /
+//   `while` loop. One mount per test: turn a loop over cases into `it.each`.
 // A block runs from its start line to the line before the next code line indented at or left of
-// it (prettier layout). A marker on the line directly above the block's start line allows both.
+// it (prettier layout), and goes on past a line that closes one part and opens the next, such as
+// `]) {` or `] as const)("name", () => {`. A marker on the line directly above the block's start line allows both.
 //
 // Usage: node scripts/check-test-timeouts.mjs [dir]
 // Defaults to `<repo>/web/src`. Scans `*.test.[cm]?[jt]sx?` files only.
@@ -29,8 +31,8 @@
 // - A positional timeout such as `it(name, fn, 5000)` is out of scope.
 // - Any `timeout` key is flagged, including ones unrelated to `waitFor` / `find*` (fail-closed).
 // - Block rules count only numeric literals, once each: waits in loops, through constants or
-//   helpers, remounts through `cleanup()` without a second `<App`, or a render before the
-//   `unmount()` in a loop body are not caught (fail-open).
+//   helpers, remounts through `cleanup()` without a second `<App`, or a render in a `forEach`
+//   callback are not caught (fail-open).
 // - A multi-line template string with a line left of `it(` ends the block early, and the arrow
 //   form `setTimeout(() => r(), N)` is not counted (fail-open).
 
@@ -41,7 +43,8 @@ const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 const TIMEOUT_KEY_RE = /(?<![\w$.])timeout\s*[:,}]|["'`]timeout["'`]\s*:/;
 const MARKER_RE = /^\/\/\s*test-timeout-allowed:(.*)$/;
 const MAX_WAIT_MS = 2000;
-const TEST_BLOCK_RE = /^\s*(?:it|test)(?:\.[\w$]+)*\s*\(/;
+const TEST_BLOCK_RE = /^\s*(?:it|test)(?:\.[\w$]+)*\s*[(<]/;
+const NEXT_PART_RE = /^\s*[\])}].*[[({]\s*$/;
 const NUM = "(\\d[\\d_]*)";
 const SETTLE_CALL_RE = /(?<![\w$.])settle\(/g;
 const SETTLE_RE = new RegExp(`(?<![\\w$.])settle\\(\\s*${NUM}\\s*\\)`, "g");
@@ -49,6 +52,7 @@ const SET_TIMEOUT_RE = new RegExp(`(?<![\\w$.])setTimeout\\(\\s*[\\w$]+\\s*,\\s*
 const TIMEOUT_MS_RE = new RegExp(`(?<![\\w$.])timeout\\s*:\\s*${NUM}(?![\\w$.])`, "g");
 const RENDER_APP_RE = /(?<![\w$.])render\(\s*<App\b/g;
 const RENDER_RE = /(?<![\w$.])render\(/;
+const LOOP_RE = /^\s*(?:for|while)\b.*\(/;
 const UNMOUNT_RE = /(?<![\w$])unmount\(\)/;
 
 const targetDir = process.argv[2]
@@ -125,19 +129,37 @@ const sumMatches = (text, re) => {
 };
 const countMatches = (text, re) => [...text.matchAll(re)].length;
 
-/**
- * Returns, per `it(` / `test(` start line, the budget and remount findings of its block. A block
- * runs from its start line to the line before the next code line indented at or left of it.
- */
+/** The line after the block that starts on line `start`. */
+function blockEnd(code, start) {
+  const startIndent = indentOf(code[start]);
+  let end = start + 1;
+  while (
+    end < code.length &&
+    (code[end].trim() === "" ||
+      indentOf(code[end]) > startIndent ||
+      (indentOf(code[end]) === startIndent && NEXT_PART_RE.test(code[end])))
+  ) {
+    end += 1;
+  }
+  return end;
+}
+
+/** Whether a loop between lines `from` and `to` calls `render(`. */
+function rendersInLoop(code, from, to) {
+  for (let i = from; i < to; i += 1) {
+    if (LOOP_RE.test(code[i]) && RENDER_RE.test(code.slice(i, blockEnd(code, i)).join("\n"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns, per `it(` / `test(` start line, the budget and remount findings of its block. */
 function blockFindings(code) {
   const found = new Map();
   for (let i = 0; i < code.length; i += 1) {
     if (!TEST_BLOCK_RE.test(code[i])) continue;
-    const startIndent = indentOf(code[i]);
-    let end = i + 1;
-    while (end < code.length && (code[end].trim() === "" || indentOf(code[end]) > startIndent)) {
-      end += 1;
-    }
+    const end = blockEnd(code, i);
     const body = code.slice(i, end).join("\n");
     const messages = [];
 
@@ -153,7 +175,11 @@ function blockFindings(code) {
 
     const unmountAt = body.search(UNMOUNT_RE);
     const rendersAfterUnmount = unmountAt !== -1 && RENDER_RE.test(body.slice(unmountAt));
-    if (countMatches(body, RENDER_APP_RE) > 1 || rendersAfterUnmount) {
+    if (
+      countMatches(body, RENDER_APP_RE) > 1 ||
+      rendersAfterUnmount ||
+      rendersInLoop(code, i + 1, end)
+    ) {
       messages.push("test mounts more than once: split it, one mount per test");
     }
 

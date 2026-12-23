@@ -1,32 +1,21 @@
 import { EditorView } from "@codemirror/view";
-import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { isNoteLocked, LOCKED_NOTES_STORAGE_KEY, setNoteLocked } from "./lockedNotes";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
 import { getViewPrefs } from "./viewPrefs";
 import { findNoteHeading, parseNote } from "./test-editor";
+import { startServer } from "./test-app";
+import { changeConnection } from "./test-online";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
-  resetSettings();
-  history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   Reflect.deleteProperty(window, "matchMedia");
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const MODIFIED = "2026-11-01T10:00:00.000Z";
@@ -216,18 +205,6 @@ describe("Info Drawer", () => {
 });
 
 describe("Version history entry", () => {
-  function setOnline(value: boolean) {
-    Object.defineProperty(navigator, "onLine", { configurable: true, value });
-    act(() => {
-      onlineManager.setOnline(value);
-      window.dispatchEvent(new Event(value ? "online" : "offline"));
-    });
-  }
-
-  afterEach(() => {
-    setOnline(true);
-  });
-
   function revisionHandlers() {
     server.use(
       http.get("/api/files/:id/revisions", () =>
@@ -289,7 +266,7 @@ describe("Version history entry", () => {
 
   it("is aria-disabled offline and does nothing when activated", async () => {
     const { drawer } = await openDrawer();
-    setOnline(false);
+    changeConnection(false);
     const entry = within(drawer).getByRole("button", { name: "Open version history" });
     await waitFor(() => expect(entry).toHaveAttribute("aria-disabled", "true"));
 

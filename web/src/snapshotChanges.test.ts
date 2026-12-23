@@ -1,19 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
 import { createElement } from "react";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
-import { moveFile, renameAttachment, renameFile, type DriveNode, type VaultIndex } from "./api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { moveFile, renameAttachment, renameFile, type VaultIndex } from "./api";
 import {
   DriveChanges,
   MAX_SNAPSHOT_INTERVAL_MS,
@@ -29,27 +19,19 @@ import {
 } from "./localCache";
 import { clearSelfWrites, isSelfChange, markSelfWrite } from "./selfWrites";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
+import { MODIFIED, node, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
-  server.resetHandlers();
   clearSelfWrites();
 });
-afterAll(() => server.close());
 // Changes state and vault index cache are scoped to the signed-in account.
 beforeEach(() => writeCachedSession("owner@example.com"));
 
-const T0 = "2026-11-20T12:00:00.000Z";
 const T1 = "2026-11-20T12:05:00.000Z";
 const T2 = "2026-11-20T12:10:00.000Z";
-
-function node(id: string, name: string, kind: DriveNode["kind"] = "markdown"): DriveNode {
-  return { id, name, kind, modifiedTime: T0 };
-}
 
 function seededClient(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -65,13 +47,13 @@ function baseIndex(): VaultIndex {
   return {
     rootId: "root",
     folders: [
-      { id: "sub", name: "Sub", parentId: "root", modifiedTime: T0 },
-      { id: "other", name: "Other", parentId: "root", modifiedTime: T0 },
+      { id: "sub", name: "Sub", parentId: "root", modifiedTime: MODIFIED },
+      { id: "other", name: "Other", parentId: "root", modifiedTime: MODIFIED },
     ],
     files: [
-      { id: "a", name: "a.md", parentId: "root", modifiedTime: T0 },
-      { id: "b", name: "b.md", parentId: "sub", modifiedTime: T0 },
-      { id: "c", name: "c.md", parentId: "other", modifiedTime: T0 },
+      { id: "a", name: "a.md", parentId: "root", modifiedTime: MODIFIED },
+      { id: "b", name: "b.md", parentId: "sub", modifiedTime: MODIFIED },
+      { id: "c", name: "c.md", parentId: "other", modifiedTime: MODIFIED },
     ],
     images: [],
     truncated: false,
@@ -330,7 +312,7 @@ describe("DriveChanges snapshot mode", () => {
       files: [
         { id: "a", name: "a.md", parentId: "root", modifiedTime: T1 },
         // b disappears in the new snapshot
-        { id: "c", name: "c.md", parentId: "other", modifiedTime: T0 },
+        { id: "c", name: "c.md", parentId: "other", modifiedTime: MODIFIED },
       ],
     };
     mockSnapshotServer([first, second]);
@@ -386,8 +368,8 @@ describe("DriveChanges snapshot mode", () => {
       ...first,
       files: [
         { id: "a", name: "a.md", parentId: "root", modifiedTime: T1 },
-        { id: "b", name: "b.md", parentId: "sub", modifiedTime: T0 },
-        { id: "c", name: "c.md", parentId: "other", modifiedTime: T0 },
+        { id: "b", name: "b.md", parentId: "sub", modifiedTime: MODIFIED },
+        { id: "c", name: "c.md", parentId: "other", modifiedTime: MODIFIED },
       ],
     };
     const third: VaultIndex = {
@@ -592,7 +574,7 @@ describe("DriveChanges snapshot mode", () => {
     ["an image's creation time", { images: [{ id: "i", createdTime: T1 }] }],
     ["the truncated flag", { truncated: true }],
   ])("stores the index again when only %s changed", async (_name, change) => {
-    const image = { id: "i", name: "i.png", parentId: "sub", modifiedTime: T0 };
+    const image = { id: "i", name: "i.png", parentId: "sub", modifiedTime: MODIFIED };
     const first: VaultIndex = { ...baseIndex(), images: [image] };
     const second = {
       ...first,
