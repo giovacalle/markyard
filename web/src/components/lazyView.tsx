@@ -34,7 +34,7 @@ function useLazyComponent<P>(module: LazyModule<ComponentType<P>>) {
 const buttonClass =
   "rounded-lg border border-neutral-300 px-3 py-1.5 text-sm font-medium hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800";
 
-/** Reloads instead of importing again: some browsers keep a failed import for the page's life. */
+/** Reloads instead of importing again: after a deploy the old chunk name may be gone. */
 function ReloadButton() {
   return (
     <button type="button" onClick={() => window.location.reload()} className={buttonClass}>
