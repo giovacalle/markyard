@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { notifyManager, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import * as fc from "fast-check";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { isTooLarge, type DriveNode } from "./api";
@@ -39,7 +39,7 @@ function merge(text: string, other: string): string {
 
 interface HeldRequest {
   tab: Tab;
-  isRename: boolean;
+  method: string;
   handle: () => Response;
   /** Set once the server handled the request: the answer is on its way. */
   answer?: Response;
@@ -55,6 +55,8 @@ class Vault {
   readonly requests: HeldRequest[] = [];
   /** Requests this vault cannot answer: a mistake in this file, not in the app. */
   readonly unexpected: string[] = [];
+  /** Whether a tab never learned that this vault took its text. */
+  hasLostSave = false;
 
   /** `pathIds`: the id is the note's path, as on S3, so a rename changes it. */
   constructor(private readonly pathIds: boolean) {
@@ -85,7 +87,7 @@ class Vault {
       }
       const request: HeldRequest = {
         tab,
-        isRename: init.method === "PATCH",
+        method: init.method ?? "GET",
         handle,
         resolve,
         reject,
@@ -93,16 +95,34 @@ class Vault {
       this.requests.push(request);
       init.signal?.addEventListener("abort", () => {
         if (!tab.closed) {
-          this.forget(request);
+          this.lose(request);
           reject(new DOMException("Aborted", "AbortError"));
         }
       });
     });
   };
 
+  /**
+   * Known gap: when the answer to a rename on S3 is lost, the app retries under the old path, gets
+   * a 404 and never learns the new one. So here that answer always arrives, late at most.
+   */
+  private mustArrive(request: HeldRequest): boolean {
+    return this.pathIds && request.method === "PATCH" && request.answer !== undefined;
+  }
+
+  answerRenames(tab: Tab): void {
+    this.requests
+      .filter((request) => request.tab === tab && this.mustArrive(request))
+      .forEach((request) => this.advance(request));
+  }
+
   forgetTab(tab: Tab): void {
-    const kept = this.requests.filter((request) => request.tab !== tab);
-    this.requests.splice(0, this.requests.length, ...kept);
+    this.requests.filter((request) => request.tab === tab).forEach((request) => this.lose(request));
+  }
+
+  private lose(request: HeldRequest): void {
+    this.hasLostSave ||= request.method === "PUT" && request.answer?.ok === true;
+    this.forget(request);
   }
 
   private forget(request: HeldRequest): void {
@@ -116,11 +136,7 @@ class Vault {
   advance(request: HeldRequest): void {
     if (request.answer === undefined) {
       request.answer = request.handle();
-      // Known gap: when the answer to a rename on S3 is lost, the app retries under the old path,
-      // gets a 404 and never learns the new one. So here that answer always arrives.
-      if (!(this.pathIds && request.isRename)) {
-        return;
-      }
+      return;
     }
     this.forget(request);
     request.resolve(request.answer);
@@ -128,8 +144,18 @@ class Vault {
 
   /** The connection drops: the client cannot tell whether the server handled the request. */
   drop(request: HeldRequest): void {
-    this.forget(request);
+    if (this.mustArrive(request)) {
+      this.advance(request);
+      return;
+    }
+    this.lose(request);
     request.reject(new TypeError("Failed to fetch"));
+  }
+
+  dropAll(): void {
+    while (this.requests.length > 0) {
+      this.drop(this.requests[0]!);
+    }
   }
 
   private handle(method: string, url: string, init: RequestInit): Response {
@@ -146,9 +172,11 @@ class Vault {
     const headers = () => ({ ETag: this.revision });
     if (method === "PATCH") {
       const { name } = JSON.parse(init.body as string) as { name: string };
-      this.version += 1;
       if (this.pathIds) {
+        // S3 renames with a copy, which keeps the ETag.
         this.id = `s3:${name}`;
+      } else {
+        this.version += 1;
       }
       const node: DriveNode = { id: this.id, name, kind: "markdown", modifiedTime: MODIFIED };
       return Response.json(node, { headers: headers() });
@@ -183,6 +211,7 @@ class Tab {
   private shown: { base: Content; saved: string; draft: string } | undefined;
   private lastRemote: Content | undefined;
   private lastDiscard = 0;
+  private isDiscarding = false;
   closed = false;
 
   /** `discarded` gets the words the user dropped from this tab. */
@@ -198,7 +227,8 @@ class Tab {
     this.syncQueue.setOnLocalFileFlush(() => void this.opsQueue.flushAll());
     this.observer = new QueryObserver(this.queryClient, this.query());
     this.inside(() => {
-      this.observer.subscribe(() => this.render());
+      // As `useQuery` does: the view never hears of a save that is only half done.
+      this.observer.subscribe(notifyManager.batchCalls(() => this.render()));
       this.syncQueue.subscribe(() => this.render());
       this.opsQueue.onIdRemapped(({ localId, realId }) => {
         if (localId === this.fileId) {
@@ -266,7 +296,8 @@ class Tab {
     };
     const discarded = discardVersion !== this.lastDiscard;
     this.lastDiscard = discardVersion;
-    if (this.shown !== undefined && discarded) {
+    if (this.shown !== undefined && discarded && this.isDiscarding) {
+      this.isDiscarding = false;
       // Typed in the moment the discard took, and not saved: it goes with the text it was typed in.
       const saved = wordsOf(this.shown.saved);
       wordsOf(this.shown.draft)
@@ -346,6 +377,7 @@ class Tab {
     if (!this.syncQueue.hasPendingForFile(this.fileId)) {
       return false;
     }
+    this.isDiscarding = true;
     void this.syncQueue.discardFile(this.fileId);
     return true;
   }
@@ -397,6 +429,7 @@ class Tab {
   /** The tab closes once its last edit is stored. */
   async close(): Promise<void> {
     this.inside(() => this.save(true));
+    this.vault.answerRenames(this);
     await settledWithoutReact();
     this.closed = true;
     this.vault.forgetTab(this);
@@ -420,6 +453,12 @@ class Run {
   private names = 0;
   private readonly typed = new Set(["start"]);
   private readonly discarded = new Set<string>();
+  /**
+   * Whether something happened that may end in a conflict: an edit in two places, or a discard,
+   * since what is saved before it took still holds the text it drops. So may a lost save.
+   */
+  private mayConflict = false;
+  private falseConflicts = 0;
 
   constructor(private readonly pathIds: boolean) {
     this.vault = new Vault(pathIds);
@@ -455,6 +494,13 @@ class Run {
     for (let turn = 0; turn < step.turns; turn += 1) {
       await nextTurn();
     }
+    this.noteFalseConflict();
+  }
+
+  private noteFalseConflict(): void {
+    if (!this.mayConflict && !this.vault.hasLostSave && this.tabs.some((tab) => tab.hasConflict)) {
+      this.falseConflicts += 1;
+    }
   }
 
   private async act(step: Step, tab: Tab): Promise<void> {
@@ -479,6 +525,7 @@ class Run {
         break;
       case "discard":
         if (tab.discard()) {
+          this.mayConflict = true;
           this.discardWords(tab, vault.text);
         }
         break;
@@ -501,6 +548,7 @@ class Run {
       case "openSecond":
         // On S3 another tab does not learn the note's new id, so it stays with one.
         if (!this.pathIds && this.tabs.length === 1) {
+          this.mayConflict = true;
           this.tabs.push(new Tab(vault, this.discarded));
         }
         break;
@@ -509,6 +557,7 @@ class Run {
         this.setOnline(step.do === "online");
         break;
       case "editElsewhere":
+        this.mayConflict = true;
         vault.write(`${vault.text} ${this.word()}`);
         break;
       case "advance":
@@ -529,9 +578,7 @@ class Run {
       this.tabs.forEach((tab) => tab.inside(() => void tab.reconnect()));
       return;
     }
-    for (const request of this.vault.requests.splice(0)) {
-      this.vault.drop(request);
-    }
+    this.vault.dropAll();
   }
 
   async answerAll(): Promise<void> {
@@ -553,6 +600,7 @@ class Run {
     this.tabs = [tab];
     await this.answerAll();
     for (let round = 0; round < 8 && (await readAllPendingWrites()).length > 0; round += 1) {
+      this.noteFalseConflict();
       await tab.inside(async () => {
         if (tab.hasConflict) {
           const { text, revision } = this.vault;
@@ -573,6 +621,7 @@ class Run {
       (word) => !inVault.includes(word) && !this.discarded.has(word),
     );
     expect(this.vault.unexpected).toEqual([]);
+    expect(this.falseConflicts).toBe(0);
     expect({ lost, unsent: await readAllPendingWrites() }).toEqual({ lost: [], unsent: [] });
   }
 }
@@ -613,6 +662,8 @@ const step: fc.Arbitrary<Step> = fc
   .map(([tab, turns, action]) => ({ ...action, tab, turns }) as Step);
 
 beforeEach(() => {
+  // One turn, as the steps count: the timeout used by default lasts longer than many of them.
+  notifyManager.setScheduler((notify) => setImmediate(notify));
   vi.spyOn(Math, "random").mockReturnValue(0);
 });
 

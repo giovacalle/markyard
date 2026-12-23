@@ -2,7 +2,7 @@
 
 ## Fuzzing the sync queues
 
-`web/src/syncFuzz.test.ts` runs random sequences of edits, renames, lost answers, offline periods and closed tabs on the real `SyncQueue` and `OpsQueue`, with a server in memory. Its rule: every word typed and not discarded ends up in the vault. `pnpm test:web` runs a few sequences from a fixed seed.
+`web/src/syncFuzz.test.ts` runs random sequences of edits, renames, lost answers, offline periods and closed tabs on the real `SyncQueue` and `OpsQueue`, with a server in memory. Its rules: every word typed and not discarded ends up in the vault, and no conflict appears unless the note was edited in two places, an edit was discarded, or a save lost its answer. `pnpm test:web` runs a few sequences from a fixed seed.
 
 After a change to `syncQueue.ts`, `opsQueue.ts`, `localCache.ts`, `noteContent.ts` or the save logic of `DocumentView.tsx`, search further with other seeds:
 
