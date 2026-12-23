@@ -1277,8 +1277,9 @@ export function replacePendingWrite(
 
 /**
  * Deletes a pending write from `outbox` and reverts `files` back to its `baseText`/`baseRevision`
- * (or deletes the cached file row when no `baseText` was recorded). Of a note that tabs edited
- * apart, only the version with one of `ownTexts` goes, and the note reverts to the next one.
+ * (or deletes the cached file row when no `baseText` was recorded). Only the version with one of
+ * `ownTexts` goes, or the first without any: an edit another tab made stays, and the note reverts
+ * to it.
  */
 export function discardPendingWrite(
   fileId: string,
@@ -1295,9 +1296,9 @@ export function discardPendingWrite(
       if (row === undefined) {
         return { reverted: null, hadPending: false };
       }
-      const own =
-        pendingVersions(row).find((version) => ownTexts.includes(version.text)) ??
-        ownPendingVersion(row, ownTexts[0]);
+      const own = pendingVersions(row).find(
+        (version) => ownTexts.length === 0 || ownTexts.includes(version.text),
+      );
       const left = own === undefined ? row : await deleteVersions(db, row, [own.text, ...ownTexts]);
       if (left !== undefined) {
         const reverted = { text: left.text, revision: left.baseRevision };

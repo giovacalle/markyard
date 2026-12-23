@@ -196,6 +196,35 @@ describe("a note edited in two tabs", () => {
     second.queue.dispose();
   });
 
+  it("keeps the edit of another tab when one made apart from it is discarded before it is stored", async () => {
+    setOnline(false);
+    const first = openTab();
+    const second = openTab();
+    second.type("second tab");
+    await settled();
+    first.type("first tab");
+    await first.queue.discardFile(NOTE);
+    expect(await unsentTexts()).toEqual(["second tab"]);
+    first.queue.dispose();
+    second.queue.dispose();
+  });
+
+  it("keeps an edit another tab made on top of the one that is discarded", async () => {
+    setOnline(false);
+    const first = openTab();
+    first.type("1");
+    await settled();
+    const second = openTab({ text: "1", revision: BASE.revision });
+    second.type("12");
+    await settled();
+
+    await first.queue.discardFile(NOTE);
+    expect(await unsentTexts()).toEqual(["12"]);
+    expect(first.shownText()).toBe("12");
+    first.queue.dispose();
+    second.queue.dispose();
+  });
+
   it("drops the stored edit too when the one that follows it is discarded before it is stored", async () => {
     setOnline(false);
     const tab = openTab();
