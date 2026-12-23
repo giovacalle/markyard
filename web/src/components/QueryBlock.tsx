@@ -4,6 +4,7 @@ import {
   createContext,
   memo,
   type ReactNode,
+  useCallback,
   useContext,
   useDeferredValue,
   useEffect,
@@ -199,7 +200,7 @@ function QueryBoard({
   focusCardId?: string;
 }) {
   const grouped = useMemo(() => boardColumns(view, rows), [view, rows]);
-  // Memoized so a new status line renders no cards.
+  // Memoized: rendering the block again renders no cards unless the notes or `pkm` changed.
   const columns = useMemo(
     () =>
       grouped.map((column): KanbanBoardColumn => ({
@@ -232,15 +233,21 @@ function QueryBoard({
       })),
     [grouped, view, unwritableIds, pkm],
   );
-  const moveCard = useStableCallback((cardId: string, toColumnId: string): boolean => {
-    const from = grouped.find((column) => column.rows.some((row) => row.id === cardId));
-    const row = from?.rows.find((candidate) => candidate.id === cardId);
-    const to = grouped.find((column) => column.id === toColumnId);
-    if (onMove === undefined || from === undefined || row === undefined || to === undefined) {
-      return false;
-    }
-    return onMove({ row, fromColumnId: from.id, to: { id: to.id, title: to.title } });
-  });
+  const move = useStableCallback((change: BoardMove) => onMove?.(change) ?? false);
+  // Changes with the columns, not on every render: a drag keeps the one it started with, so a card
+  // that another device moved meanwhile still counts as coming from where the user picked it up.
+  const moveCard = useCallback(
+    (cardId: string, toColumnId: string): boolean => {
+      const from = grouped.find((column) => column.rows.some((row) => row.id === cardId));
+      const row = from?.rows.find((candidate) => candidate.id === cardId);
+      const to = grouped.find((column) => column.id === toColumnId);
+      if (from === undefined || row === undefined || to === undefined) {
+        return false;
+      }
+      return move({ row, fromColumnId: from.id, to: { id: to.id, title: to.title } });
+    },
+    [grouped, move],
+  );
   return (
     <div className="query-block-board">
       <KanbanBoard
