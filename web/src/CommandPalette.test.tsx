@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
@@ -782,8 +782,12 @@ describe("Command Palette (Cmd+K)", () => {
 
     // `tag:` lists combined counts for notes and images.
     fireEvent.change(input, { target: { value: "tag:" } });
-    const cyberTag = await within(dialog).findByRole("option", { name: /#Cybercore/ });
-    expect(cyberTag).toHaveTextContent("1 note · 1 image");
+    // Notes and images are counted as each finishes loading, so wait for both.
+    await waitFor(() =>
+      expect(within(dialog).getByRole("option", { name: /#Cybercore/ })).toHaveTextContent(
+        "1 note · 1 image",
+      ),
+    );
     expect(within(dialog).getByRole("option", { name: /#Y2K aesthetic/ })).toHaveTextContent(
       "1 image",
     );
