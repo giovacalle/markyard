@@ -1,4 +1,5 @@
 import { builtInFenceLanguages } from "./fencePluginMeta";
+import { fencedBlocks } from "./fencedBlocks";
 import { type EditableFrontmatterProperty, parseFrontmatterEditable } from "./frontmatter";
 
 /** Manifest fields recognized in a user plugin note's YAML frontmatter, in canonical hash order. */
@@ -12,8 +13,6 @@ export const PLUGIN_MANIFEST_FIELDS = [
   "version",
   "description",
 ] as const;
-
-export type PluginManifestField = (typeof PLUGIN_MANIFEST_FIELDS)[number];
 
 /** Every catalog status a user plugin entry can report. */
 export const PLUGIN_STATUSES = [
@@ -102,7 +101,6 @@ export interface BuildPluginCatalogOptions {
   readonly builtInLanguages?: readonly string[];
 }
 
-const OPEN_COL0_FENCE = /^(`{3,}|~{3,})(.*)$/;
 const SUPPORTED_CAPABILITY_SET = new Set<string>(USER_PLUGIN_CAPABILITIES);
 const SUPPORTED_SURFACE_SET = new Set<string>(SUPPORTED_PLUGIN_SURFACES);
 
@@ -142,7 +140,7 @@ function readScalar(prop: EditableFrontmatterProperty | undefined): string | nul
   return prop.value.trim();
 }
 
-function readStringList(prop: EditableFrontmatterProperty | undefined): string[] | null {
+function readStringList(prop: EditableFrontmatterProperty | undefined): string[] {
   if (prop === undefined) {
     return [];
   }
@@ -159,51 +157,8 @@ function readStringList(prop: EditableFrontmatterProperty | undefined): string[]
 function extractSingleJsFence(
   body: string,
 ): { readonly ok: true; readonly code: string } | { readonly ok: false; readonly reason: string } {
-  const lines = body.split(/\r\n|\n|\r/);
-  const blocks: string[] = [];
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLength = 0;
-  let capturing = false;
-  let current: string[] = [];
-
-  for (const line of lines) {
-    if (fenceChar === null) {
-      const open = OPEN_COL0_FENCE.exec(line);
-      if (open === null) {
-        continue;
-      }
-      const marker = open[1];
-      const info = open[2];
-      // CommonMark: backtick info strings cannot contain backticks.
-      if (marker[0] === "`" && info.includes("`")) {
-        continue;
-      }
-      fenceChar = marker[0] as "`" | "~";
-      fenceLength = marker.length;
-      capturing = info.trim() === "js";
-      current = [];
-      continue;
-    }
-
-    const closePattern = fenceChar === "`" ? /^(`{3,})[ \t]*$/ : /^(~{3,})[ \t]*$/;
-    const close = closePattern.exec(line);
-    if (close !== null && close[1].length >= fenceLength) {
-      if (capturing) {
-        blocks.push(current.join("\n"));
-      }
-      fenceChar = null;
-      fenceLength = 0;
-      capturing = false;
-      current = [];
-      continue;
-    }
-
-    if (capturing) {
-      current.push(line);
-    }
-  }
-
-  if (fenceChar !== null && capturing) {
+  const { blocks, unclosed } = fencedBlocks(body, "js", 0);
+  if (unclosed !== null) {
     return { ok: false, reason: "Unclosed js code fence." };
   }
   if (blocks.length === 0) {
@@ -277,9 +232,6 @@ export function parsePluginNote(text: string): ParsePluginNoteResult {
   const language = rawLanguage.toLowerCase();
 
   const rawAliases = readStringList(byKey.get("aliases"));
-  if (rawAliases === null) {
-    return { ok: false, reason: "Field “aliases” must be a list of strings.", name };
-  }
   const aliases: string[] = [];
   const seenAliases = new Set<string>([language]);
   for (const alias of rawAliases) {
@@ -294,9 +246,6 @@ export function parsePluginNote(text: string): ParsePluginNoteResult {
   }
 
   const rawSurfaces = readStringList(byKey.get("surfaces"));
-  if (rawSurfaces === null) {
-    return { ok: false, reason: "Field “surfaces” must be a list of strings.", name };
-  }
   const surfaces: string[] = [];
   const seenSurfaces = new Set<string>();
   for (const surface of rawSurfaces) {
@@ -318,9 +267,6 @@ export function parsePluginNote(text: string): ParsePluginNoteResult {
   }
 
   const rawCapabilities = readStringList(byKey.get("capabilities"));
-  if (rawCapabilities === null) {
-    return { ok: false, reason: "Field “capabilities” must be a list of strings.", name };
-  }
   const capabilities: UserPluginCapability[] = [];
   const seenCapabilities = new Set<string>();
   for (const capability of rawCapabilities) {

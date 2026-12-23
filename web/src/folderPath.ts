@@ -59,21 +59,6 @@ export function parseFolderPath(
   return { ok: true, normalized: segments.join("/"), segments };
 }
 
-/** Why `input` is not a valid vault-relative folder path, or `null` when it is. */
-export function validateFolderPath(input: string, options?: ParseFolderPathOptions): string | null {
-  const result = parseFolderPath(input, options);
-  return result.ok ? null : result.error;
-}
-
-/** Normalized vault-relative folder path, or `null` when invalid. */
-export function normalizeFolderPath(
-  input: string,
-  options?: ParseFolderPathOptions,
-): string | null {
-  const result = parseFolderPath(input, options);
-  return result.ok ? result.normalized : null;
-}
-
 /** Splits a configured folder path into normalized segments, or `[]` when empty or invalid. */
 export function folderPathSegments(input: string): string[] {
   const result = parseFolderPath(input, { allowEmpty: true });

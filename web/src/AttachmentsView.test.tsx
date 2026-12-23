@@ -20,7 +20,8 @@ import {
   type VaultCapabilities,
 } from "./capabilities";
 import { startOfMonth, todayDate } from "@ui-sdk/core/date";
-import { AttachmentsPanel, formatBytes } from "./components/AttachmentsView";
+import { formatBytes } from "./attachmentFormat";
+import { AttachmentsPanel } from "./components/AttachmentsView";
 import { dayRangeLabel } from "./components/UploadDateFilter";
 import { portableImageMarkdown } from "./attachmentResolver";
 import { VAULT_INDEX_KEY } from "./treeCache";

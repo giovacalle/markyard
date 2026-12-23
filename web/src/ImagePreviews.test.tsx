@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { resolveAttachmentRef } from "./attachmentResolver";
 import { CapabilitiesContext, DEFAULT_CAPABILITIES } from "./capabilities";
 import { Editor } from "./components/Editor";
-import { attachmentIdOfUrl } from "./imagePreviews";
 
 function mountEditor(initialText: string) {
   const result = render(<Editor initialText={initialText} onChange={vi.fn()} />);
@@ -28,15 +27,6 @@ const previews = (root: ShadowRoot) =>
     img.getAttribute("src"),
     img.alt,
   ]);
-
-describe("attachmentIdOfUrl", () => {
-  it("reads blob URLs only", () => {
-    expect(attachmentIdOfUrl("/api/files/img-1/blob")).toBe("img-1");
-    expect(attachmentIdOfUrl("</api/files/a%2Fb/blob>")).toBe("a/b");
-    expect(attachmentIdOfUrl("https://example.com/a.png")).toBeUndefined();
-    expect(attachmentIdOfUrl("/api/files/img-1/blob?x=1")).toBeUndefined();
-  });
-});
 
 describe("editor image previews", () => {
   it("shows a thumbnail under each attachment image and folds its URL", () => {

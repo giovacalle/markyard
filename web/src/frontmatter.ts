@@ -1004,28 +1004,6 @@ export function setFrontmatterProperty(
 }
 
 /**
- * Updates the note's tags property (preserving flow/block list style), or adds `tags: [...]` if
- * none exists. Strips leading `#` and deduplicates case-insensitively.
- */
-export function setFrontmatterTags(text: string, tags: readonly string[]): string {
-  const cleaned = dedupeTags(tags);
-  const fm = parseFrontmatterEditable(text);
-  if (fm !== null) {
-    const existingIndex = fm.properties.findIndex((prop) => isTagKey(prop.key));
-    if (existingIndex !== -1) {
-      if (fm.properties[existingIndex].kind === "complex") {
-        return text;
-      }
-      return setFrontmatterProperty(text, existingIndex, cleaned);
-    }
-  }
-  if (cleaned.length === 0) {
-    return text;
-  }
-  return addFrontmatterProperty(text, "tags", cleaned);
-}
-
-/**
  * Removes the property at `index`. If it was the last property and no comments or other content
  * remain in the frontmatter block, removes the empty frontmatter block and its blank separator line.
  */

@@ -14,6 +14,35 @@ export function childrenKey(folderId: string) {
   return ["folders", folderId, "children"] as const;
 }
 
+/** `list` with `node` in place of `oldId`, listed once even when `node` was already there. */
+export function replaceNodeInList(
+  list: readonly DriveNode[],
+  oldId: string,
+  node: DriveNode,
+): DriveNode[] {
+  const at = list.findIndex((n) => n.id === oldId || n.id === node.id);
+  return list.flatMap((n, i) => {
+    if (i === at) {
+      return [node];
+    }
+    return n.id === oldId || n.id === node.id ? [] : [n];
+  });
+}
+
+/** `list` followed by the nodes of `other` it does not have. */
+export function mergeNodeLists(
+  list: readonly DriveNode[],
+  other: readonly DriveNode[],
+): DriveNode[] {
+  const byId = new Map(list.map((node) => [node.id, node]));
+  for (const node of other) {
+    if (!byId.has(node.id)) {
+      byId.set(node.id, node);
+    }
+  }
+  return Array.from(byId.values());
+}
+
 function listings(queryClient: QueryClient): [string, DriveNode[]][] {
   const out: [string, DriveNode[]][] = [];
   for (const [key, list] of queryClient.getQueriesData<DriveNode[]>({ queryKey: ["folders"] })) {
@@ -196,39 +225,18 @@ export function remapNodeId(
     const replacement: DriveNode = preserveName
       ? { ...realNode, name: existingLocal.name }
       : realNode;
-    const deduped: DriveNode[] = [];
-    let inserted = false;
-    for (const n of list) {
-      if (n.id === localId || n.id === realNode.id) {
-        if (!inserted) {
-          deduped.push(replacement);
-          inserted = true;
-        }
-      } else {
-        deduped.push(n);
-      }
-    }
-    queryClient.setQueryData<DriveNode[]>(childrenKey(folderId), deduped);
+    queryClient.setQueryData<DriveNode[]>(
+      childrenKey(folderId),
+      replaceNodeInList(list, localId, replacement),
+    );
   }
 
   if (realNode.kind === "folder") {
     const localChildren = queryClient.getQueryData<DriveNode[]>(childrenKey(localId));
     if (localChildren !== undefined) {
-      const existingReal = queryClient.getQueryData<DriveNode[]>(childrenKey(realNode.id));
-      if (existingReal !== undefined) {
-        const byId = new Map<string, DriveNode>();
-        for (const n of existingReal) {
-          byId.set(n.id, n);
-        }
-        for (const n of localChildren) {
-          if (!byId.has(n.id)) {
-            byId.set(n.id, n);
-          }
-        }
-        queryClient.setQueryData<DriveNode[]>(childrenKey(realNode.id), Array.from(byId.values()));
-      } else {
-        queryClient.setQueryData<DriveNode[]>(childrenKey(realNode.id), localChildren);
-      }
+      queryClient.setQueryData<DriveNode[]>(childrenKey(realNode.id), (existing) =>
+        mergeNodeLists(existing ?? [], localChildren),
+      );
       queryClient.removeQueries({ queryKey: childrenKey(localId), exact: true });
     }
   }
