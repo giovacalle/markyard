@@ -21,6 +21,8 @@ FROM base AS build
 RUN pnpm install --frozen-lockfile --filter markyard-web
 COPY web web
 RUN pnpm --dir web build
+COPY host-node/precompress.mjs host-node/
+RUN node host-node/precompress.mjs web/dist
 
 FROM base AS deps
 RUN pnpm install --frozen-lockfile --prod --filter @markyard/bff --filter @markyard/host-node
@@ -37,7 +39,7 @@ COPY --from=deps /app/host-node/node_modules host-node/node_modules
 COPY package.json ./
 COPY bff/package.json bff/
 COPY bff/src bff/src
-COPY host-node/package.json host-node/host.mjs host-node/server.mjs host-node/sqlite-d1.mjs host-node/ssrf-guard.mjs host-node/static-host.mjs host-node/
+COPY host-node/package.json host-node/host.mjs host-node/precompress.mjs host-node/server.mjs host-node/sqlite-d1.mjs host-node/ssrf-guard.mjs host-node/static-host.mjs host-node/
 COPY --from=build /app/web/dist web/dist
 # Optional state sync: set STATE_DB_FILE=/data/markyard.db and mount a volume on /data.
 RUN mkdir /data && chown node:node /data

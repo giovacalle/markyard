@@ -528,6 +528,20 @@ export async function runHostMatrix(
       },
     ],
     [
+      "compression",
+      async () => {
+        for (const encoding of ["br", "gzip"]) {
+          const res = await fetch(`${baseUrl}${assetPath}`, {
+            headers: { "accept-encoding": encoding },
+          });
+          assert.equal(res.headers.get("content-encoding"), encoding, `${assetPath} as ${encoding}`);
+          assert.match(res.headers.get("vary") ?? "", /accept-encoding/i);
+          assertSecurityHeaders(res.headers);
+          await res.arrayBuffer();
+        }
+      },
+    ],
+    [
       "sandbox",
       async () => {
         const res = await fetch(`${baseUrl}/plugin-sandbox/`);
