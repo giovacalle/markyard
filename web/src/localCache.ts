@@ -265,7 +265,7 @@ interface CacheDb {
   files: Rows<CachedFile, string>;
   outbox: Rows<PendingWrite, string>;
   ops: Rows<PendingOp, number>;
-  transaction<T>(mode: "rw", tables: unknown, run: () => Promise<T>): PromiseLike<T>;
+  transaction<T>(mode: "r" | "rw", tables: unknown, run: () => Promise<T>): PromiseLike<T>;
 }
 
 class MarkyardDB extends Dexie {
@@ -396,6 +396,17 @@ function hasUnstoredChanges(): boolean {
   return unstoredTables.some((table) => !table.isEmpty);
 }
 
+/** Told of changes to notes and pending edits kept in memory, which IndexedDB does not report. */
+const unstoredNoteListeners = new Set<(ids: string[] | null) => void>();
+
+/** The notes changed in memory, or `null` when all of them were cleared. */
+function unstoredNoteIds(): string[] | null {
+  const { files, outbox } = unstored;
+  return files.isCleared || outbox.isCleared
+    ? null
+    : [...files.changedKeys(), ...outbox.changedKeys()];
+}
+
 /**
  * Without `keepNewCopies`, listings and note copies that `fn` adds are dropped when IndexedDB
  * refuses them too: they can be read again, and a background sync would pile up the whole vault.
@@ -410,11 +421,13 @@ function runOnUnstored<T>(
     const [folderIds, fileIds] = [unstored.folders.changedKeys(), unstored.files.changedKeys()];
     const result = await fn(unstoredDb);
     if (version() !== before) {
+      const noteIds = unstoredNoteIds();
       await storeUnstoredChanges();
       if (!keepNewCopies) {
         unstored.folders.forgetRowsExcept(folderIds);
         unstored.files.forgetRowsExcept(fileIds);
       }
+      unstoredNoteListeners.forEach((listener) => listener(noteIds));
     }
     return result;
   });
@@ -463,6 +476,7 @@ function forgetUnstoredTables(): void {
 export function forgetUnstoredChanges(): void {
   forgetUnstoredTables();
   unstoredTurn = unstoredTurn.then(forgetUnstoredTables);
+  unstoredNoteListeners.forEach((listener) => listener(null));
 }
 
 /** Whether any pending edit or operation exists only in memory. */
@@ -1228,7 +1242,11 @@ export function onStoredNotesChange(onChange: (ids: string[] | null) => void): (
     }
   };
   Dexie.on.storagemutated.subscribe(listener);
-  return () => Dexie.on.storagemutated.unsubscribe(listener);
+  unstoredNoteListeners.add(onChange);
+  return () => {
+    Dexie.on.storagemutated.unsubscribe(listener);
+    unstoredNoteListeners.delete(onChange);
+  };
 }
 
 /** Reads every persisted structural operation in strict FIFO `++seq` order. */
@@ -1664,7 +1682,7 @@ async function readFileSnapshotInTx(
 }
 
 async function restoreFileSnapshotInTx(
-  db: MarkyardDB,
+  db: CacheDb,
   fileId: string,
   { text, revision, pending }: DeletedFileSnapshot,
   now: number,
@@ -2789,7 +2807,7 @@ export function remapItemIdInDb(
 export function restoreDeletedFileInDb(
   op: Extract<PendingOp, { kind: "delete_file" }>,
 ): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       const now = Date.now();
       if (op.previousParentId !== undefined && op.previousNode !== undefined) {
@@ -2806,14 +2824,14 @@ export function restoreDeletedFileInDb(
         await restoreFileSnapshotInTx(db, op.targetId, op.previousFile, now);
       }
     });
-  }, undefined);
+  });
 }
 
 /** Restores a locally deleted folder subtree back into IndexedDB, with its unsent edits, on Discard. */
 export function restoreDeletedSubtreeInDb(
   op: Extract<PendingOp, { kind: "delete_folder" }>,
 ): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       const now = Date.now();
       if (op.previousParentId !== undefined && op.previousNode !== undefined) {
@@ -2839,7 +2857,7 @@ export function restoreDeletedSubtreeInDb(
         }
       }
     });
-  }, undefined);
+  });
 }
 
 /**

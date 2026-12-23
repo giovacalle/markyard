@@ -11,8 +11,13 @@ export interface Rows<Row, Key> {
   bulkGet(keys: Key[]): PromiseLike<(Row | undefined)[]>;
   bulkPut(rows: readonly Row[]): PromiseLike<unknown>;
   bulkDelete(keys: Key[]): PromiseLike<void>;
-  /** Only ever called with the table's key. */
-  orderBy(key: string): { toArray(): PromiseLike<Row[]> };
+  toCollection(): { primaryKeys(): PromiseLike<Key[]> };
+  orderBy(key: string): {
+    /** Only ever called with the table's key. */
+    toArray(): PromiseLike<Row[]>;
+    /** Visits each row's `key` and primary key, in no order to rely on. */
+    eachKey(visit: (value: unknown, row: { primaryKey: Key }) => void): PromiseLike<void>;
+  };
 }
 
 /**
@@ -50,6 +55,10 @@ export class UnstoredRows<Row, Key extends string | number> implements Rows<Row,
 
   get isEmpty(): boolean {
     return this.changes.size === 0 && !this.cleared;
+  }
+
+  get isCleared(): boolean {
+    return this.cleared;
   }
 
   get hasRows(): boolean {
@@ -188,7 +197,17 @@ export class UnstoredRows<Row, Key extends string | number> implements Rows<Row,
     }
   }
 
-  orderBy(_key: string): { toArray(): Promise<Row[]> } {
-    return { toArray: () => this.toArray() };
+  toCollection() {
+    return { primaryKeys: async () => (await this.toArray()).map((row) => this.keyOf(row)) };
+  }
+
+  orderBy(key: string) {
+    return {
+      toArray: () => this.toArray(),
+      eachKey: (visit: (value: unknown, row: { primaryKey: Key }) => void) =>
+        this.each((row) =>
+          visit((row as Record<string, unknown>)[key], { primaryKey: this.keyOf(row) }),
+        ),
+    };
   }
 }

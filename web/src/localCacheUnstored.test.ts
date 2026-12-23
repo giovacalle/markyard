@@ -5,10 +5,18 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-p
 import type { DriveNode } from "./api";
 import {
   clearLocalCache,
+  deletePendingWrite,
   hasPersistedPendingWork,
+  onStoredNotesChange,
   readAllPendingOps,
   readCachedFile,
+  readCachedFileStamps,
+  readCachedFolderIds,
   readPendingWrite,
+  readStoredNotes,
+  readSyncedFile,
+  restoreDeletedFileInDb,
+  upsertPendingWrite,
   writeCachedFile,
   writeCachedFolder,
   writeCachedSession,
@@ -345,4 +353,63 @@ it("does not get stuck on a listing that could not be updated while storage was 
   await opsQueue.flushAll({ force: true });
   expect(opsQueue.getSnapshot().ops).toEqual([]);
   dispose();
+});
+
+describe("while an edit is only in memory", () => {
+  it("tells the views which note to read again, and what is stored after it is dropped", async () => {
+    await clearLocalCache();
+    await writeCachedFile("n1", "stored", '"r1"');
+    fillStorage("outbox");
+    const changes: (string[] | null)[] = [];
+    const stop = onStoredNotesChange((ids) => changes.push(ids));
+
+    await upsertPendingWrite("n1", "only in memory", '"r1"', "stored");
+    expect(new Set(changes.flat())).toEqual(new Set(["n1"]));
+    expect((await readStoredNotes(["n1"]))?.pending.get("n1")?.text).toBe("only in memory");
+    expect(await readSyncedFile("n1")).toBeUndefined();
+
+    await deletePendingWrite("n1");
+    expect(changes.length).toBeGreaterThan(1);
+    expect(changes.flat()).not.toContain(null);
+    expect(await readSyncedFile("n1")).toEqual({ text: "stored", revision: '"r1"' });
+
+    changes.length = 0;
+    stop();
+    await upsertPendingWrite("n1", "after stop", '"r1"', "stored");
+    expect(changes).toEqual([]);
+  });
+
+  it("still finds the stored folders and note times", async () => {
+    await clearLocalCache();
+    await writeCachedFile("n1", "stored", '"r1"');
+    await writeCachedFolder("root", [makeNode("n1", "n1.md", "markdown")]);
+    await writeCachedFile("n2", "untouched", '"r1"');
+    const stamp = (await readCachedFileStamps()).get("n2");
+    fillStorage("outbox");
+    await upsertPendingWrite("n1", "only in memory", '"r1"', "stored");
+
+    const stamps = await readCachedFileStamps();
+    expect([...stamps.keys()].sort()).toEqual(["n1", "n2"]);
+    expect(stamps.get("n2")).toBe(stamp);
+    expect(await readCachedFolderIds()).toEqual(["root"]);
+  });
+});
+
+it("keeps the unsent edit of a note whose deletion is discarded while storage is full", async () => {
+  await clearLocalCache();
+  fillStorage("files", "outbox");
+  await restoreDeletedFileInDb({
+    kind: "delete_file",
+    opId: "op-1",
+    targetId: "n1",
+    targetName: "n1.md",
+    createdAt: 1,
+    updatedAt: 1,
+    previousFile: {
+      text: "my edit",
+      revision: '"r1"',
+      pending: { text: "my edit", baseRevision: '"r1"', seq: 1, updatedAt: 1 },
+    },
+  });
+  expect((await readPendingWrite("n1"))?.text).toBe("my edit");
 });
