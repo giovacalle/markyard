@@ -29,8 +29,6 @@ import {
   StateStore,
   StorageUpstream,
   Upstream,
-  WorkerEnv,
-  type StateStoreService,
 } from "../application/ports.ts";
 import { SESSION_COOKIE } from "../domain/session.ts";
 import { stateStoreFromEnv } from "../infrastructure/d1-state-store.ts";
@@ -125,15 +123,17 @@ const app = HttpRouter.toWebHandler(AppLive, {
   },
 });
 
-export const withSecurityHeaders = (response: Response): Response => {
+const setSecurityHeaders = (headers: Headers): void => {
+  headers.set("content-security-policy", CSP);
+  headers.set("x-content-type-options", NOSNIFF);
+  headers.set("referrer-policy", REFERRER_POLICY);
+  headers.set("permissions-policy", PERMISSIONS_POLICY);
+  if (!headers.has("cache-control")) headers.set("cache-control", NO_STORE_NO_TRANSFORM);
+};
+
+const withSecurityHeaders = (response: Response): Response => {
   const out = mutable(response);
-  out.headers.set("content-security-policy", CSP);
-  out.headers.set("x-content-type-options", NOSNIFF);
-  out.headers.set("referrer-policy", REFERRER_POLICY);
-  out.headers.set("permissions-policy", PERMISSIONS_POLICY);
-  if (!out.headers.has("cache-control")) {
-    out.headers.set("cache-control", NO_STORE_NO_TRANSFORM);
-  }
+  setSecurityHeaders(out.headers);
   return out;
 };
 
@@ -171,14 +171,12 @@ const makeSink = (recorded: Recorded): ResponseSink["Service"] => ({
 });
 
 /** Applies the recorded headers; the refreshed session cookie follows Rust `with_cookie`. */
-const applySink = (response: Response, recorded: Recorded): Response => {
-  const out = mutable(response);
-  for (const [name, value] of recorded.headers) out.headers.set(name, value);
-  for (const cookie of recorded.cookies) out.headers.append("set-cookie", cookie);
-  const setsSession = out.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`));
+const applySink = (headers: Headers, recorded: Recorded): void => {
+  for (const [name, value] of recorded.headers) headers.set(name, value);
+  for (const cookie of recorded.cookies) headers.append("set-cookie", cookie);
+  const setsSession = headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`));
   if (recorded.refresh !== undefined && !setsSession)
-    out.headers.append("set-cookie", recorded.refresh);
-  return out;
+    headers.append("set-cookie", recorded.refresh);
 };
 
 export interface Deps {
@@ -206,8 +204,12 @@ type Prepared =
   | {
       readonly ok: true;
       readonly config: Config;
-      readonly sealer: Promise<CookieSealer["Service"]>;
-      readonly stateStore: StateStoreService;
+      /** The services that stay the same for every request of this `env`. */
+      readonly services: Promise<
+        Context.Context<
+          AppConfig | Entropy | Upstream | StorageUpstream | CookieSealer | StateStore | OidcCache
+        >
+      >;
     }
   | { readonly ok: false; readonly error: string };
 
@@ -235,17 +237,26 @@ export const makeFetch = (deps: Deps) => {
       google,
       { stateDbBound: stateStore.enabled },
     );
-    const prepared: Prepared = parsed.ok
-      ? {
-          ok: true,
-          config:
-            deps.identity === undefined
-              ? parsed.config
-              : { ...parsed.config, identity: deps.identity },
-          sealer: importKeyring(parsed.config.keys).then(makeCookieSealer),
-          stateStore,
-        }
-      : parsed;
+    if (!parsed.ok) {
+      cache.set(env, parsed);
+      return parsed;
+    }
+    const config: Config =
+      deps.identity === undefined ? parsed.config : { ...parsed.config, identity: deps.identity };
+    const prepared: Prepared = {
+      ok: true,
+      config,
+      services: importKeyring(config.keys).then((keyring) =>
+        Context.make(AppConfig, config).pipe(
+          Context.add(Entropy, deps.entropy),
+          Context.add(Upstream, upstream),
+          Context.add(StorageUpstream, storageUpstream),
+          Context.add(CookieSealer, makeCookieSealer(keyring)),
+          Context.add(StateStore, stateStore),
+          Context.add(OidcCache, oidcCache),
+        ),
+      ),
+    };
     cache.set(env, prepared);
     return prepared;
   };
@@ -263,19 +274,14 @@ export const makeFetch = (deps: Deps) => {
       );
     }
     const recorded: Recorded = { cookies: [], refresh: undefined, headers: new Map() };
-    const context = Context.make(WorkerEnv, env).pipe(
-      Context.add(AppConfig, prepared.config),
-      Context.add(Entropy, deps.entropy),
-      Context.add(Upstream, upstream),
-      Context.add(StorageUpstream, storageUpstream),
-      Context.add(CookieSealer, await prepared.sealer),
+    const context = (await prepared.services).pipe(
       Context.add(ResponseSink, makeSink(recorded)),
-      Context.add(StateStore, prepared.stateStore),
-      Context.add(OidcCache, oidcCache),
       Context.add(ClientAddress, { ip: clientIp(request) }),
     );
-    const response = await app.handler(request, context);
-    return withSecurityHeaders(applySink(response, recorded));
-    // `applySink` and `withSecurityHeaders` each copy; the body stream is passed, not read.
+    // The body stream is passed to the copy, not read.
+    const response = mutable(await app.handler(request, context));
+    applySink(response.headers, recorded);
+    setSecurityHeaders(response.headers);
+    return response;
   };
 };

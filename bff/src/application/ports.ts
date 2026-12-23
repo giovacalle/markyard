@@ -39,12 +39,7 @@ import type {
 } from "../domain/vault.ts";
 import type { Config } from "./config.ts";
 
-/** The raw Worker `env` bindings of the current request. */
-export class WorkerEnv extends Context.Service<WorkerEnv, Readonly<Record<string, unknown>>>()(
-  "@markyard/bff/WorkerEnv",
-) {}
-
-/** The configuration parsed from `WorkerEnv`, cached per `env` object. */
+/** The configuration parsed from the Worker `env` bindings, cached per `env` object. */
 export class AppConfig extends Context.Service<AppConfig, Config>()("@markyard/bff/AppConfig") {}
 
 /** The clock and the randomness of a request (Rust `Ctx.now` / `Ctx.random`). */
@@ -362,7 +357,6 @@ export class ClientAddress extends Context.Service<
 
 /** Everything a handler may require from the per-request context. */
 export type RequestServices =
-  | WorkerEnv
   | AppConfig
   | Entropy
   | Upstream
