@@ -240,6 +240,7 @@ describe("GET /api/folders/{id}/children", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("etag")).toBeNull();
     expect(await res.json()).toEqual({
       nodes: [
         nodeJson("a", "A.md", "markdown"),

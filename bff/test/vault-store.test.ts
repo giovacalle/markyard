@@ -1,19 +1,9 @@
-// VAULT_BACKEND configuration parsing and VaultStore backend equivalence tests.
+// VAULT_BACKEND configuration parsing tests.
 
 import { describe, expect, it } from "vite-plus/test";
 
 import { parseConfig } from "../src/application/config.ts";
-import {
-  FakeGoogle,
-  get,
-  json,
-  on,
-  request,
-  send,
-  signedInCookie,
-  testEnv,
-  type Route,
-} from "./support/harness.ts";
+import { get, send, testEnv } from "./support/harness.ts";
 
 const bindingWith =
   (overrides: Readonly<Record<string, string | undefined>> = {}) =>
@@ -35,12 +25,15 @@ describe("VAULT_BACKEND config", () => {
   });
 
   it("absent_blank_or_trimmed_drive_selects_drive", () => {
+    const absent = parseConfig(bindingWith({ VAULT_BACKEND: undefined }));
+    if (!absent.ok) throw new Error(absent.error);
     for (const raw of [undefined, "", "   ", "drive", " drive "]) {
       const result = parseConfig(bindingWith({ VAULT_BACKEND: raw }));
       if (!result.ok) throw new Error(result.error);
       expect(result.config.vaultBackend, String(raw)).toBe("drive");
       expect(result.config.identity, String(raw)).toBe("drive");
       expect(result.config.s3, String(raw)).toBeUndefined();
+      expect(result.config, String(raw)).toEqual(absent.config);
     }
   });
 
@@ -160,153 +153,5 @@ describe("VAULT_BACKEND config", () => {
     const body = await res.text();
     expect(body).toBe("Server misconfigured: invalid VAULT_BACKEND");
     expect(body).not.toContain("ftp");
-  });
-});
-
-const FOLDER_MIME = "application/vnd.google-apps.folder";
-const V3 = "https://fake.test/drive/v3/files/";
-const V2 = "https://fake.test/drive/v2/files/";
-const UPLOAD_V2 = "https://fake.test/upload/drive/v2/files/";
-
-const driveRoutes = (): ReadonlyArray<Route> => [
-  on(
-    "GET",
-    `${V3}folder-1?fields=`,
-    json(200, {
-      id: "folder-1",
-      name: "Projects",
-      mimeType: FOLDER_MIME,
-      modifiedTime: "2026-11-01T10:00:00.000Z",
-      trashed: false,
-      parents: ["root-id"],
-    }),
-  ),
-  on(
-    "GET",
-    "q=%27folder-1%27+in+parents",
-    json(200, {
-      files: [
-        {
-          id: "doc-1",
-          name: "note.md",
-          mimeType: "text/markdown",
-          modifiedTime: "2026-11-02T08:30:00.000Z",
-        },
-        {
-          id: "folder-2",
-          name: "Archive",
-          mimeType: FOLDER_MIME,
-          modifiedTime: "2026-11-02T09:00:00.000Z",
-        },
-      ],
-    }),
-    { contains: true },
-  ),
-  on(
-    "GET",
-    `${V2}doc-1?fields=`,
-    json(200, {
-      etag: '"v1"',
-      fileSize: "7",
-      mimeType: "text/markdown",
-      labels: { trashed: false },
-    }),
-  ),
-  on("GET", `${V3}doc-1?alt=media`, { status: 200, body: "# hello" }),
-  on("PUT", `${UPLOAD_V2}doc-1?`, json(200, { etag: '"v2"' })),
-  on(
-    "GET",
-    `${V3}doc-1?fields=`,
-    json(200, {
-      id: "doc-1",
-      name: "note.md",
-      mimeType: "text/markdown",
-      modifiedTime: "2026-11-20T10:00:00.000Z",
-      trashed: false,
-      parents: ["folder-1"],
-    }),
-  ),
-  on(
-    "GET",
-    `${V3}folder-2?fields=`,
-    json(200, {
-      id: "folder-2",
-      name: "Archive",
-      mimeType: FOLDER_MIME,
-      modifiedTime: "2026-11-20T10:00:00.000Z",
-      trashed: false,
-      parents: ["root-id"],
-    }),
-  ),
-  on("GET", "q=%27folder-2%27+in+parents", json(200, { files: [] }), { contains: true }),
-  on(
-    "PATCH",
-    `${V2}doc-1?`,
-    json(200, {
-      id: "doc-1",
-      title: "note.md",
-      mimeType: "text/markdown",
-      modifiedDate: "2026-11-21T09:00:00.000Z",
-      etag: '"v3"',
-    }),
-  ),
-];
-
-const runDriveScenario = async (env: Record<string, unknown>) => {
-  const cookie = await signedInCookie();
-  const google = new FakeGoogle(driveRoutes());
-
-  const childrenRes = await send(get("/api/folders/folder-1/children", { cookie }), {
-    google,
-    env,
-  });
-  const readRes = await send(get("/api/files/doc-1/content", { cookie }), { google, env });
-  const saveBody = new TextEncoder().encode("# updated");
-  const saveRes = await send(
-    request("PUT", "/api/files/doc-1/content", {
-      cookie,
-      headers: { "if-match": '"v1"', "content-length": String(saveBody.length) },
-      body: saveBody,
-    }),
-    { google, env },
-  );
-  const moveRes = await send(
-    request("PATCH", "/api/files/doc-1", {
-      cookie,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ parentId: "folder-2" }),
-    }),
-    { google, env },
-  );
-
-  expect(google.unexpected).toEqual([]);
-  return {
-    responses: await Promise.all(
-      [childrenRes, readRes, saveRes, moveRes].map(async (res) => ({
-        status: res.status,
-        etag: res.headers.get("etag"),
-        body: await res.text(),
-      })),
-    ),
-    upstream: google.calls.map((c) => `${c.method} ${c.url}`),
-  };
-};
-
-describe("VAULT_BACKEND=drive equivalence", () => {
-  it("explicit_drive_backend_matches_default_across_list_read_save_and_move", async () => {
-    const implicit = await runDriveScenario(testEnv());
-    const explicit = await runDriveScenario(testEnv({ VAULT_BACKEND: "drive" }));
-
-    expect(explicit.responses).toEqual(implicit.responses);
-    expect(explicit.upstream).toEqual(implicit.upstream);
-    expect(explicit.responses.map((r) => [r.status, r.etag])).toEqual([
-      [200, null],
-      [200, '"v1"'],
-      [204, '"v2"'],
-      [200, '"v3"'],
-    ]);
-    const patchUrl = explicit.upstream.find((call) => call.startsWith("PATCH "));
-    expect(patchUrl).toContain("addParents=folder-2");
-    expect(patchUrl).toContain("removeParents=folder-1");
   });
 });
