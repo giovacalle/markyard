@@ -19,6 +19,7 @@ import {
   upsertPendingWrite,
   writeCachedSession,
 } from "./localCache";
+import * as localCache from "./localCache";
 import { clearSelfWrites, markSelfWrite } from "./selfWrites";
 import { childrenKey } from "./treeCache";
 
@@ -128,6 +129,100 @@ describe("DriveChanges", () => {
     await changes.poll();
     expect((await readChangesState())?.startPageToken).toBe("t1");
     expect(changesCalls).toBe(0);
+  });
+
+  it("writes nothing to storage when the feed has nothing new", async () => {
+    await updateChangesState({ startPageToken: "t1" });
+    let next = "t1";
+    server.use(
+      http.get("/api/changes", () =>
+        HttpResponse.json({ nextPageToken: next, hasMore: false, changes: [] }),
+      ),
+    );
+    const changes = new DriveChanges(seededClient());
+    const write = vi.spyOn(localCache, "updateChangesState");
+    await changes.poll();
+    expect(write).not.toHaveBeenCalled();
+    next = "t2";
+    await changes.poll();
+    expect((await readChangesState())?.startPageToken).toBe("t2");
+  });
+
+  it.each([
+    ["renamed", { node: node("b", "other name.md"), parentIds: ["sub"] }, ["sub"]],
+    ["moved", { node: node("b", "b.md"), parentIds: ["other"] }, ["sub", "other"]],
+    ["deleted", { removed: true, node: undefined, parentIds: [] }, ["sub"]],
+    ["only saved", { node: node("b", "b.md"), parentIds: ["sub"] }, []],
+  ])("refreshes the right folders when a note we just saved is %s", async (_name, extra, stale) => {
+    await updateChangesState({ startPageToken: "t1" });
+    server.use(
+      http.get("/api/changes", () =>
+        HttpResponse.json({
+          nextPageToken: "t2",
+          hasMore: false,
+          changes: [change("b", ["sub"], extra)],
+        }),
+      ),
+    );
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    markSelfWrite("b");
+    await changes.poll();
+    expect(["root", "sub", "other"].filter((id) => isInvalidated(client, id))).toEqual(stale);
+    expect(changes.getSnapshot().recent).toEqual([]);
+  });
+
+  it("does not claim to see every change while the feed fails, and catches up after", async () => {
+    let failing = true;
+    server.use(
+      http.get("/api/changes/start-token", () =>
+        failing ? HttpResponse.error() : HttpResponse.json({ startPageToken: "t1" }),
+      ),
+      http.get("/api/changes", () =>
+        failing
+          ? HttpResponse.error()
+          : HttpResponse.json({ nextPageToken: "t1", hasMore: false, changes: [] }),
+      ),
+    );
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(false);
+    failing = false;
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(true);
+    // Changes made before the feed's start are not in it.
+    expect(isInvalidated(client, "sub")).toBe(true);
+
+    failing = true;
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(false);
+    failing = false;
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(true);
+  });
+
+  it("reports changes by others to the offline vault, but not our own writes", async () => {
+    await updateChangesState({ startPageToken: "t1" });
+    let fileId = "a";
+    server.use(
+      http.get("/api/changes", () =>
+        HttpResponse.json({
+          nextPageToken: `after-${fileId}`,
+          hasMore: false,
+          changes: [change(fileId, ["root"])],
+        }),
+      ),
+    );
+    const changes = new DriveChanges(seededClient());
+    const onVaultChange = vi.fn();
+    changes.setHooks({ onVaultChange });
+    markSelfWrite("a");
+    await changes.poll();
+    expect(onVaultChange).not.toHaveBeenCalled();
+    fileId = "b";
+    await changes.poll();
+    expect(onVaultChange).toHaveBeenCalledTimes(1);
   });
 
   it("invalidates only the folders a change touches and records the note as recent", async () => {

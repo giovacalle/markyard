@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-p
 import type { DriveNode } from "./api";
 import {
   clearLocalCache,
-  deletePendingWrite,
+  discardPendingWrite,
   hasPersistedPendingWork,
   onStoredNotesChange,
   readAllPendingOps,
@@ -368,7 +368,7 @@ describe("while an edit is only in memory", () => {
     expect((await readStoredNotes(["n1"]))?.pending.get("n1")?.text).toBe("only in memory");
     expect(await readSyncedFile("n1")).toBeUndefined();
 
-    await deletePendingWrite("n1");
+    await discardPendingWrite("n1");
     expect(changes.length).toBeGreaterThan(1);
     expect(changes.flat()).not.toContain(null);
     expect(await readSyncedFile("n1")).toEqual({ text: "stored", revision: '"r1"' });

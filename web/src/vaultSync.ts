@@ -28,6 +28,10 @@ import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 export const VAULT_PIN_STORAGE_KEY = "markyard:vault-pinned";
 /** Notes downloaded at once: low, so the editor's own requests never wait behind the sync. */
 export const VAULT_SYNC_CONCURRENCY = 3;
+/** Least time between two passes nobody asked for: each one lists every folder of the vault. */
+export const VAULT_SYNC_MIN_INTERVAL_MS = 5 * 60_000;
+/** The same when someone else changed the vault: there is something to download. */
+export const VAULT_SYNC_CHANGE_INTERVAL_MS = 60_000;
 const DEFAULT_RATE_LIMIT_PAUSE_S = 30;
 
 export interface VaultSyncSnapshot {
@@ -150,6 +154,10 @@ export class VaultSync {
   private controller: AbortController | null = null;
   private running: Promise<void> | null = null;
   private pausedUntil = 0;
+  /** A pass ended since sign-in. */
+  private passed = false;
+  private changedWhileRunning = false;
+  private changeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(queryClient: QueryClient, opsHooks?: VaultSyncOpsHooks) {
     this.queryClient = queryClient;
@@ -213,15 +221,59 @@ export class VaultSync {
     }
   }
 
-  /** One full pass; a pass already running is shared. */
-  run(): Promise<void> {
+  /** How long until the last pass is `interval` old. */
+  private msUntilDue(interval: number): number {
+    const { lastSyncedAt, failed } = this.snapshot;
+    return !this.passed || lastSyncedAt === null || failed > 0
+      ? 0
+      : lastSyncedAt + interval - Date.now();
+  }
+
+  /** On sign-in and on each return to the app: a pass only when the last one is old or incomplete. */
+  runIfDue(): void {
+    if (this.snapshot.pinned && this.msUntilDue(VAULT_SYNC_MIN_INTERVAL_MS) <= 0) {
+      void this.run();
+    }
+  }
+
+  /**
+   * Someone else changed the vault. With the fresh `index` at hand a pass costs only the changed
+   * notes, so it runs at once; without it the pass lists every folder, so at most once a minute.
+   */
+  runAfterChange(index?: VaultIndex): void {
+    if (!this.snapshot.pinned) {
+      return;
+    }
+    if (this.running !== null) {
+      // The running pass may have listed the vault before this change.
+      this.changedWhileRunning = true;
+      return;
+    }
+    const wait = index === undefined ? this.msUntilDue(VAULT_SYNC_CHANGE_INTERVAL_MS) : 0;
+    if (wait <= 0) {
+      void this.run(index);
+      return;
+    }
+    this.changeTimer ??= setTimeout(() => void this.run(), wait);
+  }
+
+  private clearChangeTimer(): void {
+    if (this.changeTimer !== null) {
+      clearTimeout(this.changeTimer);
+      this.changeTimer = null;
+    }
+  }
+
+  /** One full pass, over `index` when just read; a pass already running is shared. */
+  run(index?: VaultIndex): Promise<void> {
     if (this.running !== null) {
       return this.running;
     }
+    this.clearChangeTimer();
     const controller = new AbortController();
     this.controller = controller;
     this.update({ running: true, error: null, failed: 0 });
-    this.running = this.pass(controller.signal)
+    this.running = this.pass(controller.signal, index)
       .catch((error: unknown) => {
         if (!(error instanceof AbortedError) && !controller.signal.aborted) {
           this.update({ error });
@@ -232,6 +284,10 @@ export class VaultSync {
           this.controller = null;
           this.running = null;
           this.update({ running: false });
+          if (this.changedWhileRunning) {
+            this.changedWhileRunning = false;
+            this.runAfterChange();
+          }
         }
       });
     return this.running;
@@ -239,6 +295,8 @@ export class VaultSync {
 
   /** Aborts the pass in flight, if any. */
   stop(): void {
+    this.clearChangeTimer();
+    this.changedWhileRunning = false;
     const controller = this.controller;
     if (controller === null) {
       return;
@@ -253,6 +311,7 @@ export class VaultSync {
   reset(): void {
     this.stop();
     this.pausedUntil = 0;
+    this.passed = false;
     this.update({
       total: 0,
       cached: 0,
@@ -263,15 +322,17 @@ export class VaultSync {
     });
   }
 
-  private async pass(signal: AbortSignal): Promise<void> {
+  private async pass(signal: AbortSignal, known?: VaultIndex): Promise<void> {
     while (!isOnline()) {
       await untilOnline(signal);
     }
-    const rawIndex = await fetchVaultIndex(signal);
+    const rawIndex = known ?? (await fetchVaultIndex(signal));
     if (signal.aborted) {
       throw new AbortedError();
     }
-    void writeCachedVaultIndex(rawIndex);
+    if (known === undefined) {
+      void writeCachedVaultIndex(rawIndex);
+    }
     const index = this.opsHooks?.overlayVaultIndex
       ? this.opsHooks.overlayVaultIndex(rawIndex)
       : rawIndex;
@@ -392,6 +453,7 @@ export class VaultSync {
 
     await Promise.all(Array.from({ length: VAULT_SYNC_CONCURRENCY }, worker));
     const lastSyncedAt = Date.now();
+    this.passed = true;
     this.update({ cached, failed, lastSyncedAt });
     await writeVaultState({ lastSyncedAt, total, cached });
   }

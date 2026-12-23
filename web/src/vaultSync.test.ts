@@ -25,7 +25,13 @@ import {
 import { SyncQueue } from "./syncQueue";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 import { readVaultDocuments, saveVaultDocument } from "./vaultDocuments";
-import { VAULT_PIN_STORAGE_KEY, VAULT_SYNC_CONCURRENCY, VaultSync } from "./vaultSync";
+import {
+  VAULT_PIN_STORAGE_KEY,
+  VAULT_SYNC_CHANGE_INTERVAL_MS,
+  VAULT_SYNC_CONCURRENCY,
+  VAULT_SYNC_MIN_INTERVAL_MS,
+  VaultSync,
+} from "./vaultSync";
 
 const server = setupServer();
 
@@ -334,6 +340,105 @@ describe("VaultSync", () => {
     const sync = new VaultSync(client());
     await sync.run();
     expect(sync.getSnapshot()).toMatchObject({ cached: 1, failed: 1, total: 2 });
+  });
+
+  describe("passes nobody asked for (#228)", () => {
+    function countIndexRequests() {
+      const calls = { index: 0, content: [] as string[], failContent: false };
+      server.use(
+        http.get("/api/vault/index", () => {
+          calls.index += 1;
+          return HttpResponse.json(index([{ id: "a", modifiedTime: OLD }]));
+        }),
+        http.get("/api/files/:id/content", ({ params }) => {
+          calls.content.push(String(params.id));
+          return calls.failContent
+            ? HttpResponse.json({ code: "internal", message: "Failed" }, { status: 500 })
+            : new HttpResponse("x", { headers: { ETag: '"r"' } });
+        }),
+      );
+      return calls;
+    }
+
+    function pinnedSync(): VaultSync {
+      localStorage.setItem(VAULT_PIN_STORAGE_KEY, "1");
+      return new VaultSync(client());
+    }
+
+    async function idle(sync: VaultSync) {
+      await expect.poll(() => sync.getSnapshot().running).toBe(false);
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("runs one pass per sign-in, then only after the interval", async () => {
+      const calls = countIndexRequests();
+      const sync = pinnedSync();
+      sync.runIfDue();
+      await idle(sync);
+      sync.runIfDue();
+      await idle(sync);
+      expect(calls.index).toBe(1);
+
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + VAULT_SYNC_MIN_INTERVAL_MS });
+      sync.runIfDue();
+      await idle(sync);
+      expect(calls.index).toBe(2);
+
+      sync.reset();
+      sync.runIfDue();
+      await idle(sync);
+      expect(calls.index).toBe(3);
+    });
+
+    it("tries again on the next return when a note failed", async () => {
+      const calls = countIndexRequests();
+      calls.failContent = true;
+      const sync = pinnedSync();
+      sync.runIfDue();
+      await idle(sync);
+      calls.failContent = false;
+      sync.runIfDue();
+      await idle(sync);
+      expect(calls.index).toBe(2);
+      expect(sync.getSnapshot().failed).toBe(0);
+    });
+
+    it("downloads the notes others changed from an index already at hand", async () => {
+      const calls = countIndexRequests();
+      const sync = pinnedSync();
+      await sync.run();
+      sync.runAfterChange(index([{ id: "new", modifiedTime: OLD }]));
+      await idle(sync);
+      expect(calls).toMatchObject({ index: 1, content: ["a", "new"] });
+    });
+
+    it("runs one later pass for changes reported without an index", async () => {
+      const calls = countIndexRequests();
+      const sync = pinnedSync();
+      await sync.run();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      sync.runAfterChange();
+      sync.runAfterChange();
+      await vi.advanceTimersByTimeAsync(VAULT_SYNC_CHANGE_INTERVAL_MS - 1000);
+      expect(sync.getSnapshot().running).toBe(false);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sync.getSnapshot().running).toBe(true);
+      vi.useRealTimers();
+      sync.stop();
+      expect(calls.index).toBeLessThanOrEqual(2);
+    });
+
+    it("does nothing after a change when the vault is not pinned", async () => {
+      const calls = countIndexRequests();
+      const sync = new VaultSync(client());
+      sync.runAfterChange(index([]));
+      sync.runIfDue();
+      expect(sync.getSnapshot().running).toBe(false);
+      expect(calls.index).toBe(0);
+    });
   });
 
   it("stops cleanly when unpinned mid-run", async () => {

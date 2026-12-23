@@ -1019,9 +1019,7 @@ function SessionContent({
           await opsQueue.flushAll();
           await syncQueue.flushAll();
         })();
-        if (vaultSync !== null && vaultSync.getSnapshot().pinned) {
-          void vaultSync.run();
-        }
+        vaultSync?.runIfDue();
       }
     }
   }, [data, dataUpdatedAt, error, isSignedOut, opsQueue, syncQueue, driveChanges, vaultSync]);
@@ -2088,9 +2086,14 @@ export function App() {
       syncQueue,
       onTextReplaced: (fileId) => driveChanges.reportPulled(fileId),
     });
+    driveChanges.setHooks({
+      overlayVaultIndex: opsQueue.overlayVaultIndex,
+      onVaultChange: (index) => vaultSync.runAfterChange(index),
+    });
     return () => {
       syncQueue.setOnLocalFileFlush(undefined);
       vaultSync.setOpsHooks(undefined);
+      driveChanges.setHooks(undefined);
     };
   }, [opsQueue, syncQueue, vaultSync, driveChanges]);
 
