@@ -1,21 +1,25 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { parseFrontmatter } from "./frontmatter";
 import { executeQuery, parseQuery } from "./queryEngine";
-import { parseTasks } from "./tasks";
 import type { VaultDocument } from "./vaultDocuments";
+import { sourceLines } from "./wikilinks";
 
 vi.mock("./frontmatter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./frontmatter")>();
   return { ...actual, parseFrontmatter: vi.fn(actual.parseFrontmatter) };
 });
 
-vi.mock("./tasks", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./tasks")>();
-  return { ...actual, parseTasks: vi.fn(actual.parseTasks) };
+vi.mock("./wikilinks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./wikilinks")>();
+  return { ...actual, sourceLines: vi.fn(actual.sourceLines) };
 });
 
 const parseFrontmatterMock = vi.mocked(parseFrontmatter);
-const parseTasksMock = vi.mocked(parseTasks);
+const sourceLinesMock = vi.mocked(sourceLines);
+
+/** How many notes were read for tasks: only that reads a note's text with its frontmatter. */
+const taskParses = () =>
+  sourceLinesMock.mock.calls.filter(([text]) => text.startsWith("---\n")).length;
 
 const NOW = new Date(2026, 10, 27, 12, 0, 0);
 
@@ -59,7 +63,7 @@ describe("executeQuery per-document memoization", () => {
     if (!parsed.ok) return;
 
     parseFrontmatterMock.mockClear();
-    parseTasksMock.mockClear();
+    sourceLinesMock.mockClear();
 
     const first = executeQuery(parsed.query, docs, NOW);
     const second = executeQuery(parsed.query, docs, NOW);
@@ -77,7 +81,7 @@ describe("executeQuery per-document memoization", () => {
       "Ship v1 @2026-11-30",
     ]);
     expect(parseFrontmatterMock).toHaveBeenCalledTimes(3);
-    expect(parseTasksMock).toHaveBeenCalledTimes(3);
+    expect(taskParses()).toBe(3);
   });
 
   it("re-parses only the replaced document when one VaultDocument object changes", () => {
@@ -87,7 +91,7 @@ describe("executeQuery per-document memoization", () => {
     if (!parsed.ok) return;
 
     parseFrontmatterMock.mockClear();
-    parseTasksMock.mockClear();
+    sourceLinesMock.mockClear();
 
     const initial = executeQuery(parsed.query, docs, NOW);
     expect(initial.type).toBe("tasks");
@@ -97,10 +101,10 @@ describe("executeQuery per-document memoization", () => {
       "Ship v1 @2026-11-30",
     ]);
     expect(parseFrontmatterMock).toHaveBeenCalledTimes(3);
-    expect(parseTasksMock).toHaveBeenCalledTimes(3);
+    expect(taskParses()).toBe(3);
 
     parseFrontmatterMock.mockClear();
-    parseTasksMock.mockClear();
+    sourceLinesMock.mockClear();
 
     const updatedDocs: VaultDocument[] = [
       docs[0],
@@ -119,7 +123,7 @@ describe("executeQuery per-document memoization", () => {
       "Ship v1 @2026-11-30",
     ]);
     expect(parseFrontmatterMock).toHaveBeenCalledTimes(1);
-    expect(parseTasksMock).toHaveBeenCalledTimes(1);
+    expect(taskParses()).toBe(1);
   });
 
   it("reuses prepared frontmatter across notes queries and subsequent tasks queries", () => {
@@ -130,18 +134,18 @@ describe("executeQuery per-document memoization", () => {
     if (!notesQuery.ok || !tasksQuery.ok) return;
 
     parseFrontmatterMock.mockClear();
-    parseTasksMock.mockClear();
+    sourceLinesMock.mockClear();
 
     const notesFirst = executeQuery(notesQuery.query, docs, NOW);
     const notesSecond = executeQuery(notesQuery.query, docs, NOW);
     expect(notesFirst.rows.map((row) => row.title)).toEqual(["Alpha", "Beta"]);
     expect(notesSecond.rows.map((row) => row.title)).toEqual(["Alpha", "Beta"]);
     expect(parseFrontmatterMock).toHaveBeenCalledTimes(3);
-    expect(parseTasksMock).toHaveBeenCalledTimes(0);
+    expect(taskParses()).toBe(0);
 
     const tasksFirst = executeQuery(tasksQuery.query, docs, NOW);
     expect(tasksFirst.rows).toHaveLength(3);
     expect(parseFrontmatterMock).toHaveBeenCalledTimes(3);
-    expect(parseTasksMock).toHaveBeenCalledTimes(3);
+    expect(taskParses()).toBe(3);
   });
 });

@@ -9,18 +9,19 @@ import {
   SelectValue,
 } from "@ui-sdk/react/select";
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { memo, type ReactNode, useDeferredValue, useId, useMemo, useState } from "react";
 import { usePkm } from "../pkm";
 import { useSyncQueue } from "../syncQueue";
 import {
   filterTasks,
   type NoteTasks,
-  parseTasks,
   type TaskItem,
+  tasksOf,
   type TaskStatusFilter,
 } from "../tasks";
 import { toggleTaskIfUnchanged } from "../taskToggle";
 import { useNoteRewrites } from "../useNoteRewrites";
+import { useStableCallback } from "../useStableCallback";
 import { useVaultDocuments } from "../useVaultDocuments";
 import { saveVaultDocument, type VaultDocument } from "../vaultDocuments";
 import { noteStem } from "../wikilinks";
@@ -47,6 +48,79 @@ function folderPaths(notes: readonly NoteTasks[]): string[] {
   return [...out].sort((a, b) => a.localeCompare(b));
 }
 
+interface TaskGroupProps {
+  note: NoteTasks;
+  onToggle: (noteId: string, task: TaskItem) => void;
+  onOpenNote: (id: string) => void;
+}
+
+/** `filterTasks` returns new note objects, so groups compare by what they show. */
+function showsSameTasks(a: TaskGroupProps, b: TaskGroupProps): boolean {
+  return (
+    a.note.id === b.note.id &&
+    a.note.name === b.note.name &&
+    a.note.path === b.note.path &&
+    a.note.tasks.length === b.note.tasks.length &&
+    a.note.tasks.every((task, index) => task === b.note.tasks[index]) &&
+    a.onToggle === b.onToggle &&
+    a.onOpenNote === b.onOpenNote
+  );
+}
+
+/** One note's title and its visible tasks. */
+const TaskGroup = memo(function TaskGroup({ note, onToggle, onOpenNote }: TaskGroupProps) {
+  const taskIdPrefix = useId();
+  return (
+    <div role="group" aria-label={noteStem(note.name)}>
+      <button
+        type="button"
+        onClick={() => onOpenNote(note.id)}
+        className="flex w-full items-baseline gap-2 rounded-md px-1 py-0.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-900"
+      >
+        <span className="truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100">
+          {noteStem(note.name)}
+        </span>
+        {note.path.length > 0 && (
+          <span className="truncate text-xs text-neutral-400 dark:text-neutral-500">
+            {note.path.join(" / ")}
+          </span>
+        )}
+      </button>
+      <ul className="mt-1 space-y-0.5">
+        {note.tasks.map((task) => (
+          <li key={task.offset} className="flex items-start gap-2 px-1 py-0.5">
+            <Checkbox
+              aria-labelledby={`${taskIdPrefix}-${task.offset}`}
+              checked={task.done}
+              onCheckedChange={() => onToggle(note.id, task)}
+              className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border border-neutral-300 bg-white text-white transition-colors hover:border-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 data-checked:border-blue-600 data-checked:bg-blue-600 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-500 dark:data-checked:border-blue-500 dark:data-checked:bg-blue-500"
+            >
+              <CheckboxIndicator className="flex items-center justify-center">
+                <CheckIcon className="size-3" strokeWidth={2.5} />
+              </CheckboxIndicator>
+            </Checkbox>
+            <span
+              id={`${taskIdPrefix}-${task.offset}`}
+              className={`inline-markdown min-w-0 flex-1 break-words text-sm ${
+                task.done
+                  ? "text-neutral-400 line-through dark:text-neutral-500"
+                  : "text-neutral-800 dark:text-neutral-200"
+              }`}
+            >
+              <InlineMarkdown text={task.text} sourceId={note.id} />
+            </span>
+            {task.due !== undefined && (
+              <span className="shrink-0 text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
+                {task.due}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}, showsSameTasks);
+
 /** The Tasks dashboard over a given set of notes: filters, grouped list, live check-off. */
 export function TasksPanel({
   docs,
@@ -62,7 +136,6 @@ export function TasksPanel({
   onOpenNote: (id: string) => void;
   header?: ReactNode;
 }) {
-  const taskIdPrefix = useId();
   const [status, setStatus] = useState<TaskStatusFilter>("open");
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState<string | null>(null);
@@ -73,7 +146,7 @@ export function TasksPanel({
   const indexed = useMemo((): NoteTasks[] => {
     const out: NoteTasks[] = [];
     for (const doc of shownDocs ?? []) {
-      const tasks = parseTasks(doc.text);
+      const tasks = tasksOf(doc);
       if (tasks.length > 0) {
         out.push({ id: doc.id, name: doc.name, path: doc.path, tasks });
       }
@@ -106,19 +179,26 @@ export function TasksPanel({
     return [...all].sort((a, b) => a.localeCompare(b));
   }, [indexed]);
 
-  const visible = filterTasks(indexed, {
-    status,
-    query,
-    folder: folder ?? undefined,
-    tag: tag ?? undefined,
-  });
+  // Typing stays urgent; the list follows once it can.
+  const deferredQuery = useDeferredValue(query);
+  const visible = useMemo(
+    () =>
+      filterTasks(indexed, {
+        status,
+        query: deferredQuery,
+        folder: folder ?? undefined,
+        tag: tag ?? undefined,
+      }),
+    [indexed, status, deferredQuery, folder, tag],
+  );
 
-  const toggle = (noteId: string, task: TaskItem) => {
+  const openNote = useStableCallback(onOpenNote);
+  const toggle = useStableCallback((noteId: string, task: TaskItem) => {
     const written = rewrite(noteId, (fresh) => toggleTaskIfUnchanged(fresh, task));
     if (written !== null) {
       onToggle(written.doc, written.text);
     }
-  };
+  });
 
   const controlClass =
     "rounded-md border border-neutral-200 bg-white px-2 py-1 text-sm text-neutral-800 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200";
@@ -227,53 +307,7 @@ export function TasksPanel({
         ) : (
           <div className="mx-auto max-w-3xl space-y-4">
             {visible.map((note) => (
-              <div role="group" aria-label={noteStem(note.name)} key={note.id}>
-                <button
-                  type="button"
-                  onClick={() => onOpenNote(note.id)}
-                  className="flex w-full items-baseline gap-2 rounded-md px-1 py-0.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-900"
-                >
-                  <span className="truncate text-sm font-semibold text-neutral-900 dark:text-neutral-100">
-                    {noteStem(note.name)}
-                  </span>
-                  {note.path.length > 0 && (
-                    <span className="truncate text-xs text-neutral-400 dark:text-neutral-500">
-                      {note.path.join(" / ")}
-                    </span>
-                  )}
-                </button>
-                <ul className="mt-1 space-y-0.5">
-                  {note.tasks.map((task) => (
-                    <li key={task.offset} className="flex items-start gap-2 px-1 py-0.5">
-                      <Checkbox
-                        aria-labelledby={`${taskIdPrefix}-${note.id}-${task.offset}`}
-                        checked={task.done}
-                        onCheckedChange={() => toggle(note.id, task)}
-                        className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border border-neutral-300 bg-white text-white transition-colors hover:border-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 data-checked:border-blue-600 data-checked:bg-blue-600 dark:border-neutral-600 dark:bg-neutral-900 dark:hover:border-neutral-500 dark:data-checked:border-blue-500 dark:data-checked:bg-blue-500"
-                      >
-                        <CheckboxIndicator className="flex items-center justify-center">
-                          <CheckIcon className="size-3" strokeWidth={2.5} />
-                        </CheckboxIndicator>
-                      </Checkbox>
-                      <span
-                        id={`${taskIdPrefix}-${note.id}-${task.offset}`}
-                        className={`inline-markdown min-w-0 flex-1 break-words text-sm ${
-                          task.done
-                            ? "text-neutral-400 line-through dark:text-neutral-500"
-                            : "text-neutral-800 dark:text-neutral-200"
-                        }`}
-                      >
-                        <InlineMarkdown text={task.text} sourceId={note.id} />
-                      </span>
-                      {task.due !== undefined && (
-                        <span className="shrink-0 text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
-                          {task.due}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              <TaskGroup key={note.id} note={note} onToggle={toggle} onOpenNote={openNote} />
             ))}
           </div>
         )}
