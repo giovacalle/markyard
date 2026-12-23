@@ -501,9 +501,10 @@ describe("AttachmentsPanel", () => {
     addTag("diagram.png", "Other");
     await waitFor(() => expect(saves).toHaveLength(2));
     saves[1].answer(false);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Failed");
+    // Time for a list read to start, if the failure asks for one too early.
     await settle();
-    lists.forEach((answer) => answer());
-    await settle();
+    expect(lists).toHaveLength(0);
     addTag("orphan.png", "Two");
     saves[0].answer(true);
     await waitFor(() => expect(saves).toHaveLength(3));
