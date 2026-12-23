@@ -1,19 +1,19 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type DriveNode, fetchContent } from "./api";
 import {
-  readAllCachedFiles,
-  readAllPendingWrites,
   readCachedFilesByIds,
   readPendingWritesByIds,
+  readStoredNotes,
+  type StoredNotes,
   writeCachedRemoteFile,
 } from "./localCache";
 import { isLocalId } from "./localIds";
 import type { OpsQueue } from "./opsQueue";
 import type { SyncQueue } from "./syncQueue";
 import type { TemplateNote } from "./templates";
-import { childrenKey, collectIndexedTree } from "./treeCache";
+import { childrenKey, collectIndexedTree, isDataUpdate } from "./treeCache";
 import {
   isListingStale,
   loadFolderChildren,
@@ -48,23 +48,43 @@ export function vaultNotes(queryClient: QueryClient): VaultNoteRef[] {
   }));
 }
 
-/** Reactive `vaultNotes`, recomputed whenever a cached folder listing changes. */
+function sameNote(a: VaultNoteRef, b: VaultNoteRef): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.folderId === b.folderId &&
+    a.modifiedTime === b.modifiedTime &&
+    a.path.length === b.path.length &&
+    a.path.every((name, index) => name === b.path[index])
+  );
+}
+
+/** Reactive `vaultNotes`: the same list until a cached folder listing changes it. */
 export function useVaultNotes(): VaultNoteRef[] {
   const queryClient = useQueryClient();
   const [notes, setNotes] = useState(() => vaultNotes(queryClient));
+  const shownRef = useRef(notes);
   useEffect(() => {
-    setNotes(vaultNotes(queryClient));
+    const update = () => {
+      const next = vaultNotes(queryClient);
+      const shown = shownRef.current;
+      if (next.length !== shown.length || next.some((note, i) => !sameNote(note, shown[i]))) {
+        shownRef.current = next;
+        setNotes(next);
+      }
+    };
+    update();
     let scheduled = false;
     return queryClient.getQueryCache().subscribe((event) => {
       const key = event.query.queryKey;
       const isListing = key[0] === "root" || (key[0] === "folders" && key[2] === "children");
-      if (!isListing || event.type !== "updated" || scheduled) {
+      if (!isListing || !isDataUpdate(event) || scheduled) {
         return;
       }
       scheduled = true;
       queueMicrotask(() => {
         scheduled = false;
-        setNotes(vaultNotes(queryClient));
+        update();
       });
     });
   }, [queryClient]);
@@ -95,32 +115,51 @@ export function freshNote(queryClient: QueryClient | undefined, doc: VaultDocume
     : { ...doc, text: live.text, revision: live.revision, baseText: live.text };
 }
 
+export const noStoredNotes = (): StoredNotes => ({ files: new Map(), pending: new Map() });
+
+/** Every listed note with a local copy, read from the device now. */
+export async function readVaultDocuments(queryClient: QueryClient): Promise<VaultDocument[]> {
+  return buildVaultDocuments(queryClient, (await readStoredNotes()) ?? noStoredNotes());
+}
+
 /**
  * Every listed note with a local copy, freshest text first: the in-memory query, then an edit
- * waiting to sync, then the IndexedDB cache.
+ * waiting to sync, then the stored note. A document equal to its `previous` one is that same object.
  */
-export async function readVaultDocuments(queryClient: QueryClient): Promise<VaultDocument[]> {
-  const [files, pending] = await Promise.all([readAllCachedFiles(), readAllPendingWrites()]);
-  const cachedById = new Map(files.map((file) => [file.fileId, file]));
-  const pendingById = new Map(pending.map((write) => [write.fileId, write]));
+export function buildVaultDocuments(
+  queryClient: QueryClient,
+  stored: StoredNotes,
+  previous: readonly VaultDocument[] = [],
+): VaultDocument[] {
+  const previousById = new Map(previous.map((doc) => [doc.id, doc]));
   const out: VaultDocument[] = [];
+  const push = (doc: VaultDocument) => {
+    const before = previousById.get(doc.id);
+    const same =
+      before !== undefined &&
+      sameNote(before, doc) &&
+      before.revision === doc.revision &&
+      before.text === doc.text &&
+      before.baseText === doc.baseText;
+    out.push(same ? before : doc);
+  };
   for (const note of vaultNotes(queryClient)) {
     const live = liveNote(queryClient, note.id);
-    const write = pendingById.get(note.id);
-    const cached = cachedById.get(note.id);
+    const write = stored.pending.get(note.id);
+    const cached = stored.files.get(note.id);
     const text = live?.text ?? write?.text ?? cached?.text;
     if (text === undefined) {
       continue;
     }
     if (write !== undefined) {
-      out.push({ ...note, text, revision: write.baseRevision, baseText: write.baseText });
+      push({ ...note, text, revision: write.baseRevision, baseText: write.baseText });
     } else if (live !== undefined) {
       // A stored copy of another version is not what this text is based on: naming it as the base
       // would let a save overwrite that version without a conflict.
       const baseText = cached?.revision === live.revision ? cached.text : undefined;
-      out.push({ ...note, text, revision: live.revision, baseText });
+      push({ ...note, text, revision: live.revision, baseText });
     } else if (cached !== undefined) {
-      out.push({ ...note, text, revision: cached.revision, baseText: cached.text });
+      push({ ...note, text, revision: cached.revision, baseText: cached.text });
     }
   }
   return out;

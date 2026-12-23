@@ -1,4 +1,8 @@
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryCacheNotifyEvent,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { DriveNode, VaultImageEntry, VaultIndex } from "./api";
 
@@ -775,22 +779,40 @@ export function knownFolderPath(queryClient: QueryClient, id: string): string | 
   return segments === null ? null : segments.join(" / ");
 }
 
+/** Whether a query's data may have changed; false for a fetch that starts, fails or is invalidated. */
+export function isDataUpdate(event: QueryCacheNotifyEvent): boolean {
+  return (
+    event.type === "updated" &&
+    (event.action.type === "success" || event.action.type === "setState")
+  );
+}
+
 /**
- * Calls `onChange` when the root, a folder listing or the vault index changes or leaves the cache.
- * Other events are skipped: a `useQuery` mounting in another component emits `added` and
- * `observerResultsUpdated` during its render, and a store update then would re-render the
- * subscriber mid-render.
+ * Calls `onChange` when the root, a folder listing or the vault index changes or leaves the cache,
+ * once for all the changes made in one go.
  */
 export function subscribeToTree(queryClient: QueryClient, onChange: () => void): () => void {
-  return queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== "updated" && event.type !== "removed") {
+  let active = true;
+  let scheduled = false;
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (scheduled || (event.type !== "removed" && !isDataUpdate(event))) {
       return;
     }
     const key = event.query.queryKey;
     if (key[0] === "root" || key[0] === "folders" || (key[0] === "vault" && key[1] === "index")) {
-      onChange();
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (active) {
+          onChange();
+        }
+      });
     }
   });
+  return () => {
+    active = false;
+    unsubscribe();
+  };
 }
 
 /** Reactive lookup of a node's name across cached tree listings. */

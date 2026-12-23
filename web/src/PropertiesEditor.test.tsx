@@ -11,6 +11,22 @@ import { setNoteLocked } from "./lockedNotes";
 import { findNoteHeading, findNoteView, waitForNoteView } from "./test-editor";
 import { resetViewPrefs } from "./viewPrefs";
 
+const vaultReads = vi.hoisted(() => vi.fn());
+vi.mock("./localCache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localCache")>();
+  return {
+    ...actual,
+    readStoredNotes: (ids?: readonly string[]) => {
+      vaultReads();
+      return actual.readStoredNotes(ids);
+    },
+    readAllCachedFiles: () => {
+      vaultReads();
+      return actual.readAllCachedFiles();
+    },
+  };
+});
+
 const server = setupServer();
 
 beforeAll(() => {
@@ -58,13 +74,17 @@ function getEditorView(region: HTMLElement): EditorView {
   return view;
 }
 
-function setupNote(markdown: string, onPut?: (body: string) => void) {
+function setupNote(
+  markdown: string,
+  onPut?: (body: string) => void,
+  others: ReturnType<typeof node>[] = [],
+) {
   history.replaceState(null, "", "/?file=doc-id");
   server.use(
     http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
     http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
     http.get("/api/folders/root-id/children", () =>
-      HttpResponse.json({ nodes: [node("doc-id", "note.md", "markdown")] }),
+      HttpResponse.json({ nodes: [node("doc-id", "note.md", "markdown"), ...others] }),
     ),
     http.get("/api/files/doc-id/content", () => contentResponse(markdown)),
     http.put("/api/files/doc-id/content", async ({ request }) => {
@@ -193,6 +213,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
         "",
       ].join("\n"),
       (body) => saved.push(body),
+      [node("other-id", "other.md", "markdown")],
     );
     render(<App />);
 
@@ -446,8 +467,11 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
 
   it("suggests vault tags in a ui-sdk Autocomplete: keys commit, comma commits, Escape stays in Edit", async () => {
     await writeCachedFile("other-id", "---\ntags: [backend, urgent]\n---\nOther\n", "r1");
+    vaultReads.mockClear();
     const saved: string[] = [];
-    setupNote("---\ntags: [work, old]\n---\n\n# Body\n", (body) => saved.push(body));
+    setupNote("---\ntags: [work, old]\n---\n\n# Body\n", (body) => saved.push(body), [
+      node("other-id", "other.md", "markdown"),
+    ]);
     render(<App />);
 
     const preview = await screen.findByRole("region", { name: "Editor" });
@@ -459,9 +483,12 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
 
     const tagInput = within(propsEditor).getByRole("combobox", { name: "Add tag" });
     expect(tagInput).toHaveAttribute("data-slot", "autocomplete-input");
+    // Opening a note leaves the other notes' texts alone until a tag is about to be typed.
+    expect(vaultReads).not.toHaveBeenCalled();
     act(() => tagInput.focus());
     const list = await screen.findByRole("listbox", { name: "Tag suggestions" });
     const backend = within(list).getByRole("option", { name: "#backend" });
+    expect(vaultReads).toHaveBeenCalledTimes(1);
     expect(backend).toHaveAttribute("data-slot", "autocomplete-item");
     // Tags already on the note are not offered.
     expect(within(list).queryByRole("option", { name: "#work" })).toBeNull();

@@ -116,6 +116,7 @@ interface PaletteItem {
 const DRIVE_SEARCH_DEBOUNCE_MS = 220;
 const MAX_WARM_FOLDERS = 12;
 const ATTACHMENTS_WARM_STALE_MS = 30_000;
+const NO_FILES: readonly CachedFile[] = [];
 const EMPTY_ATTACHMENTS: readonly AttachmentItem[] = [];
 
 function hiddenAttachmentsFolderIds(
@@ -264,7 +265,7 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsLabelId = useId();
   const [query, setQuery] = useState("");
-  const [cachedFiles, setCachedFiles] = useState<CachedFile[]>([]);
+  const [cachedFiles, setCachedFiles] = useState<readonly CachedFile[]>(NO_FILES);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [treeVersion, setTreeVersion] = useState(0);
   const [driveHits, setDriveHits] = useState<SearchHit[]>([]);
@@ -349,6 +350,7 @@ export function CommandPalette({
 
     return () => {
       active = false;
+      setCachedFiles(NO_FILES);
     };
   }, [open, initialQuery]);
 

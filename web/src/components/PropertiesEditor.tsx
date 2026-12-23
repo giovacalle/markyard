@@ -58,10 +58,12 @@ function validatePropertyKey(raw: string): string | null {
 function TagsValueEditor({
   tags,
   vaultTags,
+  onInputFocus,
   onChangeTags,
 }: {
   tags: readonly string[];
   vaultTags: readonly string[];
+  onInputFocus?: () => void;
   onChangeTags: (nextTags: string[]) => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -137,6 +139,7 @@ function TagsValueEditor({
           type="text"
           aria-label="Add tag"
           placeholder="+ tag…"
+          onFocus={onInputFocus}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.stopPropagation();
@@ -480,6 +483,7 @@ export function PropertiesEditor({
   frontmatter,
   rawMode,
   vaultTags = [],
+  onTagInputFocus,
   onChange,
   onToggleRawMode,
 }: {
@@ -491,6 +495,8 @@ export function PropertiesEditor({
   rawMode: boolean;
   /** Optional tag suggestions from locally cached notes in the vault. */
   vaultTags?: readonly string[];
+  /** Called when a tag input takes focus, before its suggestions are needed. */
+  onTagInputFocus?: () => void;
   /** Receives the full updated note text after a surgical frontmatter edit. */
   onChange: (nextText: string) => void;
   /** Switches between Visual property editor and Raw YAML mode. */
@@ -614,6 +620,7 @@ export function PropertiesEditor({
                     <TagsValueEditor
                       tags={prop.listItems ?? (Array.isArray(prop.value) ? prop.value : [])}
                       vaultTags={vaultTags}
+                      onInputFocus={onTagInputFocus}
                       onChangeTags={(nextTags) =>
                         onChange(setFrontmatterProperty(text, index, nextTags))
                       }

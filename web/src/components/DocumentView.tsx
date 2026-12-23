@@ -28,10 +28,10 @@ import {
   type DriveNode,
   type Revision,
 } from "../api";
+import { collectKnownTags } from "../attachmentTags";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import {
-  extractFrontmatterTags,
   joinFrontmatter,
   parseFrontmatter,
   parseFrontmatterEditable,
@@ -41,7 +41,6 @@ import { hasUploadPlaceholder } from "../imageUploads";
 import {
   CACHE_STALE_TIMESTAMP,
   deleteCachedRemoteFile,
-  readAllCachedFiles,
   readCachedFile,
   readSyncedFile,
   remapItemIdInDb,
@@ -53,6 +52,7 @@ import {
 import { isLocalId } from "../localIds";
 import { remapLockedNote, setNoteLocked, useNoteLocked } from "../lockedNotes";
 import { registerOpenDocument, remapOpenFileId } from "../openDocument";
+import { useVaultDocuments } from "../useVaultDocuments";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
 import {
@@ -797,7 +797,13 @@ function DocumentSession({
   const [editorGeneration, setEditorGeneration] = useState(0);
   const [mergeRemote, setMergeRemote] = useState<{ text: string; revision: string } | null>(null);
   const [rawYamlMode, setRawYamlMode] = useState(false);
-  const [vaultTags, setVaultTags] = useState<string[]>([]);
+  // Tag suggestions need every note's text, so it is read only once a tag is about to be typed.
+  const [suggestTags, setSuggestTags] = useState(false);
+  const vaultDocs = useVaultDocuments(suggestTags);
+  const vaultTags = useMemo(
+    () => (suggestTags ? collectKnownTags([], vaultDocs) : []),
+    [suggestTags, vaultDocs],
+  );
   const [uploadingImages, setUploadingImages] = useState(false);
   const frontmatter = useMemo(() => parseFrontmatter(draft), [draft]);
   const editableFrontmatter = useMemo(() => parseFrontmatterEditable(draft), [draft]);
@@ -1256,43 +1262,6 @@ function DocumentSession({
     onRetry(() => compareMutation.mutate());
   };
 
-  // Collect locally cached vault tags for PropertiesEditor autocomplete (no network requests).
-  useEffect(() => {
-    let active = true;
-    void readAllCachedFiles().then((cached) => {
-      if (!active) {
-        return;
-      }
-      const byLower = new Map<string, string>();
-      const addFrom = (text: string) => {
-        for (const tag of extractFrontmatterTags(text)) {
-          const lower = tag.toLowerCase();
-          if (!byLower.has(lower)) {
-            byLower.set(lower, tag);
-          }
-        }
-      };
-      for (const file of cached) {
-        addFrom(file.text);
-      }
-      for (const [, entry] of queryClient.getQueriesData<{ text: string }>({
-        queryKey: ["files"],
-      })) {
-        if (entry?.text !== undefined) {
-          addFrom(entry.text);
-        }
-      }
-      setVaultTags(
-        Array.from(byLower.values()).sort((a, b) =>
-          a.localeCompare(b, undefined, { sensitivity: "accent" }),
-        ),
-      );
-    });
-    return () => {
-      active = false;
-    };
-  }, [queryClient]);
-
   const jumpToHeading = useCallback(({ line }: Pick<HeadingItem, "line">) => {
     const prefixLines = (frontmatterRawRef.current.match(/\r\n|\r|\n/g) ?? []).length;
     const targetLine = rawYamlModeRef.current ? line : Math.max(1, line - prefixLines);
@@ -1596,6 +1565,7 @@ function DocumentSession({
                       frontmatter={editableFrontmatter}
                       rawMode={rawYamlMode}
                       vaultTags={vaultTags}
+                      onTagInputFocus={() => setSuggestTags(true)}
                       onChange={handleFrontmatterChange}
                       onToggleRawMode={handleToggleRawYaml}
                     />

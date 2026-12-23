@@ -10,15 +10,14 @@ import { QueryBlock } from "./components/QueryBlock";
 import { renderNote } from "./test-note";
 import { childrenKey } from "./treeCache";
 
-const readVaultDocumentsSpy = vi.hoisted(() => vi.fn());
+const buildVaultDocumentsSpy = vi.hoisted(() => vi.fn());
 vi.mock("./vaultDocuments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./vaultDocuments")>();
   return {
     ...actual,
-    readVaultDocuments: (...args: Parameters<typeof actual.readVaultDocuments>) => {
-      const result = actual.readVaultDocuments(...args);
-      readVaultDocumentsSpy(result);
-      return result;
+    buildVaultDocuments: (...args: Parameters<typeof actual.buildVaultDocuments>) => {
+      buildVaultDocumentsSpy();
+      return actual.buildVaultDocuments(...args);
     },
   };
 });
@@ -450,7 +449,7 @@ describe("QueryBlock in the note", () => {
   });
 
   it("prunes stale display overrides once docs advance so a remote revert shows the reverted state", async () => {
-    readVaultDocumentsSpy.mockClear();
+    buildVaultDocumentsSpy.mockClear();
     const md = "```query\ntype: tasks\nfrom: Projects\n```\n";
     const onRewriteNote = vi.fn();
     const { queryClient, enqueueSave, note } = await renderWithVault(md, { onRewriteNote });
@@ -463,20 +462,15 @@ describe("QueryBlock in the note", () => {
       name: "Ship release @2026-12-01",
     });
     expect(ship).not.toBeChecked();
-    expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(1);
+    expect(buildVaultDocumentsSpy).toHaveBeenCalledTimes(1);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.click(ship);
     expect(enqueueSave).toHaveBeenCalledTimes(1);
 
     // Wait for the debounced docs reload that picks up the toggled text (evicting the override).
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
-    expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      await readVaultDocumentsSpy.mock.calls[1][0];
-    });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(buildVaultDocumentsSpy).toHaveBeenCalledTimes(2);
     expect(
       within(note.getByRole("region", { name: "Query results" })).getByRole("checkbox", {
         name: "Ship release @2026-12-01",
@@ -490,13 +484,8 @@ describe("QueryBlock in the note", () => {
         revision: "rev-n-alpha-reverted",
       });
     });
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
-    expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(3);
-    await act(async () => {
-      await readVaultDocumentsSpy.mock.calls[2][0];
-    });
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(buildVaultDocumentsSpy).toHaveBeenCalledTimes(3);
     vi.useRealTimers();
 
     expect(
@@ -1103,7 +1092,7 @@ describe("Query board in the note", () => {
         onRewriteNote: vi.fn(),
       });
       const board = await note.findByRole("region", { name: "Query board" });
-      const reloads = readVaultDocumentsSpy.mock.calls.length;
+      const reloads = buildVaultDocumentsSpy.mock.calls.length;
 
       // Another device moved Ship before the debounced vault reload reached the board.
       act(() => {
@@ -1126,10 +1115,7 @@ describe("Query board in the note", () => {
       expect(within(board).getByRole("region", { name: "doing" })).toHaveTextContent("No cards");
 
       // Once the vault reload brings the new revision, the move goes through and clears the notice.
-      await waitFor(() => expect(readVaultDocumentsSpy.mock.calls.length).toBe(reloads + 1));
-      await act(async () => {
-        await readVaultDocumentsSpy.mock.calls[reloads][0];
-      });
+      await waitFor(() => expect(buildVaultDocumentsSpy.mock.calls.length).toBe(reloads + 1));
       expect(within(board).getByRole("status")).toHaveTextContent(
         "This note changed before your edit. Try again.",
       );
