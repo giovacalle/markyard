@@ -171,29 +171,122 @@ describe("SyncQueue unit tests", () => {
     queue.dispose();
   });
 
-  it("updates db.files and React Query revision when renaming a clean file", async () => {
-    const { queryClient, queue } = makeQueue();
-    await writeCachedFile("doc-1", "clean", '"etag-1"');
-    queryClient.setQueryData(["files", "doc-1", "content"], {
-      text: "clean",
-      revision: '"etag-1"',
-    });
-
-    server.use(
-      http.patch("/api/files/doc-1", () =>
-        HttpResponse.json(node("doc-1", "renamed.md", "markdown"), {
-          status: 200,
-          headers: { ETag: '"etag-2"' },
+  it.each([
+    { change: "rename", remoteText: "remote edit", saved: false },
+    { change: "move", remoteText: "remote edit", saved: false },
+    { change: "rename", remoteText: "clean", saved: true },
+    { change: "move", remoteText: "clean", saved: true },
+  ])(
+    "after a $change, an edit is saved only over the text it was made on ($remoteText)",
+    async ({ change, remoteText, saved }) => {
+      const { queryClient, queue } = makeQueue();
+      const known = { text: "clean", revision: '"etag-1"' };
+      await writeCachedFile("doc-1", known.text, known.revision);
+      queryClient.setQueryData(["files", "doc-1", "content"], known);
+      queue.observeRemoteRevision("doc-1", known.revision, known.text);
+      let remote = remoteText;
+      server.use(
+        http.patch("/api/files/doc-1", () =>
+          HttpResponse.json(node("doc-1", "a.md", "markdown"), { headers: { ETag: '"etag-3"' } }),
+        ),
+        http.get("/api/files/doc-1/content", () => contentResponse(remote, '"etag-3"')),
+        http.put("/api/files/doc-1/content", async ({ request }) => {
+          if (request.headers.get("If-Match") !== '"etag-3"') {
+            return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+          }
+          remote = await request.text();
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-4"' } });
         }),
-      ),
-    );
+      );
 
-    await queue.renameFile("doc-1", "renamed.md");
-    expect(await readCachedFile("doc-1")).toEqual({ text: "clean", revision: '"etag-2"' });
-    expect(queryClient.getQueryData(["files", "doc-1", "content"])).toEqual({
-      text: "clean",
-      revision: '"etag-2"',
-    });
+      await (change === "rename"
+        ? queue.renameFile("doc-1", "renamed.md")
+        : queue.moveFile("doc-1", "folder-2"));
+      expect(await readCachedFile("doc-1")).toEqual(known);
+      expect(queryClient.getQueryData(["files", "doc-1", "content"])).toEqual(known);
+
+      queue.enqueueSave("doc-1", "mine", known.revision, known.text);
+      await vi.waitFor(() =>
+        expect(queue.getFileState("doc-1").status).toBe(saved ? "synced" : "error"),
+      );
+      expect(remote).toBe(saved ? "mine" : "remote edit");
+      queue.dispose();
+    },
+  );
+
+  /** Drive with one note whose revision moves on every change; `hold` can delay a request. */
+  function serveNote(text: string, hold: Record<string, Promise<void> | undefined> = {}) {
+    const drive = { text, version: 1, name: "a.md", requests: [] as string[] };
+    const etag = () => `"v${drive.version}"`;
+    server.use(
+      http.get("/api/files/doc-1/content", async () => {
+        drive.requests.push("GET");
+        const answer = contentResponse(drive.text, etag());
+        await hold.GET;
+        return answer;
+      }),
+      http.put("/api/files/doc-1/content", async ({ request }) => {
+        drive.requests.push("PUT");
+        const body = await request.text();
+        await hold.PUT;
+        if (request.headers.get("If-Match") !== etag()) {
+          return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+        }
+        drive.text = body;
+        drive.version += 1;
+        return new HttpResponse(null, { status: 204, headers: { ETag: etag() } });
+      }),
+      http.patch("/api/files/doc-1", async ({ request }) => {
+        drive.requests.push("PATCH");
+        await hold.PATCH;
+        drive.name = ((await request.json()) as { name: string }).name;
+        drive.version += 1;
+        return HttpResponse.json(node("doc-1", drive.name, "markdown"), {
+          headers: { ETag: etag() },
+        });
+      }),
+    );
+    return drive;
+  }
+
+  it.each(["PUT", "GET"])(
+    "saves an edit and renames the note again while the save waits for its %s",
+    async (method) => {
+      const { queue } = makeQueue();
+      const gate = deferred<void>();
+      const drive = serveNote("clean", { [method]: gate.promise });
+      queue.observeRemoteRevision("doc-1", '"v1"', "clean");
+      await queue.renameFile("doc-1", "one.md");
+
+      queue.enqueueSave("doc-1", "mine", '"v1"', "clean");
+      await vi.waitFor(() => expect(drive.requests).toContain(method));
+      const renames = [queue.renameFile("doc-1", "two.md"), queue.renameFile("doc-1", "three.md")];
+      gate.resolve();
+
+      await Promise.all(renames);
+      await vi.waitFor(() => expect(queue.getFileState("doc-1").status).toBe("synced"));
+      expect(drive).toMatchObject({ text: "mine", name: "three.md" });
+      queue.dispose();
+    },
+  );
+
+  it("saves an edit made on text that was read while a rename was running", async () => {
+    const { queue } = makeQueue();
+    const gate = deferred<void>();
+    const drive = serveNote("clean", { PATCH: gate.promise });
+    queue.enqueueSave("doc-1", "mine", '"v1"', "clean");
+    await vi.waitFor(() => expect(queue.getFileState("doc-1").status).toBe("synced"));
+
+    drive.text = "remote edit";
+    drive.version += 1;
+    const renamed = queue.renameFile("doc-1", "one.md");
+    queue.observeRemoteRevision("doc-1", `"v${drive.version}"`, drive.text);
+    gate.resolve();
+    await renamed;
+
+    queue.enqueueSave("doc-1", "remote edit and mine", '"v3"', "remote edit");
+    await vi.waitFor(() => expect(queue.getFileState("doc-1").status).toBe("synced"));
+    expect(drive.text).toBe("remote edit and mine");
     queue.dispose();
   });
 

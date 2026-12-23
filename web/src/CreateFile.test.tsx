@@ -203,9 +203,9 @@ describe("dashboard shell, instant create, inline rename, and delete", () => {
     ).toBeInTheDocument();
   });
 
-  it("refreshes the ETag after renaming a newly created note so the next save does not 412", async () => {
+  it("saves a newly created note after a rename changed its ETag", async () => {
     signedInWithRoot([node("z-id", "zeta.md", "markdown")]);
-    const putTags: (string | null)[] = [];
+    const saved: string[] = [];
 
     server.use(
       http.post("/api/folders/:id/files", async ({ request }) => {
@@ -222,15 +222,18 @@ describe("dashboard shell, instant create, inline rename, and delete", () => {
           headers: { ETag: '"etag-after-rename"' },
         });
       }),
-      http.put("/api/files/new-id/content", ({ request }) => {
-        const tag = request.headers.get("If-Match");
-        putTags.push(tag);
-        if (tag !== '"etag-after-rename"') {
+      http.get(
+        "/api/files/new-id/content",
+        () => new HttpResponse("", { headers: { ETag: '"etag-after-rename"' } }),
+      ),
+      http.put("/api/files/new-id/content", async ({ request }) => {
+        if (request.headers.get("If-Match") !== '"etag-after-rename"') {
           return HttpResponse.json(
             { code: "conflict", message: "The note changed on Drive since it was opened." },
             { status: 412 },
           );
         }
+        saved.push(await request.text());
         return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-saved"' } });
       }),
     );
@@ -259,7 +262,7 @@ describe("dashboard shell, instant create, inline rename, and delete", () => {
 
     pressSave();
     expect(await within(activeEditor).findByText("Saved")).toBeInTheDocument();
-    expect(putTags).toEqual(['"etag-after-rename"']);
+    expect(saved).toEqual(["Hello after rename"]);
   });
 
   it("renames a file inline by clicking the filename in the header and validates errors", async () => {

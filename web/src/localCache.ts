@@ -641,27 +641,6 @@ export function writeCachedFile(fileId: string, text: string, revision: string):
 }
 
 /**
- * Updates the stored Drive revision for `fileId` in `files` only when no pending write exists in
- * `outbox`. Returns `true` when the file was clean (no outbox entry), or `false` if an outbox
- * entry prevented updating.
- */
-export function updateCachedFileRevision(fileId: string, revision: string): Promise<boolean> {
-  return safe(async (db) => {
-    return await db.transaction("rw", [db.files, db.outbox], async () => {
-      const existingPending = await db.outbox.get(fileId);
-      if (existingPending !== undefined) {
-        return false;
-      }
-      const existingFile = await db.files.get(fileId);
-      if (existingFile !== undefined) {
-        await db.files.put({ ...existingFile, revision, updatedAt: Date.now() });
-      }
-      return true;
-    });
-  }, true);
-}
-
-/**
  * Rebases both `files` and `outbox` for `fileId` onto `revision` after confirming Drive's current
  * text still matches the queued edit's `baseText` (e.g. a metadata-only tag bump).
  */
@@ -2221,7 +2200,7 @@ export interface RemapItemIdResult {
 export function remapItemIdInDb(
   oldId: string,
   node: DriveNode,
-  options?: { completedOpId?: string; revision?: string },
+  options?: { completedOpId?: string },
 ): Promise<RemapItemIdResult> {
   const fallback: RemapItemIdResult = {
     hasOutbox: false,
@@ -2234,7 +2213,6 @@ export function remapItemIdInDb(
     return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
       const now = Date.now();
       const completedOpId = options?.completedOpId;
-      const revision = options?.revision;
 
       // 1. Delete completed op (if any) and rewrite remaining ops referencing `oldId`.
       const allOps = await db.ops.orderBy("seq").toArray();
@@ -2324,13 +2302,7 @@ export function remapItemIdInDb(
         const cachedFile = await db.files.get(oldId);
         if (cachedFile !== undefined) {
           await db.files.delete(oldId);
-          await db.files.put({
-            ...cachedFile,
-            fileId: node.id,
-            revision:
-              !hasOutbox && revision && revision.length > 0 ? revision : cachedFile.revision,
-            updatedAt: now,
-          });
+          await db.files.put({ ...cachedFile, fileId: node.id });
         }
       }
 

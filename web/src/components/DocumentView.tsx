@@ -528,7 +528,7 @@ function RenameableTitle({
   fileName: string;
   hasKnownName: boolean;
   startRenameRef: RefObject<(() => void) | null>;
-  onRenamed: (node: DriveNode, revision?: string, previousName?: string) => void;
+  onRenamed: (node: DriveNode, previousName?: string) => void;
 }) {
   const queryClient = useQueryClient();
   const backend = useBackend();
@@ -545,22 +545,22 @@ function RenameableTitle({
     mutationFn: async ({ name, previousName }: { name: string; previousName?: string }) => {
       if (opsQueue !== null) {
         const res = await opsQueue.renameFile(fileId, name, previousName);
-        return { node: res.node, revision: res.revision, previousName };
+        return { node: res.node, previousName };
       }
       const res = await syncQueue.renameFile(fileId, name);
       if (res.node.id !== fileId) {
-        await remapItemIdInDb(fileId, res.node, { revision: res.revision });
+        await remapItemIdInDb(fileId, res.node);
         remapNodeId(queryClient, fileId, res.node);
         await updateCachedVaultIndex((index) => remappedInIndex(index, fileId, res.node));
         remapLockedNote(fileId, res.node.id);
         remapOpenFileId(fileId, res.node.id);
         remapRecentFile(fileId, res.node.id);
       }
-      return { node: res.node, revision: res.revision, previousName };
+      return { node: res.node, previousName };
     },
-    onSuccess: ({ node, revision, previousName }) => {
+    onSuccess: ({ node, previousName }) => {
       void driveChanges?.renameNote(fileId, node);
-      onRenamed(node, revision || undefined, previousName);
+      onRenamed(node, previousName);
       setEditing(false);
       setValidationError(null);
     },
@@ -1114,25 +1114,15 @@ function DocumentSession({
     [applyWholeNoteEdit],
   );
 
-  // Register this open note so post-move attachment rewrites preserve unsaved edits, update CM6 in
-  // place, and adopt the move's post-PATCH ETag when no earlier write is queued.
+  // Register this open note so post-move attachment rewrites preserve unsaved edits and update CM6
+  // in place.
   useEffect(
     () =>
       registerOpenDocument(fileId, {
         getText: () => draftRef.current,
-        applyRewrite: (nextText, overrideRevision) => {
-          if (
-            overrideRevision !== undefined &&
-            overrideRevision.length > 0 &&
-            !syncQueue.hasPendingForFile(fileId)
-          ) {
-            baseRevisionRef.current = overrideRevision;
-            setBase((prev) => ({ ...prev, revision: overrideRevision }));
-          }
-          applyWholeNoteEdit(nextText, false);
-        },
+        applyRewrite: (nextText) => applyWholeNoteEdit(nextText, false),
       }),
-    [fileId, syncQueue, applyWholeNoteEdit],
+    [fileId, applyWholeNoteEdit],
   );
 
   const statusText =
@@ -1392,12 +1382,7 @@ function DocumentSession({
                 fileName={fileName}
                 hasKnownName={hasKnownName}
                 startRenameRef={startRenameRef}
-                onRenamed={(node, revision, previousName) => {
-                  if (revision && !hasLocalWorkRef.current) {
-                    setBase((prev) => ({ ...prev, revision }));
-                  }
-                  onRenamed(node, previousName);
-                }}
+                onRenamed={onRenamed}
               />
               <FolderPath path={folderPath} onReveal={onRevealInTree} className="px-1" />
             </div>

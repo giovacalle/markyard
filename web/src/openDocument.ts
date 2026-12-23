@@ -5,7 +5,7 @@ const LAST_OPEN_STORAGE_KEY = "markyard:last-open-file";
 
 export interface OpenDocumentHandle {
   getText: () => string;
-  applyRewrite: (nextText: string, overrideRevision?: string) => void;
+  applyRewrite: (nextText: string) => void;
 }
 
 const openDocumentHandles = new Map<string, OpenDocumentHandle>();
