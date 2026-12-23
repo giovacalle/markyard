@@ -1,14 +1,10 @@
-import { EditorView } from "@codemirror/view";
-import { onlineManager } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
 import { preloadEditor } from "./components/DocumentView";
 import {
-  clearLocalCache,
   enqueueOrCoalesceOp,
   readAllCachedFolders,
   readAllPendingOps,
@@ -23,91 +19,21 @@ import {
 import { MAX_PARALLEL_UPLOADS } from "./syncQueue";
 import { isLocalId } from "./localIds";
 import { updateSettings } from "./settings";
-import { findNoteHeading, findNoteText } from "./test-editor";
+import { enterEditor, findNoteHeading, findNoteText, waitForNoteView } from "./test-editor";
+import { contentResponse, nodesModifiedAt, pressCmdK, pressSave, startServer } from "./test-app";
+import { changeConnection } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 
 beforeAll(async () => {
-  server.listen({ onUnhandledFrame: "error" });
   await preloadEditor();
 });
 
-afterEach(async () => {
-  cleanup();
-  server.resetHandlers();
+afterEach(() => {
   vi.restoreAllMocks();
-  localStorage.clear();
-  history.replaceState(null, "", "/");
-  setOnline(true);
-  await clearLocalCache();
 });
 
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-23T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: BodyInit, etag = '"etag-1"') {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
-
-function setOnline(value: boolean) {
-  Object.defineProperty(navigator, "onLine", { configurable: true, value });
-  act(() => {
-    onlineManager.setOnline(value);
-    window.dispatchEvent(new Event(value ? "online" : "offline"));
-  });
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
-
-function pressCmdK() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
-
-function getEditorTextbox(region: HTMLElement): HTMLElement {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const shadow = host?.shadowRoot;
-  const textbox = shadow?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found inside shadow root");
-  }
-  return textbox;
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  await vi.waitFor(() => getEditorTextbox(region));
-  const view = EditorView.findFromDOM(getEditorTextbox(region));
-  if (!view) {
-    throw new Error("CodeMirror EditorView not found on textbox");
-  }
-  return view;
-}
-
-async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Editor" });
-  const canvas = await within(preview).findByTestId("editor-canvas");
-  fireEvent.click(canvas);
-  return screen.findByRole("region", { name: "Editor" });
-}
+const node = nodesModifiedAt("2026-11-23T12:00:00.000Z");
 
 function openInspector(): HTMLElement {
   const triggers = screen.getAllByRole("button", { name: /^Sync status:/ });
@@ -227,7 +153,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await screen.findByText("existing.md");
 
     // Go offline and create a new note via empty workspace CTA.
-    setOnline(false);
+    changeConnection(false);
     fireEvent.click(screen.getByRole("button", { name: "Create a note" }));
 
     const editor = await screen.findByRole("region", { name: "Editor" });
@@ -241,7 +167,7 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(isLocalId(localFileId!)).toBe(true);
 
     // Type content and save locally (single deduplicated count in banner).
-    const view1 = await getEditorView(editor);
+    const view1 = await waitForNoteView(editor);
     act(() => {
       view1.dispatch({ changes: { from: 0, to: 0, insert: OFFLINE_DRAFT_TEXT } });
     });
@@ -277,7 +203,7 @@ describe("local-first structural vault operations (App integration)", () => {
   it("opens an offline-created note from the local cache on a cold offline reload; Version history waits for sync", async () => {
     const revisionCalls: string[] = [];
     await seedOfflineDraft();
-    setOnline(false);
+    changeConnection(false);
     mockNetworkOffline();
     server.use(
       http.get("/api/files/:id/revisions", ({ params }) => {
@@ -295,7 +221,7 @@ describe("local-first structural vault operations (App integration)", () => {
     // Enter Edit mode and verify VersionHistoryDialog on a local: note shows the friendly message
     // without fetching and preserves the mounted CodeMirror editor when closed.
     const reloadedEditor = await enterEditor();
-    const viewBeforeDialog = await getEditorView(reloadedEditor);
+    const viewBeforeDialog = await waitForNoteView(reloadedEditor);
     await vi.waitFor(() => expect(viewBeforeDialog.state.doc.toString()).toBe(OFFLINE_DRAFT_TEXT));
 
     pressCmdK();
@@ -312,7 +238,7 @@ describe("local-first structural vault operations (App integration)", () => {
     fireEvent.click(within(vhDialog).getByRole("button", { name: "Close" }));
 
     const activeEditor = screen.getByRole("region", { name: "Editor" });
-    expect(await getEditorView(activeEditor)).toBe(viewBeforeDialog);
+    expect(await waitForNoteView(activeEditor)).toBe(viewBeforeDialog);
   });
 
   it("refreshes the open note on reconnect while the server holds the uploads back", async () => {
@@ -334,13 +260,13 @@ describe("local-first structural vault operations (App integration)", () => {
     const editor = await screen.findByRole("region", { name: "Editor" });
     await findNoteText(editor, "before");
 
-    setOnline(false);
+    changeConnection(false);
     // More than the upload slots, so that some wait for the pause to end.
     for (let i = 0; i <= MAX_PARALLEL_UPLOADS; i += 1) {
       await upsertPendingWrite(`queued-${i}`, "edit", '"etag-1"', "old");
     }
     served = { text: "after", etag: '"etag-2"' };
-    setOnline(true);
+    changeConnection(true);
     await findNoteText(editor, "after");
     await vi.waitFor(() => expect(limited).toBe(true));
   });
@@ -350,12 +276,12 @@ describe("local-first structural vault operations (App integration)", () => {
     const puts: { id: string; text: string }[] = [];
 
     await seedOfflineDraft();
-    setOnline(false);
+    changeConnection(false);
     mockNetworkOffline();
     render(<App />);
 
     const reloadedEditor = await enterEditor();
-    const cmView = await getEditorView(reloadedEditor);
+    const cmView = await waitForNoteView(reloadedEditor);
     await vi.waitFor(() => expect(cmView.state.doc.toString()).toBe(OFFLINE_DRAFT_TEXT));
     act(() => {
       cmView.dispatch({ selection: { anchor: cmView.state.doc.length } });
@@ -382,7 +308,7 @@ describe("local-first structural vault operations (App integration)", () => {
       }),
     );
 
-    setOnline(true);
+    changeConnection(true);
     await vi.waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toEqual({
       parentId: "root-id",
@@ -408,7 +334,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await vi.waitFor(() => {
       expect(new URLSearchParams(window.location.search).get("file")).toBe("real-1");
     });
-    const cmAfterRemap = await getEditorView(screen.getByRole("region", { name: "Editor" }));
+    const cmAfterRemap = await waitForNoteView(screen.getByRole("region", { name: "Editor" }));
     expect(cmAfterRemap).toBe(cmView);
     expect(cmAfterRemap.state.doc.toString()).toBe(`${OFFLINE_DRAFT_TEXT} + mid-flight`);
 
@@ -434,7 +360,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await writeCachedFolder("root-id", [node("target-dir", "Archive", "folder")]);
     await writeCachedFolder("target-dir", []);
 
-    setOnline(false);
+    changeConnection(false);
     mockNetworkOffline();
     render(<App />);
     await screen.findByText("Archive");
@@ -517,7 +443,7 @@ describe("local-first structural vault operations (App integration)", () => {
         return new HttpResponse(null, { status: 204 });
       }),
     );
-    setOnline(true);
+    changeConnection(true);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
     });
@@ -537,7 +463,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await writeCachedFile("doc-2", "# Bye", '"etag-b1"');
     history.replaceState(null, "", "/?file=doc-1");
 
-    setOnline(false);
+    changeConnection(false);
     mockNetworkOffline();
     render(<App />);
     const preview = await screen.findByRole("region", { name: "Editor" });
@@ -601,7 +527,7 @@ describe("local-first structural vault operations (App integration)", () => {
   it("replays offline rename, move, and delete of existing Drive items in strict FIFO order after reload", async () => {
     const calls: string[] = [];
     await seedOfflineFifoOps();
-    setOnline(false);
+    changeConnection(false);
     mockNetworkOffline();
 
     render(<App />);
@@ -636,7 +562,7 @@ describe("local-first structural vault operations (App integration)", () => {
       }),
     );
 
-    setOnline(true);
+    changeConnection(true);
     // Await each replay step in turn: rename, then move, then delete.
     await vi.waitFor(() => expect(calls.slice(0, 1)).toEqual(["rename:doc-1:renamed.md"]));
     await vi.waitFor(() =>
@@ -660,7 +586,7 @@ describe("local-first structural vault operations (App integration)", () => {
     render(<App />);
     await screen.findByText("welcome.md");
 
-    setOnline(false);
+    changeConnection(false);
 
     // Invoke Today's note via Command Palette while offline (Daily folder does not exist yet).
     pressCmdK();
@@ -713,7 +639,7 @@ describe("local-first structural vault operations (App integration)", () => {
       ),
     );
 
-    setOnline(true);
+    changeConnection(true);
 
     await vi.waitFor(() => {
       expect(createdFolders).toEqual([{ parentId: "root-id", name: "Daily" }]);
@@ -741,7 +667,7 @@ describe("local-first structural vault operations (App integration)", () => {
     render(<App />);
     await screen.findByText("welcome.md");
 
-    setOnline(false);
+    changeConnection(false);
 
     pressCmdK();
     const palette = await screen.findByRole("dialog", { name: "Command palette" });
@@ -793,7 +719,7 @@ describe("local-first structural vault operations (App integration)", () => {
       ),
     );
 
-    setOnline(true);
+    changeConnection(true);
 
     await vi.waitFor(() => {
       expect(createdFolders[0]).toEqual({ parentId: "root-id", name: "Journal" });
@@ -835,7 +761,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await findNoteHeading(preview, "Alpha");
 
     // Rename offline to a name that will collide on Drive.
-    setOnline(false);
+    changeConnection(false);
     fireEvent.click(within(preview).getByRole("button", { name: "alpha.md" }));
     const input = within(preview).getByRole("textbox", { name: "File name" });
     fireEvent.change(input, { target: { value: "taken" } });
@@ -845,7 +771,7 @@ describe("local-first structural vault operations (App integration)", () => {
     ).toBeInTheDocument();
 
     // Reconnect: 409 conflict appears in SyncInspector.
-    setOnline(true);
+    changeConnection(true);
     const inspector = await vi.waitFor(() => {
       const dialog = openInspector();
       expect(
@@ -896,7 +822,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await screen.findByText("alpha.md");
 
     // Offline create named note "clash.md" via Cmd+K.
-    setOnline(false);
+    changeConnection(false);
     pressCmdK();
     const palette = await screen.findByRole("dialog", { name: "Command palette" });
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "clash" } });
@@ -906,7 +832,7 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(await within(editor).findByRole("heading", { level: 2 })).toHaveTextContent("clash.md");
 
     // Reconnect: POST clash.md hits 409 and shows in SyncInspector.
-    setOnline(true);
+    changeConnection(true);
     await vi.waitFor(() => expect(posts).toEqual([{ name: "clash.md", content: "" }]));
     await vi.waitFor(() => {
       const dialog = openInspector();
@@ -950,7 +876,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await screen.findByText("keep.md");
 
     // Create a folder offline so db.ops has a queued structural op (with empty db.outbox).
-    setOnline(false);
+    changeConnection(false);
     fireEvent.click(screen.getByRole("button", { name: "New folder" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Folder name"), {
@@ -962,7 +888,7 @@ describe("local-first structural vault operations (App integration)", () => {
 
     // Cold reload when the session has expired (401): workspace stays visible and db.ops is preserved!
     first.unmount();
-    setOnline(true);
+    changeConnection(true);
     let folderPostCalls = 0;
     server.use(
       http.get("/api/session", () =>
@@ -984,7 +910,7 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(folderPostCalls).toBe(0);
 
     // Triggering an online event while the session is still 401 must not flush queued mutations.
-    setOnline(true);
+    changeConnection(true);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30));
     });
@@ -1009,7 +935,7 @@ describe("local-first structural vault operations (App integration)", () => {
     await screen.findByText("Daily");
 
     // Go offline without ever expanding "Daily" (its children listing is not cached).
-    setOnline(false);
+    changeConnection(false);
     mockNetworkOffline();
 
     pressCmdK();
@@ -1055,7 +981,7 @@ describe("local-first structural vault operations (App integration)", () => {
       ),
     );
 
-    setOnline(true);
+    changeConnection(true);
 
     await vi.waitFor(() => {
       expect(createdFiles).toEqual([{ parentId: "daily-id", name: expectedTodayName }]);
@@ -1212,11 +1138,11 @@ describe("local-first structural vault operations (App integration)", () => {
     render(<App />);
 
     const editorRegion = await enterEditor();
-    const view = await getEditorView(editorRegion);
+    const view = await waitForNoteView(editorRegion);
     expect(view.state.doc.toString()).toBe("# Original");
 
     // Go offline, edit the note, and rename it before reconnecting.
-    setOnline(false);
+    changeConnection(false);
     mockNetworkOffline();
 
     act(() => {
@@ -1247,7 +1173,7 @@ describe("local-first structural vault operations (App integration)", () => {
 
     // Reconnect: PATCH moves doc-1 -> doc-2, then the pending edit flushes to doc-2.
     registerS3Handlers();
-    setOnline(true);
+    changeConnection(true);
 
     // Await each replay step in turn: the rename, then the pending edit's PUT to the new ID.
     await vi.waitFor(() => expect(events.slice(0, 1)).toEqual(["PATCH doc-1->doc-2"]));
@@ -1259,7 +1185,7 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(new URLSearchParams(window.location.search).get("file")).toBe("doc-2");
 
     // Open tab stayed in the editor with the edited text intact.
-    const liveView = await getEditorView(screen.getByRole("region", { name: "Editor" }));
+    const liveView = await waitForNoteView(screen.getByRole("region", { name: "Editor" }));
     expect(liveView.state.doc.toString()).toBe("# Edited offline");
 
     await vi.waitFor(async () => {

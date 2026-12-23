@@ -10,6 +10,7 @@ import { matchCodeLanguage } from "./editorCodeLanguages";
 import { type EditorLinkSlot, editorLinks, editorPkm } from "./editorLinks";
 import { WidgetSlotRegistry } from "./editorWidgetSlots";
 import type { PkmApi } from "./pkm";
+import { lineTexts } from "./test-editor";
 
 let activeViews: EditorView[] = [];
 
@@ -54,12 +55,6 @@ function mountView(
   ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
   view.dispatch({});
   return view;
-}
-
-function lineTexts(view: EditorView): string[] {
-  return Array.from(view.contentDOM.querySelectorAll(".cm-line")).map(
-    (line) => line.textContent ?? "",
-  );
 }
 
 function makePkm(overrides: Partial<PkmApi> = {}): PkmApi {

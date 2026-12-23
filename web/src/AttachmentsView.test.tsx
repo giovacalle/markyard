@@ -9,8 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { delay, HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { AttachmentItem, AttachmentsResponse } from "./api";
 import {
   BackendContext,
@@ -26,23 +25,14 @@ import { dayRangeLabel } from "./components/UploadDateFilter";
 import { portableImageMarkdown } from "./attachmentResolver";
 import { VAULT_INDEX_KEY } from "./treeCache";
 import { useCopyImageMarkdown } from "./useAttachmentRefs";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
 import type { VaultDocument } from "./vaultDocuments";
+import { startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
-  resetSettings();
   vi.restoreAllMocks();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const item = (

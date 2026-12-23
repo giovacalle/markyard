@@ -1,30 +1,11 @@
-import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
+import { node, pressSave, startServer } from "./test-app";
+import { waitForNoteView } from "./test-editor";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
+const server = startServer();
 
 function signedInWithRoot(nodes = [node("a-id", "alpha.md", "markdown")]) {
   server.use(
@@ -32,33 +13,6 @@ function signedInWithRoot(nodes = [node("a-id", "alpha.md", "markdown")]) {
     http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
     http.get("/api/folders/root-id/children", () => HttpResponse.json({ nodes })),
   );
-}
-
-function getEditorTextbox(region: HTMLElement): HTMLElement {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const shadow = host?.shadowRoot;
-  const textbox = shadow?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found inside shadow root");
-  }
-  return textbox;
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  await vi.waitFor(() => getEditorTextbox(region));
-  const view = EditorView.findFromDOM(getEditorTextbox(region));
-  if (!view) {
-    throw new Error("CodeMirror EditorView not found on textbox");
-  }
-  return view;
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
 }
 
 describe("dashboard shell, instant create, inline rename, and delete", () => {
@@ -123,7 +77,7 @@ describe("dashboard shell, instant create, inline rename, and delete", () => {
     expect(items[1]).toContain("zeta.md");
 
     // Can be edited and saved immediately via Cmd+S using the ETag returned by POST.
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ changes: { from: 0, to: 0, insert: "# Fresh ideas" } });
     });
@@ -255,7 +209,7 @@ describe("dashboard shell, instant create, inline rename, and delete", () => {
     // Click into the canvas to enter edit mode, type, and save.
     fireEvent.click(screen.getByTestId("editor-canvas"));
     const activeEditor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(activeEditor);
+    const view = await waitForNoteView(activeEditor);
     act(() => {
       view.dispatch({ changes: { from: 0, to: 0, insert: "Hello after rename" } });
     });

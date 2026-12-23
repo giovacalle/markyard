@@ -5,10 +5,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Editor, type EditorHandle } from "./components/Editor";
-import { resetViewPrefs } from "./viewPrefs";
 
 afterEach(() => {
-  resetViewPrefs();
   vi.restoreAllMocks();
 });
 

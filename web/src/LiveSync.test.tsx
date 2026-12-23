@@ -1,8 +1,6 @@
-import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
 import {
@@ -15,39 +13,19 @@ import {
   writeCachedSession,
 } from "./localCache";
 import { getOpenFileId } from "./openDocument";
-import { findNoteText } from "./test-editor";
+import { findNoteText, waitForNoteView } from "./test-editor";
 import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
+import { MODIFIED, contentResponse, node, pressSave, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
 beforeAll(async () => {
-  server.listen({ onUnhandledFrame: "error" });
   await preloadEditor();
 });
 
 afterEach(() => {
-  server.resetHandlers();
-  localStorage.clear();
-  history.replaceState(null, "", "/");
   vi.restoreAllMocks();
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: string, etag: string) {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
 
 function signedIn(nodes = [node("doc-1", "a.md", "markdown")]) {
   server.use(
@@ -88,31 +66,6 @@ function externalChange(fileId: string, name: string) {
     node: node(fileId, name, "markdown"),
     parentIds: ["root-id"],
   };
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  return vi.waitFor(() => {
-    const textbox = region
-      .querySelector('[data-testid="editor-host"]')
-      ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-    const view = textbox ? EditorView.findFromDOM(textbox) : null;
-    if (!view) {
-      throw new Error("CodeMirror EditorView not mounted");
-    }
-    return view;
-  });
-}
-
-async function enterEditor(): Promise<HTMLElement> {
-  return screen.findByRole("region", { name: "Editor" });
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
 }
 
 function openInspector(): HTMLElement {
@@ -333,8 +286,8 @@ describe("live Drive sync", () => {
     );
 
     render(<App />);
-    const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
     act(() => {
       view.dispatch({ changes: { from: 0, to: 5, insert: "my draft" } });
@@ -386,11 +339,16 @@ describe("live Drive sync", () => {
         ),
       );
       render(<App />);
-      const view = await getEditorView(await enterEditor());
+      const view = await waitForNoteView(await screen.findByRole("region", { name: "Editor" }));
       await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
-      const text = async () => (await getEditorView(await enterEditor())).state.doc.toString();
+      const text = async () =>
+        (
+          await waitForNoteView(await screen.findByRole("region", { name: "Editor" }))
+        ).state.doc.toString();
       const type = async (next: string) => {
-        const current = await getEditorView(await enterEditor());
+        const current = await waitForNoteView(
+          await screen.findByRole("region", { name: "Editor" }),
+        );
         act(() => {
           current.dispatch({ changes: { from: 0, to: current.state.doc.length, insert: next } });
         });
@@ -710,8 +668,8 @@ describe("Sync & offline inspector", () => {
     );
 
     render(<App />);
-    const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
     act(() => {
       view.dispatch({ changes: { from: 0, to: 5, insert: "edited" } });
@@ -746,7 +704,7 @@ describe("Sync & offline inspector", () => {
     await vi.waitFor(async () => {
       expect(await readPendingWrite("doc-1")).toBeUndefined();
       expect(await readCachedFile("doc-1")).toEqual({ text: "start", revision: '"r1"' });
-      expect((await getEditorView(editor)).state.doc.toString()).toBe("start");
+      expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
     });
     expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
   });

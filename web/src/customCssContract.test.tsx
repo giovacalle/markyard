@@ -6,8 +6,7 @@ import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { AttachmentsPanel } from "./components/AttachmentsView";
 import { Editor } from "./components/Editor";
@@ -16,6 +15,7 @@ import { TasksPanel } from "./components/TasksView";
 import { setCustomCss } from "./customCss";
 import { PkmContext, type PkmApi } from "./pkm";
 import type { VaultDocument } from "./vaultDocuments";
+import { startServer } from "./test-app";
 
 const DOCUMENTED_VARIABLES = [
   "--markyard-font-ui",
@@ -178,20 +178,10 @@ function findTextElement(container: Element, needle: string): HTMLElement {
   throw new Error(`Text "${needle}" not found inside ${container.className}`);
 }
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
   vi.restoreAllMocks();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const MODIFIED = "2026-11-26T10:00:00.000Z";

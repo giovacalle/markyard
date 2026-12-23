@@ -10,8 +10,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { useLayoutEffect } from "react";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { attachmentPreviewUrl } from "./attachmentRefs";
 import { App } from "./App";
@@ -19,10 +18,14 @@ import { findContentSnippet } from "./commandSearch";
 import { AttachmentsPanel } from "./components/AttachmentsView";
 import { FileActionsPopover } from "./components/FileActionsPopover";
 import { FileTree } from "./components/FileTree";
-import { clearLocalCache, writeCachedFile } from "./localCache";
+import { writeCachedFile } from "./localCache";
 import { usePluginTheme } from "./pluginThemeTokens";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
 import { childrenKey, knownFolders } from "./treeCache";
+import { nodesModifiedAt, startServer } from "./test-app";
+import { setOnline } from "./test-online";
+
+const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 
 // Each spy runs the real code; it counts the renders or reads of one row, card or note.
 vi.mock("./components/FileActionsPopover", async (importOriginal) => {
@@ -42,25 +45,11 @@ vi.mock("./treeCache", async (importOriginal) => {
   return { ...actual, knownFolders: vi.fn(actual.knownFolders) };
 });
 
-const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
+const server = startServer();
 beforeEach(() => vi.clearAllMocks());
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
   act(() => void window.dispatchEvent(new Event("online")));
-  server.resetHandlers();
-  resetSettings();
-  localStorage.clear();
-  history.replaceState(null, "", "/");
-  await clearLocalCache();
-});
-afterAll(() => server.close());
-
-const node = (id: string, name: string, kind: DriveNode["kind"]): DriveNode => ({
-  id,
-  name,
-  kind,
-  modifiedTime: "2026-11-01T10:00:00.000Z",
 });
 
 function vault(nodes: DriveNode[]) {
@@ -238,7 +227,7 @@ it("scans the cached notes once per palette keystroke without storage search", a
   fireEvent.change(input, { target: { value: "orchid" } });
   await within(palette).findByRole("option", { name: /a\.md/ });
 
-  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  setOnline(false);
   act(() => void window.dispatchEvent(new Event("offline")));
   fireEvent.change(input, { target: { value: "orchi" } });
   const scans = () =>

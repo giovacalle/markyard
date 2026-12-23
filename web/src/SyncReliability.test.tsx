@@ -1,8 +1,6 @@
-import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { ApiError } from "./api";
 import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
@@ -16,38 +14,19 @@ import {
   writeCachedSession,
 } from "./localCache";
 import { retryDelayMs } from "./syncQueue";
-import { findNoteHeading } from "./test-editor";
+import { enterEditor, findNoteHeading, waitForNoteView } from "./test-editor";
+import { contentResponse, deferred, node, pressSave, startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 
 beforeAll(async () => {
-  server.listen({ onUnhandledFrame: "error" });
   await preloadEditor();
 });
 
 afterEach(() => {
   vi.useRealTimers();
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: BodyInit, etag: string) {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
 
 function signedIn() {
   server.use(
@@ -59,43 +38,8 @@ function signedIn() {
   );
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  return vi.waitFor(() => {
-    const textbox = region
-      .querySelector('[data-testid="editor-host"]')
-      ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-    const view = textbox ? EditorView.findFromDOM(textbox) : null;
-    if (!view) {
-      throw new Error("CodeMirror EditorView not mounted");
-    }
-    return view;
-  });
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
-
-async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Editor" });
-  fireEvent.click(await within(preview).findByTestId("editor-canvas"));
-  return screen.findByRole("region", { name: "Editor" });
-}
-
 async function replaceText(region: HTMLElement, from: string, to: string) {
-  const view = await getEditorView(region);
+  const view = await waitForNoteView(region);
   await vi.waitFor(() => expect(view.state.doc.toString()).toBe(from));
   act(() => {
     view.dispatch({ changes: { from: 0, to: from.length, insert: to } });
@@ -541,7 +485,7 @@ describe("sync reliability", () => {
     await writeCachedFolder("sub-1", [node("deep-note", "deep.md", "markdown")]);
     await upsertPendingWrite("deep-note", "pending edit", '"etag-1"', "base");
 
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     server.use(
       http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
       http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
@@ -641,7 +585,7 @@ describe("sync reliability", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("Intro\n"));
     act(() => {
       view.dispatch({ selection: { anchor: 6 } });

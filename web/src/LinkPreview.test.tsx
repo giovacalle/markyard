@@ -1,26 +1,18 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { ExternalLink } from "./components/LinkPreview";
 import { renderNote } from "./test-note";
+import { startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 const requested: string[] = [];
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
 afterEach(() => {
-  server.resetHandlers();
   requested.length = 0;
   vi.restoreAllMocks();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const RICH = {
@@ -244,7 +236,7 @@ describe("bare URL bookmark card", () => {
   });
 
   it("does not fetch while offline", async () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setOnline(false);
     serve(() => HttpResponse.json(RICH));
     const note = await renderLinks("https://c.test/");
     await new Promise((resolve) => setTimeout(resolve, 50));

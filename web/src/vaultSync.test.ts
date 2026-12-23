@@ -1,16 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, delay, http } from "msw";
-import { setupServer } from "msw/node";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode, VaultIndex } from "./api";
 import {
   readCachedFile,
@@ -32,16 +22,14 @@ import {
   VAULT_SYNC_MIN_INTERVAL_MS,
   VaultSync,
 } from "./vaultSync";
+import { startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 beforeEach(() => writeCachedSession("owner@example.com"));
 afterEach(() => {
-  server.resetHandlers();
   localStorage.removeItem(VAULT_PIN_STORAGE_KEY);
 });
-afterAll(() => server.close());
 
 const OLD = "2020-01-01T00:00:00.000Z";
 const FUTURE = "2999-01-01T00:00:00.000Z";

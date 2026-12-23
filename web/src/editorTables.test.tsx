@@ -17,10 +17,8 @@ import {
   tableDeleteForward,
 } from "./editorTables";
 import { type PkmApi, PkmContext } from "./pkm";
-import { resetSettings } from "./settings";
 
 afterEach(() => {
-  resetSettings();
   vi.restoreAllMocks();
 });
 

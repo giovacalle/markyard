@@ -1,7 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import {
   clearLocalCache,
@@ -25,27 +24,15 @@ import { isLocalId } from "./localIds";
 import { OpsQueue } from "./opsQueue";
 import { SyncQueue } from "./syncQueue";
 import { childrenKey } from "./treeCache";
+import { startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  setOnline(true);
 });
-
-afterAll(() => {
-  server.close();
-});
-
-function setOnline(online: boolean): void {
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: online });
-}
 
 function makeNode(id: string, name: string, kind: DriveNode["kind"]): DriveNode {
   return { id, name, kind, modifiedTime: "2026-11-23T10:00:00.000Z" };

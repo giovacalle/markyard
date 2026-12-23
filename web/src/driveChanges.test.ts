@@ -1,17 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
-import type { DriveNode } from "./api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { DriveChanges, MAX_RECENT_CHANGES } from "./driveChanges";
 import {
   readChangesState,
@@ -22,24 +11,16 @@ import {
 import * as localCache from "./localCache";
 import { clearSelfWrites, markSelfWrite } from "./selfWrites";
 import { childrenKey } from "./treeCache";
+import { MODIFIED, node, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
   vi.restoreAllMocks();
-  server.resetHandlers();
   clearSelfWrites();
 });
-afterAll(() => server.close());
 // Changes state is scoped to the signed-in account.
 beforeEach(() => writeCachedSession("owner@example.com"));
-
-const T0 = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: DriveNode["kind"] = "markdown"): DriveNode {
-  return { id, name, kind, modifiedTime: T0 };
-}
 
 function change(fileId: string, parentIds: string[], extra: Record<string, unknown> = {}) {
   return {
@@ -297,16 +278,16 @@ describe("DriveChanges", () => {
   it("points a renamed note's entry at its new id before the stored list is loaded", async () => {
     await updateChangesState({
       recent: [
-        { id: "a", name: "a.md", parentId: "root", time: T0 },
-        { id: "b", name: "b.md", parentId: "sub", time: T0 },
+        { id: "a", name: "a.md", parentId: "root", time: MODIFIED },
+        { id: "b", name: "b.md", parentId: "sub", time: MODIFIED },
       ],
     });
     const changes = new DriveChanges(seededClient());
     await changes.renameNote("a", { id: "a2", name: "renamed.md" });
     await changes.renameNote("missing", { id: "c", name: "c.md" });
     const expected = [
-      { id: "a2", name: "renamed.md", parentId: "root", time: T0 },
-      { id: "b", name: "b.md", parentId: "sub", time: T0 },
+      { id: "a2", name: "renamed.md", parentId: "root", time: MODIFIED },
+      { id: "b", name: "b.md", parentId: "sub", time: MODIFIED },
     ];
     expect(changes.getSnapshot().recent).toEqual(expected);
     expect((await readChangesState())?.recent).toEqual(expected);
@@ -315,13 +296,13 @@ describe("DriveChanges", () => {
   it("drops a stale entry that already holds a renamed note's new id", async () => {
     await updateChangesState({
       recent: [
-        { id: "a", name: "a.md", parentId: "root", time: T0 },
-        { id: "b", name: "b.md", parentId: "root", time: T0 },
+        { id: "a", name: "a.md", parentId: "root", time: MODIFIED },
+        { id: "b", name: "b.md", parentId: "root", time: MODIFIED },
       ],
     });
     const changes = new DriveChanges(seededClient());
     await changes.renameNote("a", { id: "b", name: "b.md" });
-    const expected = [{ id: "b", name: "b.md", parentId: "root", time: T0 }];
+    const expected = [{ id: "b", name: "b.md", parentId: "root", time: MODIFIED }];
     expect(changes.getSnapshot().recent).toEqual(expected);
     expect((await readChangesState())?.recent).toEqual(expected);
   });

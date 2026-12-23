@@ -1,7 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { ApiError } from "./api";
 import {
   deleteCachedRemoteFile,
@@ -16,42 +15,12 @@ import {
 import { MAX_PARALLEL_UPLOADS, SyncQueue, UPLOAD_SLOT_MS } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 import { readTemplates } from "./vaultDocuments";
+import { contentResponse, deferred, nodesModifiedAt, startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-23T10:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function contentResponse(body: string, etag: string) {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
+const node = nodesModifiedAt("2026-11-23T10:00:00.000Z");
 
 function makeQueue() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -360,7 +329,7 @@ describe("SyncQueue unit tests", () => {
 
   it("reverts db.files and React Query on discardFile (and deletes when baseText is missing)", async () => {
     const { queryClient, queue } = makeQueue();
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
 
     queue.enqueueSave("doc-1", "unsynced edit", '"etag-1"', "original text");
     await vi.waitFor(async () =>
@@ -590,7 +559,7 @@ describe("SyncQueue unit tests", () => {
     });
 
     // Go offline: second read uses IndexedDB cache without hitting the network.
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     const second = await readTemplates(queryClient);
     expect(second).toEqual([{ id: "tpl-1", name: "Daily.md", text: "# {{date}}\n" }]);
     expect(fetches).toBe(1);
@@ -672,12 +641,12 @@ describe("SyncQueue unit tests", () => {
     it("settles with pending when offline and error (keeping outbox) on server failure", async () => {
       const { queue } = makeQueue();
 
-      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      setOnline(false);
       const offlineState = await queue.saveAndSettle("settle-off", "next", '"etag-1"', "orig");
       expect(offlineState).toEqual({ status: "pending" });
       expect(queue.hasPendingForFile("settle-off")).toBe(true);
 
-      Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+      setOnline(true);
       server.use(
         http.put("/api/files/settle-500/content", () =>
           HttpResponse.json({ code: "upstream", message: "Boom" }, { status: 500 }),

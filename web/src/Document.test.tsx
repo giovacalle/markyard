@@ -1,51 +1,25 @@
 import { EditorView } from "@codemirror/view";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor } from "./components/DocumentView";
 import { setNoteLocked } from "./lockedNotes";
-import { resetViewPrefs } from "./viewPrefs";
+import { contentResponse, nodesModifiedAt, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
 beforeAll(async () => {
-  server.listen({ onUnhandledFrame: "error" });
   await preloadEditor();
 });
 
-afterEach(() => {
-  server.resetHandlers();
-  resetViewPrefs();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-01T10:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
+const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 
 function signedInWithRoot(name = "Notes") {
   server.use(
     http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
     http.get("/api/root", () => HttpResponse.json(node("root-id", name, "folder"))),
   );
-}
-
-function contentResponse(body: BodyInit, etag = '"etag-1"') {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/octet-stream",
-      ETag: etag,
-    },
-  });
 }
 
 function findView(region: HTMLElement): EditorView | null {

@@ -1,46 +1,21 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import type { DriveNode } from "./api";
 import { isNoteLocked } from "./lockedNotes";
+import { node, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 const writeText = vi.fn((_text: string) => Promise.resolve());
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
 
 beforeEach(() => {
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 });
 
 afterEach(() => {
-  server.resetHandlers();
   writeText.mockClear();
   Reflect.deleteProperty(navigator, "clipboard");
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: DriveNode["kind"]): DriveNode {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
 
 function nestedDrive() {
   server.use(

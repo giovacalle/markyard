@@ -1,10 +1,8 @@
 import { forceParsing } from "@codemirror/language";
-import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { Editor } from "./components/Editor";
 import {
@@ -24,28 +22,16 @@ import {
 } from "./localCache";
 import { CLOUD_STATE_STAMP_KEY } from "./cloudStateStamp";
 import { useAttachmentRefs } from "./useAttachmentRefs";
-import { findNoteHeading, findNoteImage, findNoteImageFallback } from "./test-editor";
+import {
+  enterEditor,
+  findNoteHeading,
+  findNoteImage,
+  findNoteImageFallback,
+  waitForNoteView,
+} from "./test-editor";
+import { MODIFIED, node, startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
+const server = startServer();
 
 /**
  * Holds a handler's answer until the test releases it. Every held request gets its own `Response`
@@ -58,32 +44,6 @@ function gate() {
     release = resolve;
   });
   return { handler: async () => (await released)(), release };
-}
-
-function getEditorTextbox(region: HTMLElement): HTMLElement {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const shadow = host?.shadowRoot;
-  const textbox = shadow?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found inside shadow root");
-  }
-  return textbox;
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  await vi.waitFor(() => getEditorTextbox(region));
-  const view = EditorView.findFromDOM(getEditorTextbox(region));
-  if (!view) {
-    throw new Error("CodeMirror EditorView not found on textbox");
-  }
-  return view;
-}
-
-async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Editor" });
-  const canvas = await within(preview).findByTestId("editor-canvas");
-  fireEvent.click(canvas);
-  return screen.findByRole("region", { name: "Editor" });
 }
 
 describe("local IndexedDB read cache (Dexie)", () => {
@@ -199,7 +159,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ changes: { from: 0, to: "# Cached".length, insert: "# My unsaved edit" } });
     });
@@ -247,7 +207,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create a note" }));
 
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ changes: { from: 0, to: 0, insert: "# Saved locally too" } });
     });
@@ -809,7 +769,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
         );
 
         const editorBox = screen.getByTestId("offline-editor");
-        const view = await getEditorView(editorBox);
+        const view = await waitForNoteView(editorBox);
         let parsed = false;
         act(() => {
           parsed = forceParsing(view, view.state.doc.length, 5_000);
@@ -941,7 +901,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     );
 
     const editorBox = screen.getByTestId("embeds-editor");
-    await getEditorView(editorBox);
+    await waitForNoteView(editorBox);
     const shadow = editorBox.querySelector('[data-testid="editor-host"]')!.shadowRoot!;
     await vi.waitFor(() => {
       const imgs = [...shadow.querySelectorAll<HTMLImageElement>(".cm-image-preview img")];

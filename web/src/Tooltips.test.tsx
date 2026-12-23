@@ -1,35 +1,20 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { useState } from "react";
 import { App } from "./App";
 import { Editor } from "./components/Editor";
 import { DescriptionTooltip } from "./components/IconTooltip";
-import { resetSettings } from "./settings";
+import { nodesModifiedAt, startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
   vi.useRealTimers();
-  server.resetHandlers();
-  resetSettings();
 });
 
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-01T10:00:00.000Z";
+const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 const LONG_NAME = "A very long meeting note title that the sidebar cuts off.md";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
 
 function signedInWithRootNodes(nodes: ReturnType<typeof node>[]) {
   server.use(

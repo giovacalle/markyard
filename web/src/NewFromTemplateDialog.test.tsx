@@ -1,41 +1,22 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { ApiError, type DriveNode } from "./api";
 import { formatLocalDate } from "./commandSearch";
 import {
   NewFromTemplateDialog,
   type NewFromTemplateRequest,
 } from "./components/NewFromTemplateDialog";
-import { clearLocalCache } from "./localCache";
-import { resetSettings, updateSettings } from "./settings";
+import { updateSettings } from "./settings";
 import { childrenKey } from "./treeCache";
+import { nodesModifiedAt, startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(async () => {
-  server.resetHandlers();
-  resetSettings();
-  window.localStorage.clear();
-  await clearLocalCache();
-});
-
-afterAll(() => {
-  server.close();
-});
+const server = startServer();
 
 const MODIFIED = "2026-11-21T09:05:00.000Z";
+const node = nodesModifiedAt(MODIFIED);
 const ROOT: DriveNode = { id: "root-id", name: "Notes", kind: "folder", modifiedTime: MODIFIED };
-
-function node(id: string, name: string, kind: "folder" | "markdown" = "markdown"): DriveNode {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
 
 function makeQueryClient(rootChildren: DriveNode[]) {
   const client = new QueryClient({

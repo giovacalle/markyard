@@ -1,6 +1,6 @@
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import { act } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { vi } from "vite-plus/test";
 import { preloadEditor } from "./components/DocumentView";
 
@@ -17,6 +17,35 @@ export function findNoteView(region: ParentNode): EditorView | null {
     .querySelector('[data-testid="editor-host"]')
     ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
   return textbox ? EditorView.findFromDOM(textbox) : null;
+}
+
+/** The note editor's `EditorView` inside `region`, which must be mounted. */
+export function getNoteView(region: ParentNode): EditorView {
+  const view = findNoteView(region);
+  if (!view) throw new Error("note editor not mounted");
+  return view;
+}
+
+/** The mounted `EditorView` of any editor, with the shadow root it is in. */
+export function getShadowView(host: HTMLElement): { shadow: ShadowRoot; view: EditorView } {
+  const shadow = host.shadowRoot;
+  if (!shadow) throw new Error("Missing shadow root");
+  const textbox = shadow.querySelector<HTMLElement>('[role="textbox"]');
+  const view = textbox ? EditorView.findFromDOM(textbox) : null;
+  if (!view) throw new Error("Missing EditorView");
+  return { shadow, view };
+}
+
+/** The text of each line the editor draws. */
+export function lineTexts(view: EditorView): string[] {
+  return Array.from(view.contentDOM.querySelectorAll(".cm-line"), (line) => line.textContent ?? "");
+}
+
+/** Clicks into the note the app has open and returns the region of its editor. */
+export async function enterEditor(): Promise<HTMLElement> {
+  const region = await screen.findByRole("region", { name: "Editor" });
+  fireEvent.click(await within(region).findByTestId("editor-canvas"));
+  return screen.findByRole("region", { name: "Editor" });
 }
 
 /** Waits for the note editor inside `region` to mount. */

@@ -13,6 +13,7 @@ import {
   selectionTouches,
 } from "./concealMarkup";
 import { matchCodeLanguage } from "./editorCodeLanguages";
+import { lineTexts } from "./test-editor";
 
 let activeViews: EditorView[] = [];
 
@@ -49,12 +50,6 @@ function mountView(
   ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
   view.dispatch({});
   return view;
-}
-
-function lineTexts(view: EditorView): string[] {
-  return Array.from(view.contentDOM.querySelectorAll(".cm-line")).map(
-    (line) => line.textContent ?? "",
-  );
 }
 
 describe("concealMarkup", () => {

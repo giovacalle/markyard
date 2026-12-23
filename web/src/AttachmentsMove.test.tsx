@@ -1,12 +1,9 @@
-import { onlineManager } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { dismissAttachmentsMoveNotices } from "./components/MoveAttachmentsDialog";
 import {
-  clearLocalCache,
   enqueueOrCoalesceOp,
   readAllPendingOps,
   writeCachedFolder,
@@ -14,43 +11,17 @@ import {
   writeCachedSession,
 } from "./localCache";
 import { getSettings, updateSettings } from "./settings";
+import { nodesModifiedAt, startServer } from "./test-app";
+import { changeConnection } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(async () => {
+afterEach(() => {
   dismissAttachmentsMoveNotices();
-  cleanup();
-  server.resetHandlers();
   vi.restoreAllMocks();
-  localStorage.clear();
-  history.replaceState(null, "", "/");
-  setOnline(true);
-  await clearLocalCache();
 });
 
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-12-01T12:00:00.000Z";
-
-type Kind = "folder" | "markdown" | "other";
-
-function node(id: string, name: string, kind: Kind) {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function setOnline(value: boolean) {
-  Object.defineProperty(navigator, "onLine", { configurable: true, value });
-  act(() => {
-    onlineManager.setOnline(value);
-    window.dispatchEvent(new Event(value ? "online" : "offline"));
-  });
-}
+const node = nodesModifiedAt("2026-12-01T12:00:00.000Z");
 
 type Node = ReturnType<typeof node>;
 
@@ -561,7 +532,7 @@ describe("moving attachments when the Attachments path changes", () => {
     fireEvent.click(screen.getByText("Media"));
     await vi.waitFor(() => expect(listed).toEqual(expect.arrayContaining(["att", "media"])));
 
-    setOnline(false);
+    changeConnection(false);
     const settings = await openVaultSettings();
     await changeAttachmentsPath(settings, "Media");
     fireEvent.click(within(await moveDialog()).getByRole("button", { name: "Move" }));
@@ -614,7 +585,7 @@ describe("moving attachments when the Attachments path changes", () => {
       att: IMAGES,
       media: [],
     });
-    setOnline(true);
+    changeConnection(true);
     await vi.waitFor(() =>
       expect(replay).toEqual(["move:img-1:media", "move:img-2:media", "trash:att"]),
     );
@@ -624,7 +595,7 @@ describe("moving attachments when the Attachments path changes", () => {
     // Queueing through the UI is covered by "queues the move offline"; start from its result
     // after a reload, offline.
     await seedQueuedAttachmentsMove();
-    setOnline(false);
+    changeConnection(false);
     server.use(
       http.get("/api/session", () => HttpResponse.error()),
       http.get("/api/root", () => HttpResponse.error()),
@@ -645,7 +616,7 @@ describe("moving attachments when the Attachments path changes", () => {
       },
       { failMove: new Set(["img-2"]) },
     );
-    setOnline(true);
+    changeConnection(true);
     // The trash step checks Drive at replay time, finds dog.jpg still there and stands down:
     // the folder comes back in the tree and a notice says why it was kept.
     expect(

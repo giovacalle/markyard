@@ -1,6 +1,5 @@
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import {
   ApiError,
   AttachmentError,
@@ -11,21 +10,10 @@ import {
   NotUtf8Error,
   uploadAttachment,
 } from "./api";
+import { startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  Reflect.deleteProperty(navigator, "onLine");
-});
-
-afterAll(() => {
-  server.close();
-});
+const server = startServer();
 
 function png(size = 8, name = "shot.png"): File {
   return new File([new Uint8Array(size)], name, { type: "image/png" });
@@ -76,7 +64,7 @@ describe("uploadAttachment", () => {
     const huge = new Blob([new Uint8Array(MAX_ATTACHMENT_BYTES + 1)], { type: "image/jpeg" });
     await expect(uploadAttachment(huge, "big.jpg")).rejects.toMatchObject({ reason: "too_large" });
 
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     await expect(uploadAttachment(png())).rejects.toBeInstanceOf(AttachmentError);
     await expect(uploadAttachment(png())).rejects.toMatchObject({ reason: "offline" });
   });

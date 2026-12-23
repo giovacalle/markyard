@@ -10,6 +10,7 @@ import { editorCallouts } from "./editorCallouts";
 import { matchCodeLanguage } from "./editorCodeLanguages";
 import { livePreview } from "./livePreview";
 import { CALLOUT_LABELS, parseCalloutMarker } from "./remarkCallouts";
+import { lineTexts } from "./test-editor";
 
 let activeViews: EditorView[] = [];
 
@@ -51,10 +52,6 @@ function mountView(
 
 function lineElements(view: EditorView): HTMLElement[] {
   return Array.from(view.contentDOM.querySelectorAll<HTMLElement>(".cm-line"));
-}
-
-function lineTexts(view: EditorView): string[] {
-  return lineElements(view).map((line) => line.textContent ?? "");
 }
 
 describe("parseCalloutMarker", () => {

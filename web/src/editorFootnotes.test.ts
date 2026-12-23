@@ -11,6 +11,7 @@ import { matchCodeLanguage } from "./editorCodeLanguages";
 import { editorFootnotes, footnoteDecorations, footnoteIndexField } from "./editorFootnotes";
 import { editorLinks } from "./editorLinks";
 import { livePreview } from "./livePreview";
+import { lineTexts } from "./test-editor";
 
 let activeViews: EditorView[] = [];
 
@@ -53,10 +54,6 @@ function mountView(
 
 function lineElements(view: EditorView): HTMLElement[] {
   return Array.from(view.contentDOM.querySelectorAll<HTMLElement>(".cm-line"));
-}
-
-function lineTexts(view: EditorView): string[] {
-  return lineElements(view).map((line) => line.textContent ?? "");
 }
 
 function refMarkers(view: EditorView): HTMLElement[] {

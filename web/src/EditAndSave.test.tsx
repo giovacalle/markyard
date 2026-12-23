@@ -4,34 +4,23 @@ import { getChunks, rejectChunk } from "@codemirror/merge";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { clearLocalCache } from "./localCache";
 import { setNoteLocked } from "./lockedNotes";
 import { resetViewPrefs, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
-import { findNoteHeading, findNoteView } from "./test-editor";
+import {
+  enterEditor,
+  findNoteHeading,
+  findNoteView,
+  getNoteView,
+  waitForNoteView,
+} from "./test-editor";
+import { contentResponse, nodesModifiedAt, pressSave, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-01T10:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown" | "other") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
+const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 
 function signedInWithRoot(nodes = [node("doc-id", "a.md", "markdown")]) {
   server.use(
@@ -41,53 +30,8 @@ function signedInWithRoot(nodes = [node("doc-id", "a.md", "markdown")]) {
   );
 }
 
-function contentResponse(body: BodyInit, etag = '"etag-1"') {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/octet-stream",
-      ETag: etag,
-    },
-  });
-}
-
-function getEditorTextbox(region: HTMLElement): HTMLElement {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const shadow = host?.shadowRoot;
-  const textbox = shadow?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found inside shadow root");
-  }
-  return textbox;
-}
-
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  await vi.waitFor(() => getEditorTextbox(region));
-  const textbox = getEditorTextbox(region);
-  const view = EditorView.findFromDOM(textbox);
-  if (!view) {
-    throw new Error("CodeMirror EditorView not found on textbox");
-  }
-  return view;
-}
-
 function utf8Bytes(text: string): number[] {
   return Array.from(new TextEncoder().encode(text));
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
-}
-
-async function enterEditor(): Promise<HTMLElement> {
-  const preview = await screen.findByRole("region", { name: "Editor" });
-  const canvas = await within(preview).findByTestId("editor-canvas");
-  fireEvent.click(canvas);
-  return screen.findByRole("region", { name: "Editor" });
 }
 
 describe("edit and save", () => {
@@ -121,7 +65,7 @@ describe("edit and save", () => {
     render(<App />);
 
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     const docText = view.state.doc.toString();
     const from = docText.indexOf("old line");
@@ -165,7 +109,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
       // Off the task line, so the checkbox widget replaces the `[ ]` source.
@@ -213,7 +157,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
       view.dispatch({});
@@ -279,7 +223,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     expect(view.dom.querySelector(".cm-placeholder")).toHaveTextContent(
       "Click anywhere to start writing…",
     );
@@ -297,7 +241,7 @@ describe("edit and save", () => {
     render(<App />);
 
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     const toolbar = await within(editor).findByRole("toolbar", { name: "Markdown formatting" });
 
     // The toolbar is the note header's second row, not part of the scroll area.
@@ -350,7 +294,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    await getEditorView(editor);
+    await waitForNoteView(editor);
     expect(
       await within(editor).findByRole("toolbar", { name: "Markdown formatting" }),
     ).toBeInTheDocument();
@@ -394,7 +338,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    await getEditorView(editor);
+    await waitForNoteView(editor);
 
     // Clean Ctrl+S prevents default and sends no PUT.
     const cleanEvent = new KeyboardEvent("keydown", {
@@ -407,7 +351,7 @@ describe("edit and save", () => {
     expect(cleanEvent.defaultPrevented).toBe(true);
     expect(puts).toHaveLength(0);
 
-    const textbox = getEditorTextbox(editor);
+    const textbox = getNoteView(editor).contentDOM;
     const view = EditorView.findFromDOM(textbox)!;
 
     act(() => {
@@ -469,7 +413,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     act(() => {
       view.dispatch({ changes: { from: 0, to: 2, insert: "v2" } });
@@ -533,7 +477,7 @@ describe("edit and save", () => {
 
       const { unmount } = render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
 
       act(() => {
         c.action(view);
@@ -582,7 +526,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "initial".length, insert: "local edit" } });
       });
@@ -612,14 +556,14 @@ describe("edit and save", () => {
       fireEvent.click(reloadButton);
       expect(confirmSpy).toHaveBeenCalledTimes(2);
       await vi.waitFor(async () =>
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("remote"),
+        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("remote"),
       );
       expect(getCalls).toBe(3);
       expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
       expect(within(editor).getByRole("status")).toHaveTextContent("");
       expect(document.activeElement).not.toBe(document.body);
 
-      const reloadedView = await getEditorView(editor);
+      const reloadedView = await waitForNoteView(editor);
       expect(reloadedView.state.doc.toString()).toBe("remote");
 
       act(() => {
@@ -658,7 +602,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ changes: { from: 0, to: 4, insert: "LINE" } });
     });
@@ -696,7 +640,7 @@ describe("edit and save", () => {
     expect(puts[1]).toEqual({ ifMatch: '"etag-9"', body: "LINE one\r\nline 2 (drive)\r\n" });
     await vi.waitFor(() => expect(within(editor).queryByRole("alert")).not.toBeInTheDocument());
     expect(within(editor).queryByRole("region", { name: "Compare and merge" })).toBeNull();
-    expect((await getEditorView(editor)).state.doc.toString()).toBe("LINE one\nline 2 (drive)\n");
+    expect((await waitForNoteView(editor)).state.doc.toString()).toBe("LINE one\nline 2 (drive)\n");
   });
 
   it("falls back to Reload when the Drive version cannot be fetched for comparison", async () => {
@@ -719,7 +663,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ changes: { from: 0, insert: "x" } });
     });
@@ -761,7 +705,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "initial".length, insert: "mine" } });
       });
@@ -777,7 +721,7 @@ describe("edit and save", () => {
 
       fireEvent.click(within(editor).getByRole("button", { name: "Reload the remote version" }));
       await vi.waitFor(async () =>
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("remote ok"),
+        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("remote ok"),
       );
       expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
     } finally {
@@ -826,9 +770,9 @@ describe("edit and save", () => {
       const { unmount } = render(<App />);
       const editor = await enterEditor();
       await vi.waitFor(async () => {
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("start");
+        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
       });
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "start".length, insert: `edited-${c.label}` } });
       });
@@ -881,9 +825,9 @@ describe("edit and save", () => {
       const { unmount } = render(<App />);
       const editor = await enterEditor();
       await vi.waitFor(async () => {
-        expect((await getEditorView(editor)).state.doc.toString()).toBe("start");
+        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
       });
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "start".length, insert: "kept text" } });
       });
@@ -917,7 +861,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
 
     // Oversized edit hits 413; pressing Cmd+S without changing text does not resend it.
@@ -963,7 +907,7 @@ describe("edit and save", () => {
 
       fireEvent.click(oneItem);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "# One".length, insert: "# One edited" } });
       });
@@ -1003,7 +947,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "# One".length, insert: "# Dirty" } });
       });
@@ -1062,7 +1006,7 @@ describe("edit and save", () => {
     try {
       render(<App />);
       const editor = await enterEditor();
-      const view = await getEditorView(editor);
+      const view = await waitForNoteView(editor);
       act(() => {
         view.dispatch({ changes: { from: 0, to: "# One".length, insert: "# One dirty" } });
       });
@@ -1093,7 +1037,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     act(() => {
       view.dispatch({ changes: { from: 0, to: "clean".length, insert: "dirty" } });
@@ -1121,7 +1065,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({ selection: { anchor: 0 } });
       view.contentDOM.blur();
@@ -1144,7 +1088,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     const canvas = within(editor).getByTestId("editor-canvas");
     fireEvent.mouseDown(canvas, { button: 0 });
     fireEvent.click(canvas, { button: 0 });
@@ -1181,7 +1125,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
     act(() => {
       view.dispatch({
         changes: { from: 0, to: "original text".length, insert: "unsaved precious draft" },
@@ -1226,7 +1170,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    await getEditorView(editor);
+    await waitForNoteView(editor);
 
     const host = editor.querySelector('[data-testid="editor-host"]');
     const shadow = host?.shadowRoot;
@@ -1293,7 +1237,7 @@ describe("edit and save", () => {
 
     render(<App />);
     const editor = await enterEditor();
-    const view = await getEditorView(editor);
+    const view = await waitForNoteView(editor);
 
     // Opening alone triggers zero PUTs.
     expect(puts).toEqual([]);

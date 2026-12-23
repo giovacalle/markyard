@@ -1,7 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import type { VaultIndex } from "./api";
 import { ATTACHMENTS_QUERY_KEY } from "./components/AttachmentDialogs";
 import {
@@ -19,30 +18,12 @@ import {
 import { registerOpenDocument } from "./openDocument";
 import { SyncQueue } from "./syncQueue";
 import { VAULT_INDEX_KEY } from "./treeCache";
+import { contentResponse, startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
-});
-
-afterAll(() => {
-  server.close();
-});
+const server = startServer();
 
 const T = "2026-11-20T10:00:00.000Z";
-
-function contentResponse(body: string, etag: string) {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
 
 function makeHarness() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -294,10 +275,10 @@ describe("linkMaintenance", () => {
     };
 
     // Put n-pending into pending state offline, then go back online.
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     syncQueue.enqueueSave("n-pending", "unsaved", '"e0"', "orig");
     await new Promise((r) => setTimeout(r, 10));
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    setOnline(true);
 
     const unregisterOpen = registerOpenDocument("n-open", {
       getText: () => "![a](/api/files/img-1/blob)",

@@ -9,6 +9,7 @@ import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { QueryBlock } from "./components/QueryBlock";
 import { renderNote } from "./test-note";
 import { childrenKey } from "./treeCache";
+import { setOnline } from "./test-online";
 
 const buildVaultDocumentsSpy = vi.hoisted(() => vi.fn());
 vi.mock("./vaultDocuments", async (importOriginal) => {
@@ -1258,7 +1259,7 @@ describe("Query board in the note", () => {
     it("queues the move offline and shows it on the board at once", async () => {
       const { enqueueSave, syncQueue, note } = await renderBoard(QUERY, { onRewriteNote: vi.fn() });
       enqueueSave.mockRestore();
-      Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+      setOnline(false);
       try {
         const board = await note.findByRole("region", { name: "Query board" });
         await moveVia(board, "Ship", "review");
@@ -1276,7 +1277,7 @@ describe("Query board in the note", () => {
           }),
         );
       } finally {
-        Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+        setOnline(true);
         syncQueue.dispose();
       }
     });

@@ -1,7 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { ApiError, type DriveNode, type VaultIndex } from "./api";
 import { readLocalCloudState } from "./cloudState";
 import { getRecentFileIds, recordRecentFile } from "./commandSearch";
@@ -51,41 +50,15 @@ import {
 } from "./treeExpanded";
 import { readTemplates } from "./vaultDocuments";
 import { VaultSync } from "./vaultSync";
+import { deferred, startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(() => {
-  server.resetHandlers();
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
-  window.history.replaceState(null, "", "/");
-});
-
-afterAll(() => {
-  server.close();
-});
+const server = startServer();
 
 const MODIFIED = "2026-11-23T10:00:00.000Z";
 
 function makeNode(id: string, name: string, kind: "folder" | "markdown" | "other"): DriveNode {
   return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function setOnline(online: boolean): void {
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: online });
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 function makeHarness(callbacks?: {

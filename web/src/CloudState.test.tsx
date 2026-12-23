@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
 import {
   afterAll,
   afterEach,
@@ -20,8 +19,9 @@ import { isNoteLocked } from "./lockedNotes";
 import { getSettings, updateSettings } from "./settings";
 import { getViewPrefs, setViewPref } from "./viewPrefs";
 import { findNoteHeading } from "./test-editor";
+import { contentResponse, node, startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
 const puts: { state: CloudUserState; updatedAt: number }[] = [];
 let fetchSpy: MockInstance<typeof fetch>;
@@ -44,7 +44,6 @@ async function advancePastPushDelay(extraMs = 0) {
 }
 
 beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
   fetchSpy = vi.spyOn(globalThis, "fetch");
 });
 
@@ -56,28 +55,13 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
   fetchSpy.mockClear();
   puts.length = 0;
 });
 
 afterAll(() => {
   fetchSpy.mockRestore();
-  server.close();
 });
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function markdown(text: string, etag: string) {
-  return new HttpResponse(text, {
-    headers: { "Content-Type": "application/octet-stream", ETag: `"${etag}"` },
-  });
-}
 
 function vault(session: { cloudSync?: boolean }) {
   server.use(
@@ -91,8 +75,8 @@ function vault(session: { cloudSync?: boolean }) {
     http.get("/api/folders/work-id/children", () =>
       HttpResponse.json({ nodes: [node("doc-2", "b.md", "markdown")] }),
     ),
-    http.get("/api/files/doc-1/content", () => markdown("# Alpha", "e1")),
-    http.get("/api/files/doc-2/content", () => markdown("# Beta", "e2")),
+    http.get("/api/files/doc-1/content", () => contentResponse("# Alpha", '"e1"')),
+    http.get("/api/files/doc-2/content", () => contentResponse("# Beta", '"e2"')),
   );
 }
 

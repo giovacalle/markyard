@@ -1,23 +1,14 @@
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import { ApiError, deleteFolder, moveFolder, renameFolder, type DriveNode } from "./api";
 import { getFolderProgressSnapshot, resetFolderProgress } from "./folderProgress";
 import { moveErrorMessage } from "./moveItem";
+import { startServer } from "./test-app";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
   resetFolderProgress();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 describe("batched folder operations in api.ts", () => {

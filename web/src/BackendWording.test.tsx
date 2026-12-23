@@ -1,50 +1,30 @@
 // UI copy follows the vault backend (#163): Drive deployments keep naming Google Drive, an S3
 // deployment says "storage", and the sign-in screen (shown before the backend is known) names none.
 
-import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { preloadEditor } from "./components/DocumentView";
 import { dismissAttachmentsMoveNotices } from "./components/MoveAttachmentsDialog";
 import { updateChangesState, writeCachedSession } from "./localCache";
+import { MODIFIED, contentResponse, node, pressSave, startServer } from "./test-app";
+import { waitForNoteView } from "./test-editor";
 
-const server = setupServer();
+const server = startServer();
 
 beforeAll(async () => {
-  server.listen({ onUnhandledFrame: "error" });
   await preloadEditor();
 });
 
 afterEach(() => {
   dismissAttachmentsMoveNotices();
-  server.resetHandlers();
-  localStorage.clear();
-  history.replaceState(null, "", "/");
   vi.restoreAllMocks();
 });
 
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
 const LATER = "2026-11-20T12:05:00.000Z";
 
 type Backend = "drive" | "s3";
-
-function node(id: string, name: string, kind: "folder" | "markdown", modifiedTime = MODIFIED) {
-  return { id, name, kind, modifiedTime };
-}
-
-function contentResponse(body: string, etag: string) {
-  return new HttpResponse(body, {
-    status: 200,
-    headers: { "Content-Type": "application/octet-stream", ETag: etag },
-  });
-}
 
 const S3_CAPABILITIES = {
   revisions: false,
@@ -122,37 +102,16 @@ async function signedIn(backend: Backend): Promise<Vault> {
   return { touch, polls: () => (backend === "s3" ? snapshots : poll) };
 }
 
-async function getEditorView(region: HTMLElement): Promise<EditorView> {
-  return vi.waitFor(() => {
-    const textbox = region
-      .querySelector('[data-testid="editor-host"]')
-      ?.shadowRoot?.querySelector<HTMLElement>('[role="textbox"][aria-label="Note text"]');
-    const view = textbox ? EditorView.findFromDOM(textbox) : null;
-    if (!view) {
-      throw new Error("CodeMirror EditorView not mounted");
-    }
-    return view;
-  });
-}
-
 async function editNote(text: string): Promise<HTMLElement> {
   const preview = await screen.findByRole("region", { name: "Editor" });
   fireEvent.click(await within(preview).findByTestId("editor-canvas"));
   const editor = await screen.findByRole("region", { name: "Editor" });
-  const view = await getEditorView(editor);
+  const view = await waitForNoteView(editor);
   await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
   act(() => {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
   });
   return editor;
-}
-
-function pressSave() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
 }
 
 function focusWindow() {

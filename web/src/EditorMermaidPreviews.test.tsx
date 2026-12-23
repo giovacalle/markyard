@@ -1,9 +1,9 @@
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Editor } from "./components/Editor";
+import { getShadowView } from "./test-editor";
 
 const lazyModules = vi.hoisted(() => ({ mermaid: 0 }));
 const renderMermaidInto = vi.hoisted(() =>
@@ -21,15 +21,6 @@ afterEach(() => {
   renderMermaidInto.mockClear();
   vi.restoreAllMocks();
 });
-
-function getShadowView(host: HTMLElement): { shadow: ShadowRoot; view: EditorView } {
-  const shadow = host.shadowRoot;
-  if (!shadow) throw new Error("Missing shadow root");
-  const textbox = shadow.querySelector<HTMLElement>('[role="textbox"]');
-  const view = textbox ? EditorView.findFromDOM(textbox) : null;
-  if (!view) throw new Error("Missing EditorView");
-  return { shadow, view };
-}
 
 describe("Editor inline Mermaid previews", () => {
   it("does not load Mermaid for notes without a mermaid fence", async () => {

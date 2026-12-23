@@ -1,8 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { writeCachedFile, writeCachedSession } from "./localCache";
 import {
   OpsQueue,
@@ -13,17 +12,16 @@ import {
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 import { useVaultPinned, VAULT_PIN_STORAGE_KEY, VaultSync, VaultSyncContext } from "./vaultSync";
+import { startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 beforeEach(() => writeCachedSession("owner@example.com"));
 afterEach(() => {
-  server.resetHandlers();
   localStorage.removeItem(VAULT_PIN_STORAGE_KEY);
   vi.restoreAllMocks();
 });
-afterAll(() => server.close());
 
 it("renders with the pending count only when the number changes", async () => {
   await writeCachedFile("a", "old", '"r1"');
@@ -80,7 +78,7 @@ it("renders with the pending count only when the number changes", async () => {
 });
 
 it("counts a queued operation, and does not render when it only changes", async () => {
-  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  setOnline(false);
   const queryClient = new QueryClient();
   queryClient.setQueryData(childrenKey("root"), []);
   const syncQueue = new SyncQueue(queryClient);

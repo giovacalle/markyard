@@ -20,6 +20,7 @@ import {
   setUserPluginCatalogForTests,
   subscribeOpenPluginSettings,
 } from "./userPlugins";
+import { setOnline } from "./test-online";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -174,7 +175,6 @@ const originalInnerHeight = window.innerHeight;
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  history.replaceState(null, "", "/");
   document.documentElement.style.removeProperty("--markyard-accent");
   document.documentElement.style.removeProperty("--ui-primary");
   Object.defineProperty(window, "innerHeight", {
@@ -338,7 +338,7 @@ describe("UserPluginBlock in the note", () => {
   });
 
   it("offline: mounts the versioned sandbox iframe and renders when the cached sandbox posts ready", async () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setOnline(false);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
@@ -357,7 +357,7 @@ describe("UserPluginBlock in the note", () => {
 
   it("offline with no cached sandbox: times out to the offline note with no alert or loop, then retries once on online", async () => {
     vi.useFakeTimers();
-    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setOnline(false);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
@@ -382,7 +382,7 @@ describe("UserPluginBlock in the note", () => {
     expect(note.getByRole("note")).toHaveTextContent("Plugin Hello isn’t available offline.");
 
     // Coming back online triggers one remount attempt.
-    onLine.mockReturnValue(true);
+    setOnline(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
@@ -400,14 +400,14 @@ describe("UserPluginBlock in the note", () => {
   it("offline timeout does not loop even if navigator.onLine flipped false without an offline event", async () => {
     vi.useFakeTimers();
     // Mount while online, then flip navigator.onLine false without firing an `offline` event.
-    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setOnline(true);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
     const { container, note } = await renderPlugins("```hello\nstale-online\n```\n");
     expect(container.querySelector("iframe")).not.toBeNull();
 
-    onLine.mockReturnValue(false);
+    setOnline(false);
     act(() => {
       vi.advanceTimersByTime(PLUGIN_READY_TIMEOUT_MS);
     });
@@ -423,7 +423,7 @@ describe("UserPluginBlock in the note", () => {
     expect(note.queryByRole("alert")).toBeNull();
 
     // Only an actual `online` event triggers the single retry.
-    onLine.mockReturnValue(true);
+    setOnline(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
@@ -431,7 +431,7 @@ describe("UserPluginBlock in the note", () => {
   });
 
   it("keeps a ready plugin iframe when the device goes offline", async () => {
-    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setOnline(true);
     const entry = makePluginEntry();
     setUserPluginCatalogForTests({ entries: [entry], loaded: true });
 
@@ -441,7 +441,7 @@ describe("UserPluginBlock in the note", () => {
     fireEvent.load(iframe);
     sandbox.send({ v: PLUGIN_PROTOCOL_VERSION, type: "ready", rev: 0 });
 
-    onLine.mockReturnValue(false);
+    setOnline(false);
     act(() => {
       window.dispatchEvent(new Event("offline"));
     });
@@ -1229,7 +1229,7 @@ describe("UserPluginBlock rewrite-own-fence proposals", () => {
 
 describe("PluginSandboxWarmup", () => {
   it("mounts one hidden sandboxed iframe at PLUGIN_SANDBOX_SRC when online with an enabled plugin and removes it on load", () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setOnline(true);
     setUserPluginCatalogForTests({
       entries: [makePluginEntry(), makePluginEntry({ id: "p2", name: "Second", hash: HASH_B })],
       loaded: true,
@@ -1256,13 +1256,13 @@ describe("PluginSandboxWarmup", () => {
   });
 
   it("does not mount while offline and mounts once the browser comes online", () => {
-    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setOnline(false);
     setUserPluginCatalogForTests({ entries: [makePluginEntry()], loaded: true });
 
     const { container } = render(<PluginSandboxWarmup />);
     expect(container.querySelector("iframe")).toBeNull();
 
-    onLine.mockReturnValue(true);
+    setOnline(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
@@ -1277,7 +1277,7 @@ describe("PluginSandboxWarmup", () => {
   });
 
   it("does not mount when no plugin is enabled", () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setOnline(true);
     setUserPluginCatalogForTests({
       entries: [
         makePluginEntry({ status: "needs-approval", approved: false }),
@@ -1291,7 +1291,7 @@ describe("PluginSandboxWarmup", () => {
   });
 
   it("does not mount when settings.userPlugins is false", () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setOnline(true);
     updateSettings({ userPlugins: false });
     setUserPluginCatalogForTests({ entries: [makePluginEntry()], loaded: true });
 
@@ -1300,7 +1300,7 @@ describe("PluginSandboxWarmup", () => {
   });
 
   it("does not mount when ?noplugins=1 is active", () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    setOnline(true);
     history.replaceState(null, "", "/?noplugins=1");
     resetUserPluginsForTests();
     setUserPluginCatalogForTests({ entries: [makePluginEntry()], loaded: true });

@@ -2,9 +2,8 @@ import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
 import type { ComponentProps } from "react";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -15,12 +14,13 @@ import { resetUserPluginsForTests } from "./userPlugins";
 import { getViewPrefs } from "./viewPrefs";
 import { findNoteHeading } from "./test-editor";
 import { renderNote } from "./test-note";
+import { MODIFIED, contentResponse, node, pressCmdK, startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
+const server = startServer();
 let linkPreviewRequests = 0;
 
 beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
   server.events.on("request:start", ({ request }) => {
     if (new URL(request.url).pathname.startsWith("/api/link-preview")) {
       linkPreviewRequests += 1;
@@ -29,26 +29,8 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
   linkPreviewRequests = 0;
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(id: string, name: string, kind: "folder" | "markdown") {
-  return { id, name, kind, modifiedTime: MODIFIED };
-}
-
-function markdown(text: string, etag: string) {
-  return new HttpResponse(text, {
-    headers: { "Content-Type": "application/octet-stream", ETag: `"${etag}"` },
-  });
-}
 
 function vault(
   session: { cloudSync?: boolean; backend?: "drive" | "s3" } = {},
@@ -68,16 +50,8 @@ function vault(
         truncated: false,
       }),
     ),
-    http.get("/api/files/a-id/content", () => markdown("# Alpha", "e1")),
+    http.get("/api/files/a-id/content", () => contentResponse("# Alpha", '"e1"')),
   );
-}
-
-function pressCmdK() {
-  act(() => {
-    window.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }),
-    );
-  });
 }
 
 async function openSettingsFromAccount() {
@@ -660,7 +634,7 @@ describe("Settings dialog", () => {
         HttpResponse.json({ nodes: [node("look-id", "look.md", "markdown")] }),
       ),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.markdown-preview h1 { color: rgb(255, 0, 0); }\n```", "e1"),
+        contentResponse("```css\n.markdown-preview h1 { color: rgb(255, 0, 0); }\n```", '"e1"'),
       ),
     );
 
@@ -771,7 +745,7 @@ describe("Settings dialog", () => {
       ),
       http.get("/api/folders/empty-styles-dir/children", () => HttpResponse.json({ nodes: [] })),
       http.get("/api/files/look-id/content", () =>
-        markdown("```css\n.nested-style { color: rgb(12, 34, 56); }\n```", "e1"),
+        contentResponse("```css\n.nested-style { color: rgb(12, 34, 56); }\n```", '"e1"'),
       ),
     );
 
@@ -906,7 +880,7 @@ describe("daily notes folder", () => {
       http.get("/api/folders/daily-folder/children", () =>
         HttpResponse.json({ nodes: [node("today-id", today, "markdown")] }),
       ),
-      http.get("/api/files/today-id/content", () => markdown("# Already here", "et")),
+      http.get("/api/files/today-id/content", () => contentResponse("# Already here", '"et"')),
     );
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
@@ -977,7 +951,9 @@ describe("daily notes folder", () => {
       http.get("/api/folders/daily-exact/children", () =>
         HttpResponse.json({ nodes: [node("today-nested", today, "markdown")] }),
       ),
-      http.get("/api/files/today-nested/content", () => markdown("# Nested daily", "et-nested")),
+      http.get("/api/files/today-nested/content", () =>
+        contentResponse("# Nested daily", '"et-nested"'),
+      ),
     );
     render(<App />);
     await screen.findByRole("treeitem", { name: /a\.md/ });
@@ -1272,13 +1248,13 @@ describe("folder picker", () => {
     expect(puts[1]).toContain("![fallback](../_attachments/pixel.png)");
 
     // Going offline disables both actions.
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     act(() => {
       window.dispatchEvent(new Event("offline"));
     });
     expect(within(dialog).getByRole("button", { name: "Convert legacy links" })).toBeDisabled();
     expect(within(dialog).getByRole("button", { name: "Repair links" })).toBeDisabled();
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    setOnline(true);
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
@@ -1418,8 +1394,8 @@ describe("Settings Plugins section", () => {
           ],
         }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
-      http.get("/api/files/broken-id/content", () => markdown(BROKEN_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
+      http.get("/api/files/broken-id/content", () => contentResponse(BROKEN_PLUGIN, '"e1"')),
     );
 
     render(<App />);
@@ -1510,7 +1486,7 @@ describe("Settings Plugins section", () => {
       http.get("/api/folders/plugins-dir/children", () =>
         HttpResponse.json({ nodes: [node("chart-id", "chart.md", "markdown")] }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
     );
     history.replaceState(null, "", "/?noplugins=1");
     resetUserPluginsForTests();
@@ -1531,7 +1507,7 @@ describe("Settings Plugins section", () => {
       http.get("/api/folders/plugins-dir/children", () =>
         HttpResponse.json({ nodes: [node("chart-id", "chart.md", "markdown")] }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
     );
 
     render(<App />);
@@ -1592,9 +1568,9 @@ describe("Settings Plugins section", () => {
           ],
         }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(CHART_PLUGIN, "e1")),
-      http.get("/api/files/chart2-id/content", () => markdown(CHART_TWO, "e1")),
-      http.get("/api/files/mermaid-id/content", () => markdown(SHADOWED_PLUGIN, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(CHART_PLUGIN, '"e1"')),
+      http.get("/api/files/chart2-id/content", () => contentResponse(CHART_TWO, '"e1"')),
+      http.get("/api/files/mermaid-id/content", () => contentResponse(SHADOWED_PLUGIN, '"e1"')),
     );
 
     render(<App />);
@@ -1641,7 +1617,7 @@ describe("Settings Plugins section", () => {
           nodes: [node("chart-id", "chart.md", "markdown")],
         }),
       ),
-      http.get("/api/files/chart-id/content", () => markdown(chartContent, "e1")),
+      http.get("/api/files/chart-id/content", () => contentResponse(chartContent, '"e1"')),
       http.put("/api/files/chart-id/content", async ({ request }) => {
         chartContent = await request.text();
         return HttpResponse.json(
@@ -1928,7 +1904,7 @@ describe("export attachment tags (#119)", () => {
 
   it("disables the export action while offline", () => {
     const onLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     try {
       const dialog = renderSettings({ backend: "drive" });
       showSection(dialog, "Vault");

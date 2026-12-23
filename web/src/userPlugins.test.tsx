@@ -1,10 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
 import type { ReactNode } from "react";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import type { DriveNode } from "./api";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Editor } from "./components/Editor";
 import { DriveChanges, DriveChangesContext } from "./driveChanges";
 import {
@@ -30,42 +28,15 @@ import {
   useUserPluginCatalog,
   useUserPluginsSync,
 } from "./userPlugins";
+import { contentResponse, node, startServer } from "./test-app";
+import { setOnline } from "./test-online";
 
-const server = setupServer();
-
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+const server = startServer();
 
 afterEach(() => {
-  server.resetHandlers();
   clearSelfWrites();
-  resetUserPluginsForTests();
-  history.replaceState(null, "", "/");
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
   vi.restoreAllMocks();
 });
-
-afterAll(() => {
-  server.close();
-});
-
-const MODIFIED = "2026-11-20T12:00:00.000Z";
-
-function node(
-  id: string,
-  name: string,
-  kind: "folder" | "markdown",
-  modifiedTime = MODIFIED,
-): DriveNode {
-  return { id, name, kind, modifiedTime };
-}
-
-function markdown(text: string, etag: string) {
-  return new HttpResponse(text, {
-    headers: { "Content-Type": "application/octet-stream", ETag: `"${etag}"` },
-  });
-}
 
 function pluginSource(name: string, language: string, body: string): string {
   return [
@@ -188,7 +159,7 @@ describe("userPlugins sync and pruning", () => {
           nodes: [node("p1", "chart.md", "markdown", "2026-11-21T12:00:00.000Z")],
         }),
       ),
-      http.get("/api/files/p1/content", () => markdown(remoteText, "e2")),
+      http.get("/api/files/p1/content", () => contentResponse(remoteText, '"e2"')),
       http.get("/api/changes", () =>
         HttpResponse.json({
           nextPageToken: "tok-2",
@@ -256,7 +227,7 @@ describe("userPlugins sync and pruning", () => {
     });
 
     // Go offline with an uncached second plugin note -> readFolderNotes returns state: "unknown".
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    setOnline(false);
     act(() => {
       client.setQueryData(childrenKey("plugins-dir"), [node("p-uncached", "other.md", "markdown")]);
     });

@@ -10,6 +10,7 @@ import { adoptUserSheet, getCustomCssSheet, setCustomCss } from "./customCss";
 import { matchCodeLanguage } from "./editorCodeLanguages";
 import { editorMath, hasMath, inlineMathDecorations, type KatexRenderer } from "./editorMath";
 import { lazyModule } from "./lazyModule";
+import { lineTexts } from "./test-editor";
 
 let activeViews: EditorView[] = [];
 
@@ -54,12 +55,6 @@ function mountView(
   ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
   view.dispatch({});
   return { view, shadow };
-}
-
-function lineTexts(view: EditorView): string[] {
-  return Array.from(view.contentDOM.querySelectorAll(".cm-line")).map(
-    (line) => line.textContent ?? "",
-  );
 }
 
 describe("hasMath", () => {

@@ -7,6 +7,7 @@ import { resetUserPluginsForTests } from "./userPlugins";
 import { resetLocalCacheForTests } from "./localCache";
 import { resetLockedNotes } from "./lockedNotes";
 import { resetSettings } from "./settings";
+import { resetOnline } from "./test-online";
 import { resetViewPrefs } from "./viewPrefs";
 
 // @ui-sdk/core calls getAnimations() unguarded when expanding/collapsing panels.
@@ -126,6 +127,8 @@ afterEach(async () => {
   resetViewPrefs();
   resetLockedNotes();
   resetSettings();
+  resetOnline();
+  history.replaceState(null, "", "/");
   document.documentElement.classList.remove("dark");
   document.documentElement.removeAttribute("data-layout");
   await resetLocalCacheForTests();

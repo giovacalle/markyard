@@ -51,12 +51,11 @@ beforeEach(async () => {
   await writeCachedFile("b", "b one", "r1");
 });
 
-afterEach(async () => {
+afterEach(() => {
   // Before the real timers return, or a spy on the fake ones would bring those back.
   vi.restoreAllMocks();
   vi.useRealTimers();
   queryClient.clear();
-  await clearLocalCache();
 });
 
 it("reads every note once for all views, then only the ones that were written", async () => {

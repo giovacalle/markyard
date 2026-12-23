@@ -1,31 +1,18 @@
 import { undo } from "@codemirror/commands";
-import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { VersionHistoryDialog } from "./components/VersionHistoryDialog";
-import { clearLocalCache } from "./localCache";
 import { setNoteLocked } from "./lockedNotes";
-import { findNoteHeading, findNoteText } from "./test-editor";
+import { findNoteHeading, findNoteText, getNoteView } from "./test-editor";
+import { startServer } from "./test-app";
 
-const server = setupServer();
+const server = startServer();
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-
-afterEach(async () => {
-  server.resetHandlers();
-  history.replaceState(null, "", "/");
+afterEach(() => {
   vi.useRealTimers();
-  await clearLocalCache();
-});
-
-afterAll(() => {
-  server.close();
 });
 
 const MODIFIED = "2026-11-01T10:00:00.000Z";
@@ -56,21 +43,6 @@ function revisionHandlers(revisions = REVISIONS) {
     }),
   );
   return contentCalls;
-}
-
-function getEditorView(region: HTMLElement): EditorView {
-  const host = region.querySelector('[data-testid="editor-host"]');
-  const textbox = host?.shadowRoot?.querySelector<HTMLElement>(
-    '[role="textbox"][aria-label="Note text"]',
-  );
-  if (!textbox) {
-    throw new Error("CodeMirror textbox not found");
-  }
-  const view = EditorView.findFromDOM(textbox);
-  if (!view) {
-    throw new Error("EditorView not found");
-  }
-  return view;
 }
 
 function openNote(sessionOverride: Record<string, unknown> = {}) {
@@ -186,7 +158,7 @@ describe("Version history", () => {
     // Enter Edit mode before restoring.
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    const view = getEditorView(editor);
+    const view = getNoteView(editor);
     expect(view.state.doc.toString()).toBe(CURRENT);
 
     fireEvent.click(within(editor).getByRole("button", { name: "Version history" }));
