@@ -455,3 +455,10 @@ export function useVaultSyncState(): VaultSyncSnapshot {
     sync?.getSnapshot ?? idleSnapshot,
   );
 }
+
+/** Whether the vault is pinned; renders its caller only when that changes, not on sync progress. */
+export function useVaultPinned(): boolean {
+  const sync = useVaultSync();
+  const getPinned = () => (sync?.getSnapshot() ?? IDLE).pinned;
+  return useSyncExternalStore(sync?.subscribe ?? noSubscribe, getPinned, getPinned);
+}
