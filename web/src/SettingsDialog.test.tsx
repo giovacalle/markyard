@@ -1903,15 +1903,9 @@ describe("export attachment tags (#119)", () => {
   });
 
   it("disables the export action while offline", () => {
-    const onLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
     setOnline(false);
-    try {
-      const dialog = renderSettings({ backend: "drive" });
-      showSection(dialog, "Vault");
-      expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeDisabled();
-    } finally {
-      if (onLine) Object.defineProperty(navigator, "onLine", onLine);
-      else Reflect.deleteProperty(navigator, "onLine");
-    }
+    const dialog = renderSettings({ backend: "drive" });
+    showSection(dialog, "Vault");
+    expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeDisabled();
   });
 });

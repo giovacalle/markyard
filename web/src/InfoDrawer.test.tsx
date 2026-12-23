@@ -1,5 +1,4 @@
 import { EditorView } from "@codemirror/view";
-import { onlineManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -9,6 +8,7 @@ import { updateSettings } from "./settings";
 import { getViewPrefs } from "./viewPrefs";
 import { findNoteHeading, parseNote } from "./test-editor";
 import { startServer } from "./test-app";
+import { changeConnection } from "./test-online";
 
 const server = startServer();
 
@@ -205,18 +205,6 @@ describe("Info Drawer", () => {
 });
 
 describe("Version history entry", () => {
-  function setOnline(value: boolean) {
-    Object.defineProperty(navigator, "onLine", { configurable: true, value });
-    act(() => {
-      onlineManager.setOnline(value);
-      window.dispatchEvent(new Event(value ? "online" : "offline"));
-    });
-  }
-
-  afterEach(() => {
-    setOnline(true);
-  });
-
   function revisionHandlers() {
     server.use(
       http.get("/api/files/:id/revisions", () =>
@@ -278,7 +266,7 @@ describe("Version history entry", () => {
 
   it("is aria-disabled offline and does nothing when activated", async () => {
     const { drawer } = await openDrawer();
-    setOnline(false);
+    changeConnection(false);
     const entry = within(drawer).getByRole("button", { name: "Open version history" });
     await waitFor(() => expect(entry).toHaveAttribute("aria-disabled", "true"));
 
