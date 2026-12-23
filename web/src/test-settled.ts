@@ -40,14 +40,26 @@ IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args) {
  * (a debounce, a retry) needs fake timers moved past that delay first.
  */
 export async function settled(): Promise<void> {
-  await act(async () => {
-    let seen = activity;
-    for (let quiet = 0; quiet < QUIET_TURNS; quiet += 1) {
-      await new Promise((resolve) => realSetTimeout(resolve, 0));
-      if (activity !== seen || openTransactions > 0) {
-        seen = activity;
-        quiet = -1;
-      }
+  await act(() => quietTurns(() => new Promise((resolve) => realSetTimeout(resolve, 0))));
+}
+
+/** One turn of the event loop, without the 1 ms a timeout takes at least. */
+export function nextTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** `settled` for a test that renders nothing and calls it thousands of times. */
+export function settledWithoutReact(): Promise<void> {
+  return quietTurns(nextTurn);
+}
+
+async function quietTurns(turn: () => Promise<unknown>): Promise<void> {
+  let seen = activity;
+  for (let quiet = 0; quiet < QUIET_TURNS; quiet += 1) {
+    await turn();
+    if (activity !== seen || openTransactions > 0) {
+      seen = activity;
+      quiet = -1;
     }
-  });
+  }
 }
