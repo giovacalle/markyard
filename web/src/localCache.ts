@@ -170,8 +170,10 @@ interface PendingVersion {
   baseText?: string;
   seq: number;
   updatedAt: number;
-  /** Which of the note's versions this is, however often it is edited. Absent means 0. */
-  branch?: number;
+  /** Stays the same however often this version is edited. Rows of older app versions have none. */
+  versionId?: string;
+  /** The text the version was started from, when that is not `baseText`. */
+  madeFrom?: string;
 }
 
 /**
@@ -223,11 +225,9 @@ function pendingRow(versions: PendingWrite[], diverged: boolean): PendingWrite |
   };
 }
 
-const isSameBranch = (a: PendingVersion, b: PendingVersion) => (a.branch ?? 0) === (b.branch ?? 0);
-
 /**
  * `row` after `sent` was uploaded as `revision`: without that version, or with its newer edit based
- * on the upload. Other tabs' versions keep their base, so their upload meets a conflict.
+ * on the upload. Versions not made from `sent` keep their base, so their upload meets a conflict.
  */
 function rowAfterUpload(
   row: PendingWrite,
@@ -235,13 +235,16 @@ function rowAfterUpload(
   revision: string,
 ): PendingWrite | undefined {
   const left = pendingVersions(row).flatMap((version) => {
+    const isSameVersion = version.versionId === sent.versionId;
     // `seq` starts over once a row is moved to a new id, so a newer edit can have the same one.
-    if (version.text === sent.text && (version.seq === sent.seq || !isSameBranch(version, sent))) {
+    if (version.text === sent.text && (version.seq === sent.seq || !isSameVersion)) {
       return [];
     }
-    return isSameBranch(version, sent)
-      ? [{ ...version, baseRevision: revision, baseText: sent.text }]
-      : [version];
+    if (!isSameVersion && version.madeFrom !== sent.text) {
+      return [version];
+    }
+    const { madeFrom: _madeFrom, ...newer } = version;
+    return [{ ...newer, baseRevision: revision, baseText: sent.text }];
   });
   return pendingRow(left, row.diverged === true);
 }
@@ -1156,10 +1159,16 @@ export function upsertPendingWrite(
       const entry: PendingWrite =
         existing !== undefined
           ? { ...existing, text, seq, updatedAt }
-          : { fileId, text, baseRevision, baseText, seq, updatedAt };
-      if (existing === undefined && stored.length > 0) {
-        entry.branch = Math.max(...stored.map((version) => version.branch ?? 0)) + 1;
-      }
+          : {
+              fileId,
+              text,
+              baseRevision,
+              baseText,
+              seq,
+              updatedAt,
+              versionId: makeOpId(),
+              ...(knownText !== baseText && { madeFrom: knownText }),
+            };
       // Another version with this very text has nothing more to say.
       const next = versions.flatMap((version) =>
         version === existing ? [entry] : version.text === text ? [] : [version],
@@ -1208,29 +1217,26 @@ export function deletePendingWrite(fileId: string): Promise<void> {
   });
 }
 
-/**
- * Deletes from `outbox` the version of a tab that shows `ownText`. Answers the row left with the
- * versions of other tabs.
- */
-async function deleteOwnVersion(
+/** Deletes the version with the text `text` from `row`. Answers the row left with the others. */
+async function deleteVersion(
   db: CacheDb,
   row: PendingWrite,
-  ownText: string | undefined,
-): Promise<{ own: PendingWrite | undefined; left: PendingWrite | undefined }> {
-  const own = ownPendingVersion(row, ownText);
-  const left = pendingRow(
-    pendingVersions(row).filter((version) => own === undefined || !isSameBranch(version, own)),
-    row.diverged === true,
-  );
+  text: string,
+): Promise<PendingWrite | undefined> {
+  const others = pendingVersions(row).filter((version) => version.text !== text);
+  const left = pendingRow(others, row.diverged === true);
   if (left === undefined) {
     await db.outbox.delete(row.fileId);
   } else {
     await db.outbox.put(left);
   }
-  return { own, left };
+  return left;
 }
 
-/** Drops the unsent edit of a tab that shows `ownText`, and stores the server's copy it takes. */
+/**
+ * Drops the unsent edit of a tab that shows `ownText`, and stores the server's copy it takes. An
+ * edit with another text stays: this tab does not show it, so the user did not mean to drop it.
+ */
 export function replacePendingWrite(
   fileId: string,
   ownText: string | undefined,
@@ -1240,7 +1246,7 @@ export function replacePendingWrite(
     await db.transaction("rw", [db.files, db.outbox], async () => {
       const row = await db.outbox.get(fileId);
       if (row !== undefined) {
-        await deleteOwnVersion(db, row, ownText);
+        await deleteVersion(db, row, ownText ?? row.text);
       }
       if (remote !== undefined) {
         await db.files.put({ fileId, ...remote, updatedAt: Date.now() });
@@ -1269,7 +1275,8 @@ export function discardPendingWrite(
       if (row === undefined) {
         return { reverted: null, hadPending: false };
       }
-      const { own, left } = await deleteOwnVersion(db, row, ownText);
+      const own = ownPendingVersion(row, ownText);
+      const left = own === undefined ? row : await deleteVersion(db, row, own.text);
       if (left !== undefined) {
         const reverted = { text: left.text, revision: left.baseRevision };
         return { reverted, hadPending: true, stillPending: true };
@@ -2757,12 +2764,8 @@ export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLoc
           let left = outbox;
           if (outbox !== undefined) {
             await db.outbox.delete(localId);
-            // An edit stored mid-POST was made from the text that was sent.
-            left = rowAfterUpload(
-              outbox,
-              sent ?? { text: sentText, baseRevision: "", seq: 0, updatedAt: now },
-              revision,
-            );
+            // Without an unsent edit to send, one stored mid-POST was made from the text sent.
+            left = rowAfterUpload(outbox, sent ?? { ...outbox, text: sentText, seq: 0 }, revision);
           }
           if (left !== undefined) {
             await db.outbox.put({ ...left, fileId: realNode.id, updatedAt: now });
@@ -2831,9 +2834,32 @@ export async function remapItemIdInDb(
 }
 
 /**
+ * `earlier`, a row moved to its new id, with an edit that was stored under the old id meanwhile. It
+ * replaces the version it was made from, and keeps that one's base unless that was uploaded
+ * meanwhile. Made from none of them, it is another tab's: all are kept.
+ */
+function withLateVersion(earlier: PendingWrite, late: PendingWrite): PendingWrite {
+  const versions = pendingVersions(earlier);
+  const { fileId } = earlier;
+  const { text, updatedAt, madeFrom = late.baseText } = late;
+  // Another tab may be sending the earlier edit: the new `seq` keeps this one queued.
+  const seq = Math.max(...versions.map((version) => version.seq)) + 1;
+  const from =
+    versions.find((version) => version.text === madeFrom) ??
+    versions.find((version) => version.text === text);
+  if (from === undefined) {
+    return pendingRow([...versions, { ...late, fileId, seq }], true)!;
+  }
+  const { baseRevision, baseText } = late.baseText === from.text ? late : from;
+  const next = versions.map((version) =>
+    version === from ? { ...from, text, baseRevision, baseText, seq, updatedAt } : version,
+  );
+  return pendingRow(next, earlier.diverged === true)!;
+}
+
+/**
  * Moves the edits that were stored under an old id (the keys of `nodes`) while
- * `remapItemIdsInDb` was running to the new ids, and answers those. Each replaces the earlier edit
- * moved by it, and keeps that one's base unless the earlier edit was uploaded meanwhile.
+ * `remapItemIdsInDb` was running to the new ids, and answers those.
  */
 export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Promise<string[]> {
   return keep(async (db) => {
@@ -2847,27 +2873,15 @@ export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Pr
         await db.outbox.delete(late.fileId);
         await db.files.delete(late.fileId);
         const earlier = await db.outbox.get(fileId);
-        const { text, updatedAt } = late;
-        const { baseRevision, baseText } =
-          earlier === undefined || late.baseText === earlier.text ? late : earlier;
-        const first = earlier ?? late;
-        const [, ...earlierRivals] = earlier === undefined ? [] : pendingVersions(earlier);
-        const [, ...lateRivals] = pendingVersions(late);
-        const taken = Math.max(
-          first.branch ?? 0,
-          ...earlierRivals.map((rival) => rival.branch ?? 0),
-        );
-        const rivals = [
-          ...earlierRivals,
-          ...lateRivals.map((rival, i) => ({ ...rival, branch: taken + 1 + i })),
-        ];
-        // Another tab may be sending the earlier edit: the new `seq` keeps this one queued.
-        const replaced = { ...first, fileId, text, baseRevision, baseText, updatedAt };
-        replaced.seq += 1;
-        delete replaced.rivals;
-        const diverged = earlier?.diverged === true || late.diverged === true;
-        await db.outbox.put(pendingRow([replaced, ...rivals], diverged)!);
-        await db.files.put({ fileId, text, revision: baseRevision, updatedAt });
+        const row =
+          earlier === undefined
+            ? { ...late, fileId }
+            : pendingVersions(late).reduce(withLateVersion, earlier);
+        await db.outbox.put(row);
+        if (!row.diverged) {
+          const { text, baseRevision: revision, updatedAt } = row;
+          await db.files.put({ fileId, text, revision, updatedAt });
+        }
         moved.push(fileId);
       }
       return moved;

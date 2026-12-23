@@ -7,6 +7,7 @@ import {
   completePendingWrite,
   enqueueOrCoalesceOp,
   moveLatePendingWrites,
+  pendingVersions,
   readAllCachedFolders,
   readAllPendingOps,
   readCachedFile,
@@ -188,6 +189,8 @@ it.each([
     );
     if (earlier !== undefined) {
       await upsertPendingWrite("s3:old/0/0.md", earlier, '"r1"', "base");
+      const shown = { text: earlier, revision: '"r1"' };
+      queryClient.setQueryData(["files", "s3:old/0/0.md", "content"], shown);
     }
     let moves = 0;
 
@@ -337,7 +340,7 @@ it("keeps a late edit queued when another tab finishes sending the one it replac
   const oldId = "s3:old/0/0.md";
   const newId = "s3:new/0/0.md";
   const sending = await upsertPendingWrite(newId, "first", '"r1"', "base");
-  await upsertPendingWrite(oldId, "typed last", '"r1"', "base");
+  await upsertPendingWrite(oldId, "typed last", '"r1"', "base", { knownText: "first" });
 
   await moveLatePendingWrites(new Map([[oldId, makeNode(newId, "0.md", "markdown")]]));
   expect((await readPendingWrite(newId))?.seq).toBe(sending.seq + 1);
@@ -348,6 +351,23 @@ it("keeps a late edit queued when another tab finishes sending the one it replac
     baseRevision: '"r2"',
     baseText: "first",
   });
+});
+
+it("keeps the edits of other tabs when a late one is moved", async () => {
+  const oldId = "s3:old/0/0.md";
+  const newId = "s3:new/0/0.md";
+  const nodes = new Map([[oldId, makeNode(newId, "0.md", "markdown")]]);
+  const unsentTexts = async () =>
+    pendingVersions((await readPendingWrite(newId))!).map((version) => version.text);
+  await upsertPendingWrite(newId, "first tab", '"r1"', "base", { knownText: "base" });
+
+  await upsertPendingWrite(oldId, "second tab", '"r1"', "base", { knownText: "base" });
+  await moveLatePendingWrites(nodes);
+  expect(await unsentTexts()).toEqual(["first tab", "second tab"]);
+
+  await upsertPendingWrite(oldId, "second tab, more", '"r1"', "base", { knownText: "second tab" });
+  await moveLatePendingWrites(nodes);
+  expect(await unsentTexts()).toEqual(["first tab", "second tab, more"]);
 });
 
 it("shows a queued rename in a subfolder already listed under its new path", async () => {

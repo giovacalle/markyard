@@ -16,7 +16,7 @@ import {
   writeCachedSession,
 } from "./localCache";
 import { SyncQueue } from "./syncQueue";
-import { contentResponse, node, pressSave, startServer } from "./test-app";
+import { contentResponse, deferred, node, pressSave, startServer } from "./test-app";
 import { enterEditor, waitForNoteView } from "./test-editor";
 import { changeConnection, setOnline } from "./test-online";
 import { settled } from "./test-settled";
@@ -165,6 +165,71 @@ describe("a note edited in two tabs", () => {
     await settled();
 
     await first.queue.discardFile(NOTE, BASE.revision, BASE.text);
+    expect(await unsentTexts()).toEqual(["second tab"]);
+    first.queue.dispose();
+    second.queue.dispose();
+  });
+
+  it("keeps the edit of another tab when a tab that does not show it discards", async () => {
+    setOnline(false);
+    const first = openTab();
+    const second = openTab();
+    first.type("first tab");
+    await settled();
+    await second.queue.discardFile(NOTE, BASE.revision, BASE.text);
+    expect(await unsentTexts()).toEqual(["first tab"]);
+
+    second.type("second tab");
+    await settled();
+    const merge = { knownText: "first tab", mergedText: "second tab" };
+    first.queue.enqueueSave(NOTE, "both tabs", BASE.revision, BASE.text, merge);
+    await settled();
+    expect(await unsentTexts()).toEqual(["both tabs"]);
+    await second.queue.discardFile(NOTE, BASE.revision, BASE.text);
+    expect(await unsentTexts()).toEqual(["both tabs"]);
+    first.queue.dispose();
+    second.queue.dispose();
+  });
+
+  it("reports a conflict for an edit typed while the tab finds another tab's edit uploaded", async () => {
+    setOnline(false);
+    const first = openTab();
+    const second = openTab();
+    first.type("first tab");
+    await settled();
+    setOnline(true);
+    const reading = deferred<void>();
+    const answer = deferred<void>();
+    server.use(
+      http.put(
+        "/api/files/doc-1/content",
+        async () => {
+          // The second tab sends the same edit, but the first one's upload ends before.
+          await first.queue.flushAll();
+          return HttpResponse.json({ code: "conflict", message: "Changed" }, { status: 412 });
+        },
+        { once: true },
+      ),
+      http.get(
+        "/api/files/doc-1/content",
+        async () => {
+          reading.resolve();
+          await answer.promise;
+          return contentResponse(remote.text, remote.revision);
+        },
+        { once: true },
+      ),
+    );
+    const flushing = second.queue.flushAll();
+    await reading.promise;
+    second.type("second tab");
+    await vi.waitFor(async () => expect(await unsentTexts()).toEqual(["second tab"]));
+    answer.resolve();
+    await flushing;
+    await settled();
+
+    expect(remote.text).toBe("first tab");
+    expect(second.hasConflict()).toBe(true);
     expect(await unsentTexts()).toEqual(["second tab"]);
     first.queue.dispose();
     second.queue.dispose();
