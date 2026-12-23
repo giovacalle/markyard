@@ -6,6 +6,7 @@ import {
   isConflict,
   isNotFound,
   isPreconditionRequired,
+  isRateLimited,
   isTooLarge,
   isTransientError,
   isUnauthenticated,
@@ -43,6 +44,10 @@ export type FileSyncState =
 export const MAX_AUTO_RETRIES = 4;
 const RETRY_BASE_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 30_000;
+/** Notes uploaded at the same time by `flushAll` and by automatic retries. */
+export const MAX_PARALLEL_UPLOADS = 4;
+/** How long an upload keeps its slot: one that hangs must not hold back the other notes. */
+export const UPLOAD_SLOT_MS = 30_000;
 
 /** Exponential backoff with a little jitter; honours the server's `Retry-After` when it sends one. */
 export function retryDelayMs(attempt: number, error: unknown): number {
@@ -52,6 +57,13 @@ export function retryDelayMs(attempt: number, error: unknown): number {
   const exponential = RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
   const jitter = 1 + Math.random() * 0.25;
   return Math.min(Math.round(exponential * jitter), RETRY_MAX_DELAY_MS);
+}
+
+interface FlushOptions {
+  /** Try again after a permanent error too. */
+  force?: boolean;
+  /** Not asked for by the user or the app: keeps counting towards `MAX_AUTO_RETRIES`. */
+  automatic?: boolean;
 }
 
 const IDLE_STATE: FileSyncState = { status: "idle" };
@@ -107,6 +119,11 @@ export class SyncQueue {
   private readonly fileEpochs = new Map<string, number>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retryAttempts = new Map<string, number>();
+  /** Files waiting for an upload slot with their flush options, and the workers uploading them. */
+  private readonly drainQueue = new Map<string, FlushOptions>();
+  private readonly drainWorkers = new Set<Promise<void>>();
+  /** No worker starts an upload before this time: the server answered 429. */
+  private pausedUntil = 0;
   private snapshot: SyncSnapshot = {
     byFile: new Map(),
     pendingCount: 0,
@@ -287,6 +304,9 @@ export class SyncQueue {
   private fail(fileId: string, error: unknown): void {
     this.cancelRetry(fileId);
     const attempt = (this.retryAttempts.get(fileId) ?? 0) + 1;
+    if (isRateLimited(error)) {
+      this.pausedUntil = Math.max(this.pausedUntil, Date.now() + retryDelayMs(attempt, error));
+    }
     if (!isTransientError(error) || attempt > MAX_AUTO_RETRIES) {
       this.retryAttempts.delete(fileId);
       this.setFileState(fileId, { status: "error", error });
@@ -305,7 +325,8 @@ export class SyncQueue {
       setTimeout(() => {
         this.retryTimers.delete(fileId);
         if (this.isCurrent(fileId, epoch)) {
-          void this.flushFile(fileId, { force: true, automatic: true });
+          this.drainQueue.set(fileId, { force: true, automatic: true });
+          void this.startDrain();
         }
       }, delay),
     );
@@ -401,12 +422,13 @@ export class SyncQueue {
   ): { epoch: EpochToken; writePromise: Promise<PendingWrite | undefined> } {
     const synced = this.syncedRevisions.get(fileId);
     const syncedText = this.syncedTexts.get(fileId);
-    // Only inherit `syncedRevisions` when the caller has no tag, already names that tag, is
-    // chaining on our own confirmed upload, or proves its base text matches the observed remote
-    // revision. Otherwise keep the caller's tag so an unrelated background GET never masks a 412.
+    // Only inherit `syncedRevisions` when the caller knows neither a tag nor its base text, already
+    // names that tag, is chaining on our own confirmed upload, or proves its base text matches the
+    // observed remote revision. Otherwise keep the caller's tag so an unrelated background GET never
+    // masks a 412.
     const canInheritSynced =
       synced !== undefined &&
-      (fallbackRevision.length === 0 ||
+      ((fallbackRevision.length === 0 && fallbackBaseText === undefined) ||
         synced === fallbackRevision ||
         this.syncedBySelf.has(fileId) ||
         (fallbackBaseText !== undefined && syncedText === fallbackBaseText));
@@ -600,7 +622,7 @@ export class SyncQueue {
    */
   flushFile(
     fileId: string,
-    { force = false, automatic = false }: { force?: boolean; automatic?: boolean } = {},
+    { force = false, automatic = false }: FlushOptions = {},
   ): Promise<void> {
     if (this.disposed || this.deletedFiles.has(fileId)) {
       return Promise.resolve();
@@ -788,11 +810,51 @@ export class SyncQueue {
     if (this.disposed || this.globalEpoch !== globalEpoch) {
       return;
     }
-    await Promise.all(
-      entries
-        .filter((entry) => !this.deletedFiles.has(entry.fileId))
-        .map((entry) => this.flushFile(entry.fileId)),
-    );
+    for (const entry of entries) {
+      this.drainQueue.set(entry.fileId, {});
+    }
+    await this.startDrain();
+  }
+
+  /** Puts enough workers on `drainQueue`; resolves once it is empty and no slot is taken. */
+  private async startDrain(): Promise<void> {
+    // A file queued just as the last workers end finds no free slot: go round again for it.
+    while (this.drainQueue.size > 0) {
+      const missing = Math.min(MAX_PARALLEL_UPLOADS - this.drainWorkers.size, this.drainQueue.size);
+      for (let i = 0; i < missing; i += 1) {
+        const worker = this.drain().finally(() => this.drainWorkers.delete(worker));
+        this.drainWorkers.add(worker);
+      }
+      await Promise.all(this.drainWorkers);
+    }
+  }
+
+  /**
+   * Uploads the files in `drainQueue` one at a time, waiting while the server asks for a pause. An
+   * upload that outlasts its slot goes on by itself.
+   */
+  private async drain(): Promise<void> {
+    const globalEpoch = this.globalEpoch;
+    while (this.globalEpoch === globalEpoch) {
+      const wait = this.pausedUntil - Date.now();
+      if (wait > 0) {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        continue;
+      }
+      const [next] = this.drainQueue;
+      if (next === undefined) {
+        return;
+      }
+      const [fileId, options] = next;
+      this.drainQueue.delete(fileId);
+      let slotTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        this.flushFile(fileId, options),
+        new Promise((resolve) => {
+          slotTimer = setTimeout(resolve, UPLOAD_SLOT_MS);
+        }),
+      ]).finally(() => clearTimeout(slotTimer));
+    }
   }
 
   /**
@@ -887,6 +949,14 @@ export class SyncQueue {
     this.deletedFiles.delete(fileId);
   }
 
+  /** Takes up an edit that is in the outbox again: the deletion of its file was discarded. */
+  resumeSave(fileId: string): void {
+    this.setFileState(fileId, { status: "pending" });
+    if (isOnline()) {
+      void this.flushFile(fileId);
+    }
+  }
+
   /**
    * Transfers in-memory revision/state tracking from a temporary `local:` id to Drive's real id
    * after `create_file` succeeds, and immediately flushes any mid-POST chained outbox edit.
@@ -948,6 +1018,11 @@ export class SyncQueue {
     // The epoch stays: starting over from zero would let a save still waiting go on under `oldId`.
     this.bumpFileEpoch(oldId);
     this.cancelRetry(oldId);
+    const queued = this.drainQueue.get(oldId);
+    if (queued !== undefined) {
+      this.drainQueue.delete(oldId);
+      this.drainQueue.set(newId, queued);
+    }
 
     if (this.generations.has(oldId)) {
       const nextGen = Math.max(this.writeGeneration(oldId), this.writeGeneration(newId)) + 1;
@@ -1001,6 +1076,9 @@ export class SyncQueue {
   resetAll(): void {
     this.globalEpoch += 1;
     this.fileEpochs.clear();
+    this.drainQueue.clear();
+    this.drainWorkers.clear();
+    this.pausedUntil = 0;
     this.abortAllInFlight();
     this.cancelAllRetries();
     this.states.clear();
@@ -1015,6 +1093,7 @@ export class SyncQueue {
   dispose(): void {
     this.disposed = true;
     this.globalEpoch += 1;
+    this.drainQueue.clear();
     this.abortAllInFlight();
     this.cancelAllRetries();
     this.listeners.clear();

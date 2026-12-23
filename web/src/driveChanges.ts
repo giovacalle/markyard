@@ -19,6 +19,7 @@ import {
   readCachedVaultIndex,
   readChangesState,
   readPendingWrite,
+  readSyncedFile,
   updateChangesState,
   writeCachedVaultIndex,
   type RecentDriveChange,
@@ -104,6 +105,8 @@ export class DriveChanges {
   private polling: Promise<void> | null = null;
   private followUp: Promise<void> | null = null;
   private openFileId: string | null = null;
+  /** What the server held when the open note was last reported as changed. */
+  private reported: { fileId: string; content: { text: string; revision: string } } | null = null;
   private pausedUntil = 0;
   /** Bumped by `reset()`: work begun for a previous account must not land. */
   private epoch = 0;
@@ -150,6 +153,7 @@ export class DriveChanges {
 
   setOpenFileId(id: string | null): void {
     this.openFileId = id;
+    this.reported = null;
     if (this.snapshot.external !== null && this.snapshot.external.fileId !== id) {
       this.update({ external: null });
     }
@@ -160,6 +164,16 @@ export class DriveChanges {
     if (this.openFileId === fileId) {
       this.update({ external: { fileId, at: Date.now() } });
     }
+  }
+
+  /** The text behind the last report on `fileId`, once: its reader need not download it again. */
+  takeReportedContent(fileId: string): { text: string; revision: string } | undefined {
+    if (this.reported?.fileId !== fileId) {
+      return undefined;
+    }
+    const { content } = this.reported;
+    this.reported = null;
+    return content;
   }
 
   /** The open note's banner or toast was handled: forget the report. */
@@ -552,7 +566,7 @@ export class DriveChanges {
     }
     let fresh: { text: string; revision: string };
     try {
-      fresh = await fetchContent(fileId);
+      fresh = await fetchContent(fileId, undefined, await readSyncedFile(fileId));
     } catch {
       return;
     }
@@ -575,6 +589,7 @@ export class DriveChanges {
       external = current !== undefined && fresh.text !== current.text;
     }
     if (external) {
+      this.reported = { fileId, content: fresh };
       this.update({ external: { fileId, at: Date.now() } });
     }
   }
@@ -588,6 +603,7 @@ export class DriveChanges {
     this.loading = null;
     this.pausedUntil = 0;
     clearSelfWrites();
+    this.reported = null;
     this.update({ recent: [], external: null });
   }
 

@@ -50,6 +50,7 @@ import {
   updatePendingOpCursor,
   writeCachedFile,
   writeCachedFolder,
+  type DeletedFileSnapshot,
   type PendingOp,
   type SentPlan,
 } from "./localCache";
@@ -2781,17 +2782,11 @@ export class OpsQueue {
         void this.queryClient.invalidateQueries({ queryKey: ["folders"] });
       }
     } else if (discarded.kind === "delete_file") {
-      this.syncQueue.unmarkDeletedFile(discarded.targetId);
       if (discarded.previousParentId !== undefined && discarded.previousNode !== undefined) {
         addChild(this.queryClient, discarded.previousParentId, discarded.previousNode);
         upsertVaultIndexNode(this.queryClient, discarded.previousParentId, discarded.previousNode);
       }
-      if (discarded.previousFile !== undefined) {
-        this.queryClient.setQueryData(
-          ["files", discarded.targetId, "content"],
-          discarded.previousFile,
-        );
-      }
+      this.restoreFile(discarded.targetId, discarded.previousFile);
     } else if (discarded.kind === "delete_folder") {
       if (discarded.previousParentId !== undefined && discarded.previousNode !== undefined) {
         addChild(this.queryClient, discarded.previousParentId, discarded.previousNode);
@@ -2805,11 +2800,7 @@ export class OpsQueue {
           }
         }
         for (const file of discarded.previousSubtree.files) {
-          this.syncQueue.unmarkDeletedFile(file.fileId);
-          this.queryClient.setQueryData(["files", file.fileId, "content"], {
-            text: file.text,
-            revision: file.revision,
-          });
+          this.restoreFile(file.fileId, file);
         }
       }
     }
@@ -2824,6 +2815,20 @@ export class OpsQueue {
 
     if (isOnline() && this.ops.length > 0) {
       void this.flushAll();
+    }
+  }
+
+  /** Shows a note again after its deletion was discarded, and uploads the edit it still had. */
+  private restoreFile(fileId: string, snapshot: DeletedFileSnapshot | undefined): void {
+    if (snapshot !== undefined) {
+      this.queryClient.setQueryData(["files", fileId, "content"], {
+        text: snapshot.text,
+        revision: snapshot.revision,
+      });
+    }
+    this.syncQueue.unmarkDeletedFile(fileId);
+    if (snapshot?.pending !== undefined) {
+      this.syncQueue.resumeSave(fileId);
     }
   }
 

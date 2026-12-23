@@ -6,13 +6,14 @@ import { ApiError } from "./api";
 import {
   deleteCachedRemoteFile,
   deleteCachedSubtree,
+  deletePendingWrite,
   readCachedFile,
   readPendingWrite,
   upsertPendingWrite,
   writeCachedFile,
   writeCachedFolder,
 } from "./localCache";
-import { SyncQueue } from "./syncQueue";
+import { MAX_PARALLEL_UPLOADS, SyncQueue, UPLOAD_SLOT_MS } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 import { readTemplates } from "./vaultDocuments";
 
@@ -287,6 +288,73 @@ describe("SyncQueue unit tests", () => {
     queue.enqueueSave("doc-1", "remote edit and mine", '"v3"', "remote edit");
     await vi.waitFor(() => expect(queue.getFileState("doc-1").status).toBe("synced"));
     expect(drive.text).toBe("remote edit and mine");
+    queue.dispose();
+  });
+
+  it("goes on with the backlog when some uploads hang", async () => {
+    const { queue } = makeQueue();
+    const ids = Array.from({ length: MAX_PARALLEL_UPLOADS + 2 }, (_, i) => `hang-${i}`);
+    for (const id of ids) {
+      await upsertPendingWrite(id, "edit", '"r1"', "old");
+    }
+    const flush = vi.spyOn(queue, "flushFile").mockReturnValue(new Promise(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      void queue.flushAll();
+      while (flush.mock.calls.length < MAX_PARALLEL_UPLOADS) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await vi.advanceTimersByTimeAsync(UPLOAD_SLOT_MS - 1);
+      expect(flush).toHaveBeenCalledTimes(MAX_PARALLEL_UPLOADS);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(flush.mock.calls.map(([id]) => id).sort()).toEqual(ids);
+    } finally {
+      vi.useRealTimers();
+      queue.dispose();
+      for (const id of ids) {
+        await deletePendingWrite(id);
+      }
+    }
+  });
+
+  it("uploads a backlog a few notes at a time, and starts none while the server asks to wait", async () => {
+    const { queue } = makeQueue();
+    const ids = Array.from({ length: 20 }, (_, i) => `backlog-${i}`);
+    for (const id of ids) {
+      await upsertPendingWrite(id, "edit", '"r1"', "old");
+    }
+    let running = 0;
+    let peak = 0;
+    let limitedAt = 0;
+    const startsWhileLimited: string[] = [];
+    const saved = new Set<string>();
+    server.use(
+      http.put("/api/files/:id/content", async ({ params }) => {
+        const id = String(params.id);
+        if (limitedAt > 0 && Date.now() - limitedAt < 900) {
+          startsWhileLimited.push(id);
+        }
+        running += 1;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        running -= 1;
+        if (limitedAt === 0 && saved.size >= 4) {
+          limitedAt = Date.now();
+          return HttpResponse.json(
+            { code: "rate_limited", message: "Busy." },
+            { status: 429, headers: { "Retry-After": "1" } },
+          );
+        }
+        saved.add(id);
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
+      }),
+    );
+
+    await queue.flushAll();
+    await vi.waitFor(() => expect(saved.size).toBe(ids.length));
+    expect(peak).toBe(MAX_PARALLEL_UPLOADS);
+    // Uploads already on their way when the 429 came may still reach the server.
+    expect(startsWhileLimited.length).toBeLessThan(MAX_PARALLEL_UPLOADS);
     queue.dispose();
   });
 

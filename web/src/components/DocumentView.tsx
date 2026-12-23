@@ -43,6 +43,7 @@ import {
   deleteCachedRemoteFile,
   readAllCachedFiles,
   readCachedFile,
+  readSyncedFile,
   remapItemIdInDb,
   renameCachedChild,
   updateCachedVaultIndex,
@@ -325,6 +326,7 @@ function DocumentContent({
 }) {
   const queryClient = useQueryClient();
   const syncQueue = useSyncQueue();
+  const driveChanges = useOptionalDriveChanges();
   const containerRef = useRef<HTMLElement>(null);
   const activeSessionKey = sessionKey ?? fileId;
   const [renamed, setRenamed] = useState<{ fileId: string; name: string } | null>(null);
@@ -337,7 +339,8 @@ function DocumentContent({
       }
       const generation = syncQueue.writeGeneration(fileId);
       try {
-        const fresh = await fetchContent(fileId, signal);
+        const known = driveChanges?.takeReportedContent(fileId) ?? (await readSyncedFile(fileId));
+        const fresh = await fetchContent(fileId, signal, known);
         const current = queryClient.getQueryData<{ text: string; revision: string }>([
           "files",
           fileId,
@@ -856,7 +859,8 @@ function DocumentSession({
       return;
     }
     if (hasUnflushedDraft || isPendingLocal || isSyncing || saveError !== null) {
-      if (base.revision === "" && remote.revision !== "") {
+      // Only when the draft started from that very text: saving over another one would erase it.
+      if (base.revision === "" && remote.revision !== "" && remote.text === base.text) {
         setBase(remote);
       }
       // Not applied yet: the draft may still be undone, and the note must catch up then.

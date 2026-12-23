@@ -1024,21 +1024,20 @@ function SessionContent({
         return;
       }
       const startedAt = Date.now();
-      void opsQueue
-        .flushAll()
-        .then(() => syncQueue.flushAll())
-        .then(() =>
-          queryClient.invalidateQueries({
-            predicate: (query) => {
-              if (query.queryKey[0] === "files" && typeof query.queryKey[1] === "string") {
-                if (isLocalId(query.queryKey[1]) || query.state.dataUpdatedAt >= startedAt) {
-                  return false;
-                }
+      void opsQueue.flushAll().then(() => {
+        // The refresh does not wait for the uploads: a busy server can hold them back for long.
+        void syncQueue.flushAll();
+        return queryClient.invalidateQueries({
+          predicate: (query) => {
+            if (query.queryKey[0] === "files" && typeof query.queryKey[1] === "string") {
+              if (isLocalId(query.queryKey[1]) || query.state.dataUpdatedAt >= startedAt) {
+                return false;
               }
-              return true;
-            },
-          }),
-        );
+            }
+            return true;
+          },
+        });
+      });
     };
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);

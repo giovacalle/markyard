@@ -146,7 +146,8 @@ interface ErrorBody {
 
 async function request(path: string, init: RequestInit): Promise<Response> {
   const response = await fetch(path, init);
-  if (response.ok) {
+  // The browser shows a 304 only to a caller that sent `If-None-Match` itself.
+  if (response.ok || response.status === 304) {
     return response;
   }
   let body: ErrorBody = {};
@@ -277,11 +278,23 @@ async function readUtf8(response: Response): Promise<string> {
   }
 }
 
+/**
+ * Reads a note. `known` is a text this device read or saved under that revision: when it is still
+ * the current one, the server says so without sending the text again.
+ */
 export async function fetchContent(
   id: string,
   signal?: AbortSignal,
+  known?: { text: string; revision: string },
 ): Promise<{ text: string; revision: string }> {
-  const response = await request(`/api/files/${encodeURIComponent(id)}/content`, { signal });
+  const conditional = known !== undefined && known.revision.length > 0;
+  const response = await request(`/api/files/${encodeURIComponent(id)}/content`, {
+    signal,
+    ...(conditional ? { headers: { "If-None-Match": known.revision } } : {}),
+  });
+  if (conditional && response.status === 304) {
+    return { text: known.text, revision: known.revision };
+  }
   const text = await readUtf8(response);
   return { text, revision: readRevision(response) };
 }
