@@ -42,6 +42,10 @@ export const POLL_INTERVAL_MS = 60_000;
 const MAX_PAGES_PER_POLL = 10;
 export const MAX_RECENT_CHANGES = 10;
 const DEFAULT_RATE_LIMIT_PAUSE_S = 30;
+/** Longest wait for one request of a poll: a stalled one holds back every later poll. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** The same for the whole vault's index, which is slow to list for large vaults. */
+const INDEX_TIMEOUT_MS = 120_000;
 
 /** The open note changed on Drive by someone else: `at` tells one report from the next. */
 export interface ExternalChange {
@@ -269,7 +273,7 @@ export class DriveChanges {
       let token = this.token;
       const changes: DriveChange[] = [];
       for (let page = 0; page < MAX_PAGES_PER_POLL; page += 1) {
-        const result = await fetchChanges(token);
+        const result = await fetchChanges(token, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
         if (epoch !== this.epoch || this.mode !== "delta") {
           return;
         }
@@ -336,7 +340,7 @@ export class DriveChanges {
       this.snapshotBaseline = cached ?? null;
     }
 
-    const raw = await fetchVaultIndex();
+    const raw = await fetchVaultIndex(AbortSignal.timeout(INDEX_TIMEOUT_MS));
     if (epoch !== this.epoch || this.mode !== "snapshot") {
       return;
     }
@@ -466,7 +470,7 @@ export class DriveChanges {
   }
 
   private async startFresh(epoch: number): Promise<void> {
-    const token = await fetchStartPageToken();
+    const token = await fetchStartPageToken(AbortSignal.timeout(REQUEST_TIMEOUT_MS));
     if (epoch !== this.epoch || this.mode !== "delta") {
       return;
     }
@@ -566,7 +570,11 @@ export class DriveChanges {
     }
     let fresh: { text: string; revision: string };
     try {
-      fresh = await fetchContent(fileId, undefined, await readSyncedFile(fileId));
+      fresh = await fetchContent(
+        fileId,
+        AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        await readSyncedFile(fileId),
+      );
     } catch {
       return;
     }

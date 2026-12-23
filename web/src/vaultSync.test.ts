@@ -1,12 +1,22 @@
 import { QueryClient } from "@tanstack/react-query";
 import { HttpResponse, delay, http } from "msw";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import type { DriveNode, VaultIndex } from "./api";
 import {
   readCachedFile,
   readCachedFolder,
   readVaultState,
+  remapItemIdInDb,
   upsertPendingWrite,
   writeCachedFile,
   writeCachedFolder,
@@ -100,6 +110,42 @@ describe("VaultSync", () => {
     expect((await readCachedFolder("root"))?.nodes).toEqual([stored]);
     expect((await readCachedFolder("sub"))?.nodes.map((node) => node.id)).toEqual(["n"]);
   });
+  it.each([
+    [
+      "renamed to a new id",
+      "note-2",
+      () =>
+        remapItemIdInDb("note", {
+          id: "note-2",
+          name: "note-2.md",
+          kind: "markdown",
+          modifiedTime: OLD,
+        }),
+    ],
+  ] as const)(
+    "still downloads another device's edit after the note is %s here (#225)",
+    async (_name, id, rename) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-01-01T10:00:00.000Z") });
+      try {
+        await writeCachedFile("note", "old text", '"r1"');
+        vi.setSystemTime(Date.parse("2026-01-01T12:00:00.000Z"));
+        await rename();
+        server.use(
+          http.get("/api/vault/index", () =>
+            HttpResponse.json(index([{ id, modifiedTime: "2026-01-01T11:00:00.000Z" }])),
+          ),
+          http.get(
+            "/api/files/:id/content",
+            () => new HttpResponse("their edit", { headers: { ETag: '"r2"' } }),
+          ),
+        );
+        await new VaultSync(client()).run();
+        expect((await readCachedFile(id))?.text).toBe("their edit");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("never overwrites a note with local edits waiting to sync", async () => {
     await upsertPendingWrite("dirty", "my edit", '"r1"', "base");

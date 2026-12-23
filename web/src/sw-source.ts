@@ -162,6 +162,14 @@ async function trimCache(cache, limit) {
   }
 }
 
+// Stores an answer in the shell cache; a failed write (quota) only means it is not offline.
+function putInShell(key, response) {
+  return self.caches
+    .open(CACHE_NAME)
+    .then((cache) => cache.put(key, response))
+    .catch(() => undefined);
+}
+
 function cleanRedirectedResponse(response) {
   if (!response || !response.redirected) {
     return response;
@@ -258,9 +266,7 @@ self.addEventListener("fetch", (event) => {
           .then((response) => {
             if (response.ok && response.type === "basic" && !response.redirected) {
               const copy = response.clone();
-              void self.caches
-                .open(CACHE_NAME)
-                .then((cache) => cache.put(PLUGIN_SANDBOX_URL, copy));
+              event.waitUntil(putInShell(PLUGIN_SANDBOX_URL, copy));
             }
             return response;
           })
@@ -278,7 +284,7 @@ self.addEventListener("fetch", (event) => {
         .then((response) => {
           if (response.ok && response.type === "basic" && !response.redirected) {
             const copy = response.clone();
-            void self.caches.open(CACHE_NAME).then((cache) => cache.put("/", copy));
+            event.waitUntil(putInShell("/", copy));
           }
           return response;
         })
@@ -298,7 +304,7 @@ self.addEventListener("fetch", (event) => {
       }
       const response = await self.fetch(request);
       if (response.ok && response.type === "basic" && !response.redirected) {
-        void cache.put(request, response.clone());
+        event.waitUntil(putInShell(request, response.clone()));
       }
       return response;
     }),
