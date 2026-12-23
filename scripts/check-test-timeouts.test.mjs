@@ -241,6 +241,28 @@ describe("check-test-timeouts", () => {
         "  render(<App />);",
         "  for (const row of rows) expect(row).toBeVisible();",
         "});",
+        'it("long loop header", async () => {',
+        "  for (const c of [",
+        "    1,",
+        "  ]) {",
+        "    render(<App />);",
+        "  }",
+        "});",
+        "it.each([",
+        "  1,",
+        '] as const)("const case %i", async () => {',
+        "  for (const c of cases) {",
+        "    render(<App />);",
+        "  }",
+        "});",
+        "it.each<{",
+        "  id: number;",
+        "}>([",
+        "  { id: 1 },",
+        '])("typed case $id", async () => {',
+        "  await settle(1500);",
+        "  await settle(1500);",
+        "});",
       ],
     });
 
@@ -249,5 +271,8 @@ describe("check-test-timeouts", () => {
     assert.match(res.stderr, /loop\.test\.tsx:1: .*mounts more than once/);
     assert.match(res.stderr, /loop\.test\.tsx:7: .*mounts more than once/);
     assert.doesNotMatch(res.stderr, /loop\.test\.tsx:14:/);
+    assert.match(res.stderr, /loop\.test\.tsx:20: .*mounts more than once/);
+    assert.match(res.stderr, /loop\.test\.tsx:27: .*mounts more than once/);
+    assert.match(res.stderr, /loop\.test\.tsx:34: .*3000 ms/);
   });
 });

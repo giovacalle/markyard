@@ -497,6 +497,18 @@ describe("Settings dialog", () => {
     expect(within(dialog).queryByRole("switch", { name: "Read-only mode" })).toBeNull();
   });
 
+  it("applies the theme picked in the settings to the app", async () => {
+    vault();
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    const dialog = await openSettingsFromAccount();
+    expect(document.documentElement).not.toHaveClass("dark");
+
+    const theme = within(dialog).getByRole("radiogroup", { name: "Theme" });
+    fireEvent.click(within(theme).getByRole("radio", { name: "Dark" }));
+    expect(document.documentElement).toHaveClass("dark");
+  });
+
   it("ignores a stored legacy defaultMode and opens notes in the editor", async () => {
     updateSettings({ defaultMode: "preview" });
     vault();
@@ -506,7 +518,10 @@ describe("Settings dialog", () => {
   });
 
   it("shows the cloud sync status as local only when cloud sync is off", async () => {
-    const dialog = renderSettings({ cloudSync: false });
+    vault({ cloudSync: false });
+    render(<App />);
+    await screen.findByRole("treeitem", { name: /a\.md/ });
+    const dialog = await openSettingsFromAccount();
     showSection(dialog, "Sync & Storage");
     expect(within(dialog).getByTestId("settings-cloud-sync")).toHaveTextContent(/^Local only$/);
   });
@@ -827,11 +842,11 @@ describe("link previews setting", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    fireEvent.mouseEnter(link);
+    fireEvent.pointerEnter(link, { pointerType: "mouse" });
     fireEvent.focus(link);
     await act(() => vi.advanceTimersByTimeAsync(600));
     await settled();
-    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByLabelText("Link preview")).toBeNull();
     expect(note.getByRole("link", { name: "https://example.com/bare" })).toBeInTheDocument();
     expect(note.queryByTestId("link-bookmark")).toBeNull();
     expect(linkPreviewRequests).toBe(0);

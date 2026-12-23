@@ -8,7 +8,8 @@
 // - Remounts: `render(<App` twice, `render(` again after `unmount()`, or `render(` inside a `for` /
 //   `while` loop. One mount per test: turn a loop over cases into `it.each`.
 // A block runs from its start line to the line before the next code line indented at or left of
-// it (prettier layout). A marker on the line directly above the block's start line allows both.
+// it (prettier layout), and goes on past a line that closes one part and opens the next, such as
+// `]) {` or `] as const)("name", () => {`. A marker on the line directly above the block's start line allows both.
 //
 // Usage: node scripts/check-test-timeouts.mjs [dir]
 // Defaults to `<repo>/web/src`. Scans `*.test.[cm]?[jt]sx?` files only.
@@ -42,7 +43,8 @@ const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 const TIMEOUT_KEY_RE = /(?<![\w$.])timeout\s*[:,}]|["'`]timeout["'`]\s*:/;
 const MARKER_RE = /^\/\/\s*test-timeout-allowed:(.*)$/;
 const MAX_WAIT_MS = 2000;
-const TEST_BLOCK_RE = /^\s*(?:it|test)(?:\.[\w$]+)*\s*\(/;
+const TEST_BLOCK_RE = /^\s*(?:it|test)(?:\.[\w$]+)*\s*[(<]/;
+const NEXT_PART_RE = /^\s*[\])}].*[[({]\s*$/;
 const NUM = "(\\d[\\d_]*)";
 const SETTLE_CALL_RE = /(?<![\w$.])settle\(/g;
 const SETTLE_RE = new RegExp(`(?<![\\w$.])settle\\(\\s*${NUM}\\s*\\)`, "g");
@@ -127,11 +129,16 @@ const sumMatches = (text, re) => {
 };
 const countMatches = (text, re) => [...text.matchAll(re)].length;
 
-/** The line after the block that starts on line `start`: the next code line indented at or left of it. */
+/** The line after the block that starts on line `start`. */
 function blockEnd(code, start) {
   const startIndent = indentOf(code[start]);
   let end = start + 1;
-  while (end < code.length && (code[end].trim() === "" || indentOf(code[end]) > startIndent)) {
+  while (
+    end < code.length &&
+    (code[end].trim() === "" ||
+      indentOf(code[end]) > startIndent ||
+      (indentOf(code[end]) === startIndent && NEXT_PART_RE.test(code[end])))
+  ) {
     end += 1;
   }
   return end;
@@ -152,9 +159,7 @@ function blockFindings(code) {
   const found = new Map();
   for (let i = 0; i < code.length; i += 1) {
     if (!TEST_BLOCK_RE.test(code[i])) continue;
-    let end = blockEnd(code, i);
-    // The cases of an `it.each([` end on a line that also opens the test's own body.
-    if (code[end]?.trim().startsWith("])(")) end = blockEnd(code, end);
+    const end = blockEnd(code, i);
     const body = code.slice(i, end).join("\n");
     const messages = [];
 
