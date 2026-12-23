@@ -25,6 +25,8 @@ vi.mock("./components/icons", async (importOriginal) => ({
   CloseIcon: vi.fn(() => null),
 }));
 
+const SAME = "# One\n\n## Same\n\n## Same\n";
+
 const drawerRef = createRef<HTMLElement>();
 const noop = () => {};
 
@@ -42,6 +44,8 @@ function drawer(text: string, handlers: Partial<ComponentProps<typeof InfoDrawer
       drawerRef={drawerRef}
       onJump={() => {}}
       onClose={() => {}}
+      onEditText={() => {}}
+      onOpenVersionHistory={() => {}}
       {...handlers}
     />
   );
@@ -173,13 +177,19 @@ it("removes an attachment from the text as it is at that moment", () => {
   });
 });
 
-it("jumps to where a heading is at that moment", () => {
+it.each([
+  ["lines typed above", 1, "Typed\nabove\n# One\n\n## Same\n\n## Same\n", "Same", 7],
+  ["a heading added above the first of two equal ones", 0, `# New\n\n${SAME}`, "Same", 5],
+  ["the heading renamed", 1, "# One\n\n## Same\n\n### Same x\n", "Same x", 5],
+  ["lines typed below", 0, "# One\n\n## Same\n\nTyped\nbelow\n", "Same", 3],
+  ["the heading removed", 1, "# One\n\n## Same\n\nTyped\n", "Same", 5],
+])("jumps to where a heading is at that moment: %s", (_name, which, now, text, line) => {
   const onJump = vi.fn();
   return betweenRenders({ onJump }, async (type, host) => {
-    type("# One\n\n## Same\n\n## Same\n");
-    const [, second] = within(host).getAllByRole("button", { name: "Same" });
-    type("Typed\nabove\n# One\n\n## Same\n\n## Same\n");
-    fireEvent.click(second);
-    expect(onJump).toHaveBeenCalledWith({ level: 2, text: "Same", line: 7, index: 2 });
+    type(SAME);
+    const button = within(host).getAllByRole("button", { name: "Same" })[which];
+    type(now);
+    fireEvent.click(button);
+    expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ text, line }));
   });
 });

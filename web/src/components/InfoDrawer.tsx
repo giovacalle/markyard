@@ -227,22 +227,28 @@ function NoteAttachments({
 }
 
 /**
- * Where `heading`, read from an earlier text, is in `text` now: the one with the same words and
- * level, closest in order when several match. The heading itself when it is gone.
+ * `heading` of `shownText` as it is in `text`, edited since. Its line is counted from the end of the
+ * note when it is below the edit, so equal headings are not mixed up.
  */
-function currentHeading(text: string, heading: HeadingItem): HeadingItem {
-  let found: HeadingItem | undefined;
-  for (const item of extractHeadings(text)) {
-    if (
-      item.text === heading.text &&
-      item.level === heading.level &&
-      (found === undefined ||
-        Math.abs(item.index - heading.index) < Math.abs(found.index - heading.index))
-    ) {
-      found = item;
+function currentHeading(text: string, shownText: string, heading: HeadingItem): HeadingItem {
+  const before = shownText.split("\n");
+  const now = text.split("\n");
+  const shorter = Math.min(before.length, now.length);
+  let same = 0;
+  while (same < shorter && before[same] === now[same]) {
+    same += 1;
+  }
+  let line = heading.line;
+  if (line > same) {
+    let sameAtEnd = 0;
+    while (sameAtEnd < shorter - same && before.at(-1 - sameAtEnd) === now.at(-1 - sameAtEnd)) {
+      sameAtEnd += 1;
+    }
+    if (line > before.length - sameAtEnd) {
+      line += now.length - before.length;
     }
   }
-  return found ?? heading;
+  return extractHeadings(text).find((item) => item.line === line) ?? { ...heading, line };
 }
 
 interface InfoDrawerProps {
@@ -278,8 +284,8 @@ export function InfoDrawer(props: InfoDrawerProps) {
   // Handlers that never change, so that a keystroke does not render the drawer. They use the note as
   // it is now: the text the drawer shows can be a moment behind.
   const [actions] = useState(() => ({
-    onJump: (heading: HeadingItem) =>
-      latest.current.onJump(currentHeading(latest.current.text, heading)),
+    onJump: (heading: HeadingItem, shownText: string) =>
+      latest.current.onJump(currentHeading(latest.current.text, shownText, heading)),
     onClose: () => latest.current.onClose(),
     onOpenVersionHistory: () => latest.current.onOpenVersionHistory?.(),
     onRemoveAttachment: (attachmentId: string) => {
@@ -321,10 +327,11 @@ const DrawerContent = memo(function DrawerContent({
   onOpenVersionHistory,
   onJump,
   onClose,
-}: Omit<InfoDrawerProps, "onEditText" | "readOnly" | "offline"> & {
+}: Omit<InfoDrawerProps, "onEditText" | "onJump" | "readOnly" | "offline"> & {
   readOnly: boolean;
   offline: boolean;
   onRemoveAttachment?: (attachmentId: string) => void;
+  onJump: (heading: HeadingItem, shownText: string) => void;
 }) {
   const headings = useMemo(() => extractHeadings(text), [text]);
   const stats = useMemo(() => documentStats(text), [text]);
@@ -398,7 +405,7 @@ const DrawerContent = memo(function DrawerContent({
                     <button
                       type="button"
                       data-level={heading.level}
-                      onClick={() => onJump(heading)}
+                      onClick={() => onJump(heading, text)}
                       className={`block w-full cursor-pointer truncate rounded-md py-1 pr-2 text-left text-neutral-700 transition-colors hover:bg-neutral-200/70 hover:text-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-50 ${
                         LEVEL_INDENT[heading.level] ?? "pl-2"
                       } ${heading.level === 1 ? "font-medium" : ""}`}
