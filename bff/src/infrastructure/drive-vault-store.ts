@@ -124,6 +124,21 @@ export const driveVaultStore = (
           run(
             Drive.listChildren(accessToken, folderId).pipe(Effect.map((fs) => fs.map(toVaultItem))),
           ),
+        findChildrenByName: (folderId, name) =>
+          run(
+            Drive.findChildrenByName(accessToken, folderId, name).pipe(
+              Effect.map((fs) => fs.map(toVaultItem)),
+            ),
+          ),
+        folderWalk: () => (folderIds) =>
+          run(
+            Drive.listChildrenOfEach(accessToken, folderIds).pipe(
+              Effect.map((listings) => ({
+                listings: listings.map((files) => files.map(toVaultItem)),
+                partial: false,
+              })),
+            ),
+          ),
         listSubfolders: (folderId) =>
           run(
             Drive.listChildFolders(accessToken, folderId).pipe(
@@ -163,12 +178,14 @@ export const driveVaultStore = (
                 ),
               ),
         blobMeta: (id) => run(Drive.getBlobMeta(accessToken, id).pipe(Effect.map(toBlobItem))),
-        // Lists live siblings (1000 per page to the end) on every upload before reading `body`;
-        // exact, case-sensitive match, with the narrow concurrent-upload race on Drive accepted.
+        // Looks for the wanted name before reading `body`, and lists the whole folder only when it
+        // is taken; the narrow concurrent-upload race on Drive is accepted.
         uploadBlob: (folderId, name, mimeType, body) =>
           run(
             Effect.gen(function* () {
-              const siblings = yield* Drive.listChildren(accessToken, folderId);
+              const sameName = yield* Drive.findChildrenByName(accessToken, folderId, name);
+              const siblings =
+                sameName.length === 0 ? [] : yield* Drive.listChildren(accessToken, folderId);
               const finalName = uniqueAttachmentName(
                 name,
                 new Set(siblings.map((sibling) => sibling.name)),

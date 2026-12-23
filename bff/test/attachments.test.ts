@@ -75,7 +75,7 @@ const sibling = (id: string, name: string, mimeType = "image/png") => ({
 
 const childrenOf = (folderId: string, files: ReadonlyArray<unknown> = []): R => [
   "GET",
-  `%27${folderId}%27+in+parents+and+trashed%3Dfalse`,
+  `%27${folderId}%27+in+parents+and+`,
   json(200, { files }),
 ];
 
@@ -305,7 +305,7 @@ describe("POST /api/attachments", () => {
 
     const list = google.calls[1]!;
     expect(new URL(list.url).searchParams.get("q")).toBe(
-      "'att-folder' in parents and trashed=false",
+      "'att-folder' in parents and name='diagram.png' and trashed=false",
     );
     expect(list.headers.get("authorization")).toBe(`Bearer ${AT}`);
 
@@ -648,7 +648,7 @@ describe("POST /api/attachments", () => {
     );
 
     expect(res.status).toBe(201);
-    // When Drive is asked (find, list siblings, then upload), the body stays unread until upload.
+    // When Drive is asked (find, look the name up, then upload), the body stays unread until upload.
     expect(pulledAtUpload).toHaveLength(3);
     expect(pulledAtUpload[1]!).toBeLessThanOrEqual(1);
     expect(pulledAtUpload[2]!).toBeLessThan(payload.length / chunk / 2);
@@ -703,19 +703,13 @@ describe("POST /api/attachments", () => {
       ],
       [
         "siblings 401",
-        [
-          findAnswer([ATT_FOLDER]),
-          ["GET", "%27att-folder%27+in+parents+and+trashed%3Dfalse", json(401, {})],
-        ],
+        [findAnswer([ATT_FOLDER]), ["GET", "%27att-folder%27+in+parents+and+", json(401, {})]],
         401,
         "unauthenticated",
       ],
       [
         "siblings 500",
-        [
-          findAnswer([ATT_FOLDER]),
-          ["GET", "%27att-folder%27+in+parents+and+trashed%3Dfalse", json(500, {})],
-        ],
+        [findAnswer([ATT_FOLDER]), ["GET", "%27att-folder%27+in+parents+and+", json(500, {})]],
         502,
         "upstream_error",
       ],
@@ -1843,7 +1837,7 @@ describe("nested attachments folder paths", () => {
         contains: true,
         once: true,
       }),
-      on("GET", "%27images-id%27+in+parents+and+trashed%3Dfalse", json(200, { files: [] }), {
+      on("GET", "%27images-id%27+in+parents+and+", json(200, { files: [] }), {
         contains: true,
       }),
       on(
@@ -1920,7 +1914,7 @@ describe("nested attachments folder paths", () => {
       findIn("assets-id", [folder("images-id", "Images", ["assets-id"])]),
       [
         "GET",
-        "%27images-id%27+in+parents+and+trashed%3Dfalse",
+        "%27images-id%27+in+parents+and+",
         json(200, {
           files: [
             {

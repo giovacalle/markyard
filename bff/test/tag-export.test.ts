@@ -64,9 +64,9 @@ const listAttachmentsIn = (folderId: string, files: ReadonlyArray<unknown>): R =
   json(200, { files }),
 ];
 
-const listChildrenIn = (folderId: string, files: ReadonlyArray<unknown>): R => [
+const findSidecarIn = (folderId: string, files: ReadonlyArray<unknown>): R => [
   "GET",
-  `q=%27${folderId}%27+in+parents+and+trashed%3Dfalse&pageSize=1000&fields=nextPageToken%2Cfiles%28id%2Cname%2CmimeType%2CmodifiedTime%2CcreatedTime%29`,
+  `q=%27${folderId}%27+in+parents+and+name%3D%27.markyard-attachments.json%27`,
   json(200, { files }),
 ];
 
@@ -119,7 +119,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           },
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "img-a",
           name: "alpha.jpg",
@@ -256,7 +256,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_receipt: "receipt" },
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "sidecar-id",
           name: ATTACHMENT_SIDECAR_NAME,
@@ -329,7 +329,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           trashed: false,
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "sidecar-id",
           name: ATTACHMENT_SIDECAR_NAME,
@@ -404,7 +404,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
             appProperties: { tag_x: "x" },
           },
         ]),
-        listChildrenIn("att-folder", [
+        findSidecarIn("att-folder", [
           {
             id: "sidecar-id",
             name: ATTACHMENT_SIDECAR_NAME,
@@ -464,7 +464,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_older: "older" },
         },
       ]),
-      listChildrenIn("att-folder", []),
+      findSidecarIn("att-folder", []),
       [
         "POST",
         V2_INSERT,
@@ -534,7 +534,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_cover: "cover" },
         },
       ]),
-      listChildrenIn("images-id", []),
+      findSidecarIn("images-id", []),
       [
         "POST",
         V2_INSERT,
@@ -580,7 +580,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_new: "new" },
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "sidecar-id",
           name: ATTACHMENT_SIDECAR_NAME,
@@ -626,7 +626,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_new: "new" },
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "sidecar-id",
           name: ATTACHMENT_SIDECAR_NAME,

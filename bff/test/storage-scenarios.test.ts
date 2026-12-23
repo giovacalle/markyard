@@ -616,11 +616,12 @@ describe.each<Backend>(["drive", "s3"])("storage-agnostic scenarios (%s)", (back
             ),
             on(
               "GET",
-              "q=%27folder-archive%27+in+parents",
+              "q=%28%27folder-archive%27+in+parents+or+%27folder-projects%27+in+parents%29",
               json(200, {
                 files: [
                   {
                     id: "doc-existing",
+                    parents: ["folder-archive"],
                     name: "existing.md",
                     mimeType: "text/markdown",
                     modifiedTime: "2026-11-20T10:00:00.000Z",
@@ -629,9 +630,6 @@ describe.each<Backend>(["drive", "s3"])("storage-agnostic scenarios (%s)", (back
               }),
               { contains: true },
             ),
-            on("GET", "q=%27folder-projects%27+in+parents", json(200, { files: [] }), {
-              contains: true,
-            }),
           ]);
 
     const created = await h.send(

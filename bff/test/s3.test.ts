@@ -3,7 +3,7 @@
 // error/501 mapping.
 
 import * as Effect from "effect/Effect";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { Entropy } from "../src/application/ports.ts";
 import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
@@ -104,6 +104,38 @@ describe("SigV4 signing (AC9)", () => {
     expect(signed.headers["authorization"]).toContain(
       "Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543",
     );
+  });
+
+  it("derives_a_new_signing_key_when_the_utc_day_or_the_config_changes", async () => {
+    const config = { ...awsConfig };
+    const importKey = vi.spyOn(crypto.subtle, "importKey");
+    const authorization = async (c: typeof awsConfig, nowSeconds: number) => {
+      const signed = await Effect.runPromise(
+        signS3Request(c, { method: "GET", key: "note.md" }).pipe(
+          Effect.provideService(Entropy, {
+            nowSeconds: Effect.succeed(nowSeconds),
+            random64: Effect.succeed(new Uint8Array(64)),
+          }),
+        ),
+      );
+      return signed.headers["authorization"];
+    };
+    try {
+      const nextDay = vectorTime + 86_400;
+      const today = await authorization(config, vectorTime);
+      const derivation = importKey.mock.calls.length;
+      expect(await authorization(config, vectorTime)).toBe(today);
+      expect(importKey.mock.calls.length).toBe(derivation);
+
+      // Each signature equals the one a config that never signed before gives.
+      const tomorrow = await authorization(config, nextDay);
+      expect(tomorrow).toBe(await authorization({ ...awsConfig }, nextDay));
+      expect(await authorization(config, vectorTime)).toBe(today);
+      const otherSecret = { ...awsConfig, secretAccessKey: "another-secret" };
+      expect(await authorization(otherSecret, vectorTime)).not.toBe(today);
+    } finally {
+      importKey.mockRestore();
+    }
   });
 
   it("signs_runtime_requests_with_unsigned_payload", async () => {

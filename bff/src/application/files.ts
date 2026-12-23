@@ -219,8 +219,8 @@ const renameFile = (
     if (file.name === name) return nodeOf(file);
     const parent = parentOf(file);
     if (parent !== undefined && isValidId(parent)) {
-      const children = yield* store.listChildren(parent);
-      if (children.some((c) => c.id !== id && c.name === name))
+      const taken = yield* store.findChildrenByName(parent, name);
+      if (taken.some((c) => c.id !== id))
         return yield* Effect.fail(
           nameExists("A file with this name already exists in this folder."),
         );

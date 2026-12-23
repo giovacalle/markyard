@@ -1,6 +1,6 @@
 // `GET /api/vault/index`: every live folder and Markdown file under the root folder in one call,
 // so the web app can sync the whole vault offline and resolve any item's folder path locally.
-// Folders are listed level by level with bounded concurrency; a visited set makes a Drive folder
+// Folders are listed level by level through the store's `folderWalk`; a visited set makes a Drive folder
 // cycle harmless, and caps keep one request bounded (the answer then says `truncated`).
 
 import * as Effect from "effect/Effect";
@@ -8,8 +8,6 @@ import * as Effect from "effect/Effect";
 import { isAllowlistedImageName } from "../domain/attachments.ts";
 import { VaultStore, type StoreFailure } from "./ports.ts";
 
-/** How many folders are listed at once. */
-export const INDEX_CONCURRENCY = 4;
 export const MAX_INDEX_FOLDERS = 500;
 export const MAX_INDEX_FILES = 10_000;
 
@@ -42,11 +40,11 @@ export const vaultIndex = (
     const files: Array<IndexEntry> = [];
     const images: Array<ImageIndexEntry> = [];
     let truncated = false;
+    const listLevel = store.folderWalk(rootFolderId);
     let level = [rootFolderId];
     while (level.length > 0) {
-      const listings = yield* Effect.forEach(level, (id) => store.listChildren(id), {
-        concurrency: INDEX_CONCURRENCY,
-      });
+      const { listings, partial } = yield* listLevel(level);
+      truncated ||= partial;
       const next: Array<string> = [];
       for (const [i, children] of listings.entries()) {
         const parentId = level[i]!;

@@ -85,7 +85,7 @@ export const createDriveFolder = (
     if (problem !== undefined) return yield* Effect.fail(invalidName(problem));
     const parent = yield* pickerParent(input.parentId);
     const store = yield* VaultStore;
-    const siblings = yield* store.listChildren(parent.id);
-    if (siblings.some((c) => c.name === name)) return yield* Effect.fail(nameExists(NAME_TAKEN));
+    const taken = yield* store.findChildrenByName(parent.id, name);
+    if (taken.length > 0) return yield* Effect.fail(nameExists(NAME_TAKEN));
     return yield* store.createFolder(parent.id, name);
   });
