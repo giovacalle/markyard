@@ -493,6 +493,23 @@ export const listChildren = (
 ): DriveEffect<ReadonlyArray<DriveFile>> =>
   listAll(accessToken, `'${folderId}' in parents and trashed=false`);
 
+/**
+ * v3 `files.list` for the live children of a folder named exactly `name`. The id is spliced into
+ * `q`, so callers must have checked it with `isValidId`.
+ */
+export const findChildrenByName = (
+  accessToken: string,
+  folderId: string,
+  name: string,
+): DriveEffect<ReadonlyArray<DriveFile>> =>
+  listAll(
+    accessToken,
+    `'${folderId}' in parents and name='${escapeQueryLiteral(name)}' and trashed=false`,
+  ).pipe(
+    // Drive may match names loosely (letter case): keep the exact ones.
+    Effect.map((files) => files.filter((file) => file.name === name)),
+  );
+
 /** Folders asked for in one `files.list` query, so its URL stays under 2 kB of ids. */
 const FOLDERS_PER_QUERY = 25;
 /** `files.list` queries of one folder walk that run at once. */

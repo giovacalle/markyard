@@ -247,6 +247,11 @@ export interface VaultStoreService {
   readonly listChildren: (
     folderId: string,
   ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  /** The live children of a folder named exactly `name` (several on Drive), without listing it. */
+  readonly findChildrenByName: (
+    folderId: string,
+    name: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
   /**
    * Opens one walk of the folders under `rootFolderId`. A store may answer the walk with fewer
    * calls than one per folder: Drive lists several folders per query, S3 reads the tree flat.

@@ -375,7 +375,11 @@ export const renameAttachment = (
     if (extProblem !== undefined) return yield* Effect.fail(invalidRequest(extProblem));
     const parent = parentOf(record);
     if (parent === undefined) return yield* Effect.fail(notFound());
-    const siblings = yield* store.listChildren(parent);
+    // The whole folder is listed only when another item has the wanted name.
+    const sameName = yield* store.findChildrenByName(parent, parsed.name);
+    const siblings = sameName.some((s) => s.id !== record.id)
+      ? yield* store.listChildren(parent)
+      : [];
     const taken = new Set(
       siblings.filter((sibling) => sibling.live && sibling.id !== record.id).map((s) => s.name),
     );
@@ -488,10 +492,8 @@ export const exportAttachmentTags = (
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
 
-    const children = yield* store.listChildren(folderId);
-    const existing = children
-      .filter((child) => isLiveFileItem(child) && child.name === ATTACHMENT_SIDECAR_NAME)
-      .sort(compareOldestFirst)[0];
+    const sameName = yield* store.findChildrenByName(folderId, ATTACHMENT_SIDECAR_NAME);
+    const existing = sameName.filter(isLiveFileItem).sort(compareOldestFirst)[0];
 
     let sidecar: AttachmentSidecar = EMPTY_SIDECAR;
     let existingBytes: Uint8Array | undefined;

@@ -87,8 +87,13 @@ const MAX_SIDECAR_ATTEMPTS = 3;
 const MAX_WALK_PAGES = 45;
 /** Sorts after every key of a folder when appended to its prefix. */
 const LAST_KEY = "\u{10ffff}";
+/**
+ * Keys moved by one folder batch. The worst case is 2 + 10 * 4 + 2 = 44 S3 calls: list and marker
+ * check, two HEADs, copy and delete per key, then the two calls that finish the move.
+ */
 const FOLDER_BATCH_KEYS = 10;
-const MAX_SUBREQUESTS_PER_BATCH = 44;
+/** Keys moved at once: a Worker holds at most six open connections per request. */
+const FOLDER_BATCH_CONCURRENCY = 5;
 const MAX_SUBREQUESTS_PER_REQUEST = 50;
 // Conservative caller overhead before `trash`: `Files.trashFile` -> `getItem` spends 1 HEAD for a
 // file (and at most 3 S3 calls for any `getItem`).
@@ -566,68 +571,6 @@ export const s3VaultStore = (
         return { names, complete: false };
       });
 
-    const getItemImpl = (id: string): Effect.Effect<VaultItem, StoreFailure> =>
-      run(
-        Effect.gen(function* () {
-          const { prefix: acctPrefix, relPath } = yield* resolveAny(id);
-          if (relPath === "") return rootItem;
-
-          const name = baseNameOfRelPath(relPath);
-          const parent = parentIdOfRelPath(relPath);
-          const objectKey = `${acctPrefix}${relPath}`;
-
-          const fileHead = yield* S3.headObject(config, objectKey).pipe(
-            Effect.catch((err) =>
-              err instanceof NotFound ? Effect.succeed(undefined) : Effect.fail(err),
-            ),
-          );
-          if (fileHead !== undefined) {
-            return {
-              id,
-              name,
-              kind: kindOf({ name, mimeType: NON_NATIVE_FILE_MIME }),
-              modifiedTime: fileHead.lastModified,
-              parents: [parent],
-              live: true,
-              blob: true,
-            };
-          }
-
-          const markerKey = `${objectKey}/`;
-          const markerHead = yield* S3.headObject(config, markerKey).pipe(
-            Effect.catch((err) =>
-              err instanceof NotFound ? Effect.succeed(undefined) : Effect.fail(err),
-            ),
-          );
-          if (markerHead !== undefined) {
-            return {
-              id,
-              name,
-              kind: "folder",
-              modifiedTime: markerHead.lastModified,
-              parents: [parent],
-              live: true,
-              blob: false,
-            };
-          }
-
-          const listed = yield* S3.listObjectsV2(config, markerKey, { maxKeys: 1 });
-          if (listed.contents.length > 0 || listed.commonPrefixes.length > 0) {
-            return {
-              id,
-              name,
-              kind: "folder",
-              modifiedTime: S3.EPOCH_ISO,
-              parents: [parent],
-              live: true,
-              blob: false,
-            };
-          }
-
-          return yield* Effect.fail(notFound());
-        }),
-      );
-
     const headOrUndefined = (
       key: string,
     ): Effect.Effect<S3.HeadResult | undefined, StoreFailure, S3.S3R> =>
@@ -643,8 +586,89 @@ export const s3VaultStore = (
       );
 
     /**
-     * Moves one bounded batch of keys from `sourceRel/` to `destRel/`, staying strictly under
-     * `MAX_SUBREQUESTS_PER_BATCH` (< Workers Free 50-subrequest limit). Before touching any child,
+     * The item `id` names: a file, else a folder. `expected: "folder"` checks both keys at once, so
+     * a folder costs no extra round trip.
+     */
+    const getItemImpl = (id: string, expected?: "folder"): Effect.Effect<VaultItem, StoreFailure> =>
+      run(
+        Effect.gen(function* () {
+          const { prefix: acctPrefix, relPath } = yield* resolveAny(id);
+          if (relPath === "") return rootItem;
+
+          const name = baseNameOfRelPath(relPath);
+          const parent = parentIdOfRelPath(relPath);
+          const fileKey = `${acctPrefix}${relPath}`;
+          const markerKey = `${fileKey}/`;
+
+          let file: S3.HeadResult | undefined;
+          let marker: S3.HeadResult | undefined;
+          if (expected === "folder") {
+            [file, marker] = yield* Effect.all(
+              [headOrUndefined(fileKey), headOrUndefined(markerKey)],
+              { concurrency: 2 },
+            );
+          } else {
+            file = yield* headOrUndefined(fileKey);
+            if (file === undefined) marker = yield* headOrUndefined(markerKey);
+          }
+          if (file !== undefined) return fileItem(relPath, name, parent, file.lastModified);
+          if (marker !== undefined)
+            return { ...folderItem(relPath, name, parent), modifiedTime: marker.lastModified };
+          if (yield* hasObjectsUnder(markerKey)) return folderItem(relPath, name, parent);
+          return yield* Effect.fail(notFound());
+        }),
+      );
+
+    const findChildrenByNameImpl = (
+      folderId: string,
+      name: string,
+    ): Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure> =>
+      run(
+        Effect.gen(function* () {
+          const { prefix: acctPrefix, relPath: folderRel } = yield* resolveAny(folderId);
+          const relPath = joinRelPath(folderRel, name);
+          if (relPath === undefined || isHiddenPath(relPath)) return [];
+          const key = `${acctPrefix}${relPath}`;
+          const [file, isFolder] = yield* Effect.all(
+            [headOrUndefined(key), hasObjectsUnder(`${key}/`)],
+            { concurrency: 2 },
+          );
+          if (file !== undefined) return [fileItem(relPath, name, folderId, file.lastModified)];
+          return isFolder ? [folderItem(relPath, name, folderId)] : [];
+        }),
+      );
+
+    /**
+     * HEAD of the object at `relPath` plus `sidecar`, the read of its folder's tag sidecar, when the
+     * object is an image. Both run at once when the file name already says so.
+     */
+    const headWithSidecar = <A>(
+      acctPrefix: string,
+      relPath: string,
+      sidecar: Effect.Effect<A, StoreFailure, S3.S3R>,
+    ): Effect.Effect<
+      { readonly head: S3.HeadResult; readonly sidecar: A | undefined },
+      StoreFailure,
+      S3.S3R
+    > =>
+      Effect.gen(function* () {
+        const name = baseNameOfRelPath(relPath);
+        const readHead = S3.headObject(config, `${acctPrefix}${relPath}`);
+        if (isAllowlistedImageName(name)) {
+          // A failed HEAD (a missing file) is the answer, whatever the sidecar read says.
+          const [head, read] = yield* Effect.all([readHead, Effect.exit(sidecar)], {
+            concurrency: 2,
+          });
+          return { head, sidecar: yield* read };
+        }
+        const head = yield* readHead;
+        const isImage = imageMimeOf(resolvedBlobMime(name, head.contentType)) !== undefined;
+        return { head, sidecar: isImage ? yield* sidecar : undefined };
+      });
+
+    /**
+     * Moves one bounded batch of keys from `sourceRel/` to `destRel/`, staying under the Workers
+     * Free 50-subrequest limit (see `FOLDER_BATCH_KEYS`). Before touching any child,
      * verifies the destination marker still carries `claim`. Each key is copied only when missing
      * at the destination; if already present, its ETag and size must match the source before the
      * source is deleted. On completion, deletes the source marker (if present) and clears the
@@ -665,14 +689,17 @@ export const s3VaultStore = (
       Effect.gen(function* () {
         const sourcePrefix = `${acctPrefix}${sourceRel}/`;
         const destPrefix = `${acctPrefix}${destRel}/`;
-        const page = yield* S3.listObjectsV2(config, sourcePrefix, {
-          maxKeys: FOLDER_BATCH_KEYS + 1,
-        });
+        const [page, destMarker] = yield* Effect.all(
+          [
+            S3.listObjectsV2(config, sourcePrefix, { maxKeys: FOLDER_BATCH_KEYS + 1 }),
+            headOrUndefined(destPrefix),
+          ],
+          { concurrency: 2 },
+        );
 
         if (page.contents.length === 0) {
           // Source is empty: either the final response of the last batch was lost (destination
           // already exists -> idempotent completion), or the source never existed (404).
-          const destMarker = yield* headOrUndefined(destPrefix);
           if (destMarker !== undefined) {
             const existingClaim = destMarker.metadata[CLAIM_META_KEY];
             if (existingClaim !== undefined && existingClaim !== claim) {
@@ -689,76 +716,52 @@ export const s3VaultStore = (
           return yield* Effect.fail(notFound());
         }
 
-        const destMarker = yield* headOrUndefined(destPrefix);
         if (destMarker === undefined || destMarker.metadata[CLAIM_META_KEY] !== claim) {
           return yield* Effect.fail(nameExists(NAME_TAKEN));
         }
 
         const hasSourceMarker = page.contents.some((obj) => obj.key === sourcePrefix);
         const childKeys = page.contents.filter((obj) => obj.key !== sourcePrefix);
-        let callsUsed = 2;
-        let processedThisBatch = 0;
+        const batch = childKeys.slice(0, FOLDER_BATCH_KEYS);
+        yield* Effect.forEach(
+          batch,
+          (obj) =>
+            Effect.gen(function* () {
+              const destKey = `${destPrefix}${obj.key.slice(sourcePrefix.length)}`;
+              const destHead = yield* headOrUndefined(destKey);
+              let srcEtag = obj.etag;
+              let srcSize = obj.size;
+              if (srcEtag === undefined) {
+                const srcHead = yield* S3.headObject(config, obj.key);
+                srcEtag = srcHead.etag;
+                srcSize = srcHead.contentLength ?? obj.size;
+              }
 
-        for (const obj of childKeys) {
-          if (processedThisBatch >= FOLDER_BATCH_KEYS) break;
-          if (processedThisBatch > 0 && callsUsed + 4 > MAX_SUBREQUESTS_PER_BATCH) break;
+              if (destHead === undefined) {
+                yield* S3.copyObject(config, obj.key, destKey, srcEtag);
+              } else {
+                const sameSize =
+                  destHead.contentLength === undefined || destHead.contentLength === srcSize;
+                if (destHead.etag !== srcEtag || !sameSize) {
+                  return yield* Effect.fail(conflict(false));
+                }
+              }
+              yield* S3.deleteObject(config, obj.key);
+            }),
+          { concurrency: FOLDER_BATCH_CONCURRENCY, discard: true },
+        );
 
-          const suffix = obj.key.slice(sourcePrefix.length);
-          const destKey = `${destPrefix}${suffix}`;
-          const destHead = yield* headOrUndefined(destKey);
-          callsUsed += 1;
-
-          let srcEtag = obj.etag;
-          let srcSize = obj.size;
-          if (srcEtag === undefined) {
-            const srcHead = yield* S3.headObject(config, obj.key);
-            callsUsed += 1;
-            srcEtag = srcHead.etag;
-            srcSize = srcHead.contentLength ?? obj.size;
-          }
-
-          if (destHead === undefined) {
-            yield* S3.copyObject(config, obj.key, destKey, srcEtag);
-            callsUsed += 1;
-            yield* S3.deleteObject(config, obj.key);
-            callsUsed += 1;
-          } else {
-            const sameEtag = destHead.etag === srcEtag;
-            const sameSize =
-              destHead.contentLength === undefined || destHead.contentLength === srcSize;
-            if (!sameEtag || !sameSize) {
-              return yield* Effect.fail(conflict(false));
-            }
-            yield* S3.deleteObject(config, obj.key);
-            callsUsed += 1;
-          }
-          processedThisBatch += 1;
-        }
-
-        const hasMoreChildren = page.isTruncated || processedThisBatch < childKeys.length;
-        const totalProcessed = priorProcessed + processedThisBatch;
-        if (!hasMoreChildren) {
-          // Reserve room for deleting the source marker (if any) plus the claim-clearing PUT.
-          const completionCalls = hasSourceMarker ? 2 : 1;
-          if (callsUsed + completionCalls <= MAX_SUBREQUESTS_PER_BATCH) {
-            if (hasSourceMarker) {
-              yield* S3.deleteObject(config, sourcePrefix);
-            }
-            yield* S3.putObject(config, destPrefix, new Uint8Array(0), NON_NATIVE_FILE_MIME);
-            return { done: true as const, modifiedTime: yield* nowIso };
-          }
+        const totalProcessed = priorProcessed + batch.length;
+        if (page.isTruncated || batch.length < childKeys.length) {
           return {
             done: false as const,
             cursor: encodeFolderCursor(destRel, totalProcessed, claim),
             processed: totalProcessed,
           };
         }
-
-        return {
-          done: false as const,
-          cursor: encodeFolderCursor(destRel, totalProcessed, claim),
-          processed: totalProcessed,
-        };
+        if (hasSourceMarker) yield* S3.deleteObject(config, sourcePrefix);
+        yield* S3.putObject(config, destPrefix, new Uint8Array(0), NON_NATIVE_FILE_MIME);
+        return { done: true as const, modifiedTime: yield* nowIso };
       });
 
     return {
@@ -788,15 +791,17 @@ export const s3VaultStore = (
             currentRel = parentRelPath(currentRel);
           }
           if (folderId !== rootFolderId) {
-            const item = yield* getItemImpl(folderId);
+            const item = yield* getItemImpl(folderId, "folder");
             if (!isLiveFolderItem(item)) return yield* Effect.fail(notFound());
           }
           return chain;
         }),
 
-      getItem: getItemImpl,
+      getItem: (id) => getItemImpl(id),
 
       listChildren: listChildrenImpl,
+
+      findChildrenByName: findChildrenByNameImpl,
 
       folderWalk: (rootFolderId) => {
         let tree: Effect.Success<ReturnType<typeof readTree>> | undefined;
@@ -1029,10 +1034,10 @@ export const s3VaultStore = (
               );
               const destKey = `${acctPrefix}${destRel}`;
               const destPrefix = `${destKey}/`;
-              const [existingFile, destHasObjects] = yield* Effect.all([
-                headOrUndefined(destKey),
-                hasObjectsUnder(destPrefix),
-              ]);
+              const [existingFile, destHasObjects] = yield* Effect.all(
+                [headOrUndefined(destKey), hasObjectsUnder(destPrefix)],
+                { concurrency: 2 },
+              );
               if (existingFile !== undefined) {
                 return yield* Effect.fail(nameExists(NAME_TAKEN));
               }
@@ -1265,10 +1270,10 @@ export const s3VaultStore = (
               if (candidateRel === undefined) return yield* Effect.fail(s3Unreachable());
               const candidateKey = `${acctPrefix}${candidateRel}`;
               const candidatePrefix = `${candidateKey}/`;
-              const [existingFile, slotHasObjects] = yield* Effect.all([
-                headOrUndefined(candidateKey),
-                hasObjectsUnder(candidatePrefix),
-              ]);
+              const [existingFile, slotHasObjects] = yield* Effect.all(
+                [headOrUndefined(candidateKey), hasObjectsUnder(candidatePrefix)],
+                { concurrency: 2 },
+              );
               if (existingFile !== undefined || slotHasObjects) continue;
 
               const claimed = yield* S3.putObjectIfNoneMatch(
@@ -1328,7 +1333,9 @@ export const s3VaultStore = (
         run(
           Effect.gen(function* () {
             const { prefix: acctPrefix, relPath: folderRel } = yield* resolveAny(folderId);
-            const siblings = yield* listChildrenImpl(folderId);
+            // The whole folder is listed only when the wanted name is taken.
+            const sameName = yield* findChildrenByNameImpl(folderId, name);
+            const siblings = sameName.length === 0 ? [] : yield* listChildrenImpl(folderId);
             const finalName = uniqueAttachmentName(
               name,
               new Set(siblings.map((sibling) => sibling.name)),
@@ -1423,14 +1430,12 @@ export const s3VaultStore = (
         run(
           Effect.gen(function* () {
             const { prefix: acctPrefix, relPath } = yield* resolveNonRoot(id);
-            const head = yield* S3.headObject(config, `${acctPrefix}${relPath}`);
-            const name = baseNameOfRelPath(relPath);
-            const mimeType = resolvedBlobMime(name, head.contentType);
-            const sidecar =
-              imageMimeOf(mimeType) === undefined
-                ? EMPTY_SIDECAR
-                : yield* readSidecarLenient(acctPrefix, parentRelPath(relPath));
-            return buildAttachmentRecord(id, relPath, head, sidecar);
+            const { head, sidecar } = yield* headWithSidecar(
+              acctPrefix,
+              relPath,
+              readSidecarLenient(acctPrefix, parentRelPath(relPath)),
+            );
+            return buildAttachmentRecord(id, relPath, head, sidecar ?? EMPTY_SIDECAR);
           }),
         ),
 
@@ -1439,18 +1444,17 @@ export const s3VaultStore = (
           run(
             Effect.gen(function* () {
               const { prefix: acctPrefix, relPath } = yield* resolveNonRoot(id);
-              const head = yield* S3.headObject(config, `${acctPrefix}${relPath}`);
               const name = baseNameOfRelPath(relPath);
               const folderRel = parentRelPath(relPath);
-              const mimeType = resolvedBlobMime(name, head.contentType);
-              const fetchedSidecar =
-                imageMimeOf(mimeType) === undefined
-                  ? undefined
-                  : yield* S3.getObjectTextWithEtag(
-                      config,
-                      sidecarKey(acctPrefix, folderRel),
-                      MAX_SIDECAR_BYTES,
-                    );
+              const { head, sidecar: fetchedSidecar } = yield* headWithSidecar(
+                acctPrefix,
+                relPath,
+                S3.getObjectTextWithEtag(
+                  config,
+                  sidecarKey(acctPrefix, folderRel),
+                  MAX_SIDECAR_BYTES,
+                ),
+              );
               const initialSidecar =
                 fetchedSidecar === undefined
                   ? EMPTY_SIDECAR

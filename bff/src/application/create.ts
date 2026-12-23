@@ -42,8 +42,7 @@ export const createFile = (
     const store = yield* VaultStore;
     const folder = yield* store.getItem(folderId);
     if (!isLiveFolderItem(folder)) return yield* Effect.fail(notFound());
-    const children = yield* store.listChildren(folderId);
-    if (children.some((c) => c.name === name)) {
+    if ((yield* store.findChildrenByName(folderId, name)).length > 0) {
       return yield* Effect.fail(nameExists("A file with this name already exists in this folder."));
     }
     const created = yield* store.createNote(folderId, name, content);

@@ -102,8 +102,8 @@ export const create = (
     const name = yield* folderName(body);
     yield* liveFolder(parentFolderId);
     const store = yield* VaultStore;
-    const siblings = yield* store.listChildren(parentFolderId);
-    if (siblings.some((c) => c.name === name)) return yield* Effect.fail(nameExists(NAME_TAKEN));
+    const taken = yield* store.findChildrenByName(parentFolderId, name);
+    if (taken.length > 0) return yield* Effect.fail(nameExists(NAME_TAKEN));
     return yield* store.createFolder(parentFolderId, name);
   });
 
@@ -179,8 +179,8 @@ const rename = (
     if (!store.atomicFolderDestination) {
       const parent = parentOf(folder);
       if (parent !== undefined && isValidId(parent)) {
-        const siblings = yield* store.listChildren(parent);
-        if (siblings.some((c) => c.id !== id && c.name === name)) {
+        const taken = yield* store.findChildrenByName(parent, name);
+        if (taken.some((c) => c.id !== id)) {
           return yield* Effect.fail(nameExists(NAME_TAKEN));
         }
       }
