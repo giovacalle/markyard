@@ -10,18 +10,23 @@ FROM ${NODE_IMAGE} AS base
 ARG PNPM_VERSION
 RUN npm install -g pnpm@${PNPM_VERSION} && npm cache clean --force
 WORKDIR /app
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# No root package.json: with it, pnpm adds the root's own tools (Alchemy, workerd, Playwright) to every
+# filtered install.
+COPY pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY web/package.json web/
 COPY bff/package.json bff/
 COPY host-node/package.json host-node/
 
 FROM base AS build
-RUN pnpm install --frozen-lockfile
-COPY . .
+RUN pnpm install --frozen-lockfile --filter markyard-web
+COPY web web
 RUN pnpm --dir web build
 
 FROM base AS deps
 RUN pnpm install --frozen-lockfile --prod --filter @markyard/bff --filter @markyard/host-node
+# Node loads only the compiled JavaScript: drop effect's sources and docs, type declarations and source maps.
+RUN rm -rf node_modules/.pnpm/effect@*/node_modules/effect/src node_modules/.pnpm/effect@*/node_modules/effect/ai-docs \
+  && find node_modules -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.map' \) -delete
 
 FROM ${NODE_IMAGE}
 ENV NODE_ENV=production PORT=8080 HOST=0.0.0.0
