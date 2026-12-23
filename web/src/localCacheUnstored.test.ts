@@ -24,7 +24,7 @@ import { isLocalId } from "./localIds";
 import { OpsQueue } from "./opsQueue";
 import { SyncQueue } from "./syncQueue";
 import { childrenKey } from "./treeCache";
-import { startServer } from "./test-app";
+import { fillStorage, startServer } from "./test-app";
 import { setOnline } from "./test-online";
 
 const server = startServer();
@@ -36,27 +36,6 @@ afterEach(() => {
 
 function makeNode(id: string, name: string, kind: DriveNode["kind"]): DriveNode {
   return { id, name, kind, modifiedTime: "2026-11-23T10:00:00.000Z" };
-}
-
-/** Makes every write to the named stores fail as it does when the storage quota is used up. */
-function fillStorage(...stores: string[]) {
-  const spies = (["put", "add"] as const).map((method) => {
-    const original = IDBObjectStore.prototype[method];
-    return vi.spyOn(IDBObjectStore.prototype, method).mockImplementation(function (
-      this: IDBObjectStore,
-      value: unknown,
-      key?: IDBValidKey,
-    ) {
-      if (stores.includes(this.name)) {
-        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-      }
-      return key === undefined ? original.call(this, value) : original.call(this, value, key);
-    });
-  });
-  return {
-    free: () => spies.forEach((spy) => spy.mockRestore()),
-    attempts: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
-  };
 }
 
 function makeHarness() {

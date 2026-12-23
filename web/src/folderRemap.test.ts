@@ -18,7 +18,7 @@ import {
 import { makeOpId } from "./localIds";
 import { OpsQueue } from "./opsQueue";
 import { SyncQueue } from "./syncQueue";
-import { deferred, startServer } from "./test-app";
+import { deferred, fillStorage, startServer } from "./test-app";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 
 const server = startServer();
@@ -164,46 +164,89 @@ it("sends an edit made during a folder rename to the note's new path", async () 
 });
 
 it.each([
-  { stored: "nothing", earlier: undefined },
-  { stored: "an earlier edit", earlier: "first" },
+  { storage: "free", earlier: undefined },
+  { storage: "free", earlier: "first" },
+  { storage: "full", earlier: undefined },
+  { storage: "full", earlier: "first" },
 ])(
-  "moves an edit stored under the old path right after the move, over $stored",
-  async ({ earlier }) => {
-    const { queryClient, syncQueue } = await setUp(1, 1);
+  "sends the last edit made while the notes move, with storage $storage and earlier edit $earlier",
+  async ({ storage, earlier }) => {
+    const { queryClient, syncQueue } = await setUp(1, 20);
     const saved: Array<{ id: string; text: string; ifMatch: string | null }> = [];
     server.use(
       http.put("/api/files/:id/content", async ({ params, request }) => {
+        const id = String(params.id);
+        if (id.startsWith("s3:old")) {
+          return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+        }
         const ifMatch = request.headers.get("If-Match");
-        saved.push({ id: String(params.id), text: await request.text(), ifMatch });
+        saved.push({ id, text: await request.text(), ifMatch });
         return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
       }),
     );
     if (earlier !== undefined) {
       await upsertPendingWrite("s3:old/0/0.md", earlier, '"r1"', "base");
     }
+    let moves = 0;
 
     await remapFolderSubtreeIds({
       queryClient,
       syncQueue,
       oldFolderId: "s3:old",
       updatedFolder: makeNode("s3:new", "new", "folder"),
-      runSerialized: async (fn) => {
-        const result = await fn();
-        if ((await readCachedFile("s3:new/0/0.md")) !== undefined) {
-          await upsertPendingWrite("s3:old/0/0.md", "typed late", '"r1"', "base");
+      runSerialized: (fn) => {
+        moves += 1;
+        // The first move is the folder itself, the second all it holds.
+        if (moves === 2 && storage === "full") {
+          fillStorage("outbox");
         }
-        return result;
+        const moving = fn();
+        if (moves === 2) {
+          syncQueue.enqueueSave("s3:old/0/0.md", "typed", '"r1"', "base");
+          syncQueue.enqueueSave("s3:old/0/0.md", "typed last", '"r1"', "base");
+        }
+        return moving;
       },
     });
 
     await vi.waitFor(() => expect(syncQueue.getFileState("s3:new/0/0.md").status).toBe("synced"));
-    expect(saved).toEqual([{ id: "s3:new/0/0.md", text: "typed late", ifMatch: '"r1"' }]);
-    expect((await readCachedFile("s3:new/0/0.md"))?.text).toBe("typed late");
+    expect(saved).toEqual([{ id: "s3:new/0/0.md", text: "typed last", ifMatch: '"r1"' }]);
+    expect((await readCachedFile("s3:new/0/0.md"))?.text).toBe("typed last");
     expect(await readPendingWrite("s3:old/0/0.md")).toBeUndefined();
-    expect(await readCachedFile("s3:old/0/0.md")).toBeUndefined();
+    expect(await readPendingWrite("s3:new/0/0.md")).toBeUndefined();
     syncQueue.dispose();
   },
 );
+
+it("shows a queued rename in a subfolder already listed under its new path", async () => {
+  const { queryClient, syncQueue, renamed } = await setUp(1, 1);
+  const listed = renamed.listings.get("s3:new/0")!;
+  queryClient.setQueryData(childrenKey("s3:new/0"), listed);
+  await writeCachedFolder("s3:new/0", listed);
+  await enqueueOrCoalesceOp({
+    opId: makeOpId(),
+    kind: "rename_file",
+    targetId: "s3:old/0/0.md",
+    targetName: "queued.md",
+    name: "queued.md",
+    previousName: "0.md",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  await remapFolderSubtreeIds({
+    queryClient,
+    syncQueue,
+    oldFolderId: "s3:old",
+    updatedFolder: makeNode("s3:new", "new", "folder"),
+  });
+
+  const expected = [makeNode("s3:new/0/0.md", "queued.md", "markdown")];
+  expect(queryClient.getQueryData(childrenKey("s3:new/0"))).toEqual(expected);
+  const stored = (await readAllCachedFolders()).find((f) => f.folderId === "s3:new/0");
+  expect(stored?.nodes).toEqual(expected);
+  syncQueue.dispose();
+});
 
 it("reads the queued operations twice, and the vault index once, for each one it replays", async () => {
   const { queryClient, syncQueue, renamed } = await setUp(1, 20);

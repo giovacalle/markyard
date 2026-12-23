@@ -212,19 +212,20 @@ export function remapListings(
   queryClient: QueryClient,
   nodes: ReadonlyMap<string, DriveNode>,
 ): void {
-  for (const [folderId, list] of listings(queryClient)) {
-    const next = replaceNodesInList(list, nodes);
-    if (next !== list) {
-      queryClient.setQueryData<DriveNode[]>(childrenKey(folderId), next);
-    }
-  }
+  // Merged before the ids change, so that a queued rename also shows where both lists have the node.
   for (const [oldId, { id, kind }] of nodes) {
     const children = queryClient.getQueryData<DriveNode[]>(childrenKey(oldId));
-    if (kind === "folder" && children !== undefined) {
+    if (kind === "folder" && children !== undefined && id !== oldId) {
       queryClient.setQueryData<DriveNode[]>(childrenKey(id), (existing) =>
         mergeNodeLists(existing ?? [], children),
       );
       queryClient.removeQueries({ queryKey: childrenKey(oldId), exact: true });
+    }
+  }
+  for (const [folderId, list] of listings(queryClient)) {
+    const next = replaceNodesInList(list, nodes);
+    if (next !== list) {
+      queryClient.setQueryData<DriveNode[]>(childrenKey(folderId), next);
     }
   }
 }

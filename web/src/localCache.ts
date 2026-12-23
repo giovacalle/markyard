@@ -2524,20 +2524,24 @@ async function remapOpsAndFolders(
   }
 
   const listings = new Map<string, DriveNode[]>();
-  const changed = new Set<string>();
   for (const { folderId, nodes: list } of await db.folders.toArray()) {
-    const next = replaceNodesInList(list, displayNodes);
-    listings.set(folderId, next);
-    if (next !== list) {
-      changed.add(folderId);
-    }
+    listings.set(folderId, list);
   }
+  const changed = new Set<string>();
+  // Merged before the ids change, so that a queued rename also shows where both lists have the node.
   for (const [oldId, { id, kind }] of nodes) {
     const list = listings.get(oldId);
     if (kind === "folder" && list !== undefined && id !== oldId) {
       listings.delete(oldId);
       listings.set(id, mergeNodeLists(listings.get(id) ?? [], list));
       changed.add(oldId).add(id);
+    }
+  }
+  for (const [folderId, list] of listings) {
+    const next = replaceNodesInList(list, displayNodes);
+    if (next !== list) {
+      listings.set(folderId, next);
+      changed.add(folderId);
     }
   }
   for (const folderId of changed) {
@@ -2675,8 +2679,8 @@ export async function remapItemIdInDb(
 
 /**
  * Moves the edits that were stored under an old id (the keys of `nodes`) while
- * `remapItemIdsInDb` was running to the new ids, and answers those. An edit already stored under
- * the new id later than that is kept.
+ * `remapItemIdsInDb` was running to the new ids, and answers those. Each replaces the earlier edit
+ * moved by it, and keeps that one's base.
  */
 export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Promise<string[]> {
   return keep(async (db) => {
@@ -2689,17 +2693,11 @@ export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Pr
         const fileId = nodes.get(late.fileId)!.id;
         await db.outbox.delete(late.fileId);
         await db.files.delete(late.fileId);
-        const existing = await db.outbox.get(fileId);
-        if (existing !== undefined && existing.updatedAt > late.updatedAt) {
-          continue;
-        }
+        const { baseRevision, baseText, seq } = (await db.outbox.get(fileId)) ?? late;
         const { text, updatedAt } = late;
-        const entry: PendingWrite =
-          existing === undefined
-            ? { ...late, fileId }
-            : { ...existing, text, updatedAt, seq: existing.seq + 1 };
-        await db.outbox.put(entry);
-        await db.files.put({ fileId, text, revision: entry.baseRevision, updatedAt });
+        // Another tab may be sending the earlier edit: the new `seq` keeps this one queued.
+        await db.outbox.put({ fileId, text, baseRevision, baseText, seq: seq + 1, updatedAt });
+        await db.files.put({ fileId, text, revision: baseRevision, updatedAt });
         moved.push(fileId);
       }
       return moved;

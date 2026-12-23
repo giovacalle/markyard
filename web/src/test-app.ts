@@ -1,7 +1,7 @@
 import { act } from "@testing-library/react";
 import { HttpResponse, type RequestHandler } from "msw";
 import { setupServer, type SetupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, vi } from "vite-plus/test";
 import type { DriveNode, NodeKind } from "./api";
 import { watchRequests } from "./test-settled";
 
@@ -69,4 +69,25 @@ export function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+/** Makes every write to the named stores fail as it does when the storage quota is used up. */
+export function fillStorage(...stores: string[]) {
+  const spies = (["put", "add"] as const).map((method) => {
+    const original = IDBObjectStore.prototype[method];
+    return vi.spyOn(IDBObjectStore.prototype, method).mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (stores.includes(this.name)) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      return key === undefined ? original.call(this, value) : original.call(this, value, key);
+    });
+  });
+  return {
+    free: () => spies.forEach((spy) => spy.mockRestore()),
+    attempts: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
+  };
 }

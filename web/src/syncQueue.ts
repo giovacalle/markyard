@@ -388,6 +388,12 @@ export class SyncQueue {
     return next;
   }
 
+  /** Settles once the edits of `fileIds` now being stored are; `undefined` when there are none. */
+  unfinishedWrites(fileIds: Iterable<string>): Promise<unknown> | undefined {
+    const writes = Array.from(fileIds).flatMap((id) => this.writeChains.get(id) ?? []);
+    return writes.length === 0 ? undefined : Promise.allSettled(writes);
+  }
+
   /**
    * Loads any edits persisted in IndexedDB's outbox from a previous session and triggers a
    * background sync if online.

@@ -306,6 +306,18 @@ export async function remapFolderSubtreeIds(
   if (nodes.size > 0) {
     const { items, withOutbox, rewrittenOps } = await run(() => remapItemIdsInDb(nodes));
     options.onOpsRewritten?.(rewrittenOps);
+
+    // Edits made during the transaction above are stored right after it, under the old ids. The
+    // transfer below drops the ones still waiting, so they all have to be stored and moved first.
+    // Nothing may wait between the last check and the transfer.
+    const unsent = new Set(Array.from(withOutbox, (oldId) => nodes.get(oldId)!.id));
+    let writes = syncQueue?.unfinishedWrites(nodes.keys());
+    do {
+      await writes;
+      (await moveLatePendingWrites(nodes)).forEach((id) => unsent.add(id));
+      writes = syncQueue?.unfinishedWrites(nodes.keys());
+    } while (writes !== undefined);
+
     remapListings(
       queryClient,
       new Map(Array.from(items, ([oldId, { displayNode }]) => [oldId, displayNode])),
@@ -330,10 +342,7 @@ export async function remapFolderSubtreeIds(
       remapRecentFile(oldId, node.id);
     }
 
-    // An edit made during the transaction above was stored right after it, under the old id. No
-    // save goes on under an old id, so the edits of these notes have to be sent from here.
-    const unsent = new Set(await moveLatePendingWrites(nodes));
-    withOutbox.forEach((oldId) => unsent.add(nodes.get(oldId)!.id));
+    // No save goes on under an old id, so the edits of these notes have to be sent from here.
     for (const fileId of unsent) {
       void syncQueue?.flushFile(fileId, { force: true });
     }
