@@ -2357,10 +2357,7 @@ export class OpsQueue {
     if (!this.isEpochCurrent(epoch)) {
       return;
     }
-    const remaining = await this.runSerialized(async () => {
-      await deletePendingOp(opId);
-      return await readAllPendingOps();
-    });
+    const remaining = await this.runSerialized(() => deletePendingOp(opId));
     if (this.isEpochCurrent(epoch)) {
       this.syncOpsFromDb(remaining);
     }
@@ -2371,11 +2368,8 @@ export class OpsQueue {
     afterDelete?: (remaining: PendingOp[]) => Promise<void> | void,
   ): Promise<void> {
     const remaining = await this.runSerialized(async () => {
-      await deletePendingOp(opId);
-      const nextOps = await readAllPendingOps();
-      if (afterDelete !== undefined) {
-        await afterDelete(nextOps);
-      }
+      const nextOps = await deletePendingOp(opId);
+      await afterDelete?.(nextOps);
       return nextOps;
     });
     this.retries.reset(opId);

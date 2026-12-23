@@ -1,0 +1,243 @@
+import { QueryClient } from "@tanstack/react-query";
+import { HttpResponse, http } from "msw";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import type { DriveNode, VaultIndex } from "./api";
+import { remapFolderSubtreeIds } from "./folderRemap";
+import {
+  enqueueOrCoalesceOp,
+  readAllCachedFolders,
+  readAllPendingOps,
+  readCachedFile,
+  readPendingWrite,
+  upsertPendingWrite,
+  writeCachedFile,
+  writeCachedFolder,
+  writeCachedSession,
+  writeCachedVaultIndex,
+} from "./localCache";
+import { makeOpId } from "./localIds";
+import { OpsQueue } from "./opsQueue";
+import { SyncQueue } from "./syncQueue";
+import { deferred, startServer } from "./test-app";
+import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
+
+const server = startServer();
+const MODIFIED = "2026-11-23T10:00:00.000Z";
+
+beforeEach(() => writeCachedSession("owner@example.com"));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function makeNode(id: string, name: string, kind: DriveNode["kind"]): DriveNode {
+  return { id, name, kind, modifiedTime: MODIFIED };
+}
+
+/** An S3 folder `name` in the root, with `notes` notes in each of its `subfolders`. */
+function makeVault(name: string, subfolders: number, notes: number) {
+  const root = `s3:${name}`;
+  const listings = new Map([["root", [makeNode(root, name, "folder")]]]);
+  const index: VaultIndex = {
+    rootId: "root",
+    truncated: false,
+    folders: [{ id: root, name, parentId: "root", modifiedTime: MODIFIED }],
+    files: [],
+  };
+  const subs = Array.from({ length: subfolders }, (_, i) =>
+    makeNode(`${root}/${i}`, `${i}`, "folder"),
+  );
+  listings.set(root, subs);
+  for (const sub of subs) {
+    index.folders.push({ id: sub.id, name: sub.name, parentId: root, modifiedTime: MODIFIED });
+    const files = Array.from({ length: notes }, (_, i) =>
+      makeNode(`${sub.id}/${i}.md`, `${i}.md`, "markdown"),
+    );
+    listings.set(sub.id, files);
+    for (const file of files) {
+      index.files.push({
+        id: file.id,
+        name: file.name,
+        parentId: sub.id,
+        modifiedTime: MODIFIED,
+      });
+    }
+  }
+  return { listings, index };
+}
+
+/** Stores the vault with the folder "old", and has the backend answer the one with "new". */
+async function setUp(subfolders: number, notes: number) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const syncQueue = new SyncQueue(queryClient);
+  const { listings, index } = makeVault("old", subfolders, notes);
+  for (const [folderId, nodes] of listings) {
+    queryClient.setQueryData(childrenKey(folderId), nodes);
+    await writeCachedFolder(folderId, nodes);
+  }
+  for (const file of index.files) {
+    await writeCachedFile(file.id, `text of ${file.id}`, '"r1"');
+  }
+  queryClient.setQueryData(VAULT_INDEX_KEY, index);
+  await writeCachedVaultIndex(index);
+  const renamed = makeVault("new", subfolders, notes);
+  server.use(http.get("/api/vault/index", () => HttpResponse.json(renamed.index)));
+  return { queryClient, syncQueue, renamed };
+}
+
+/** The calls of `method` on each stored table, by table name. */
+function countCalls(method: "getAll" | "put") {
+  const spy = vi.spyOn(IDBObjectStore.prototype, method);
+  return (store: string) =>
+    spy.mock.contexts.filter((context) => (context as IDBObjectStore).name === store).length;
+}
+
+it.each([
+  { subfolders: 1, notes: 1 },
+  { subfolders: 10, notes: 4 },
+])(
+  "points $subfolders subfolders of $notes notes to a renamed folder in one go",
+  async ({ subfolders, notes }) => {
+    const { queryClient, syncQueue, renamed } = await setUp(subfolders, notes);
+    const fullReads = countCalls("getAll");
+
+    await remapFolderSubtreeIds({
+      queryClient,
+      syncQueue,
+      oldFolderId: "s3:old",
+      updatedFolder: makeNode("s3:new", "new", "folder"),
+    });
+
+    // Once for the folder itself, once for all it holds.
+    expect([fullReads("folders"), fullReads("ops")]).toEqual([2, 2]);
+    const stored = new Map((await readAllCachedFolders()).map((f) => [f.folderId, f.nodes]));
+    expect(stored).toEqual(renamed.listings);
+    for (const [folderId, nodes] of renamed.listings) {
+      expect(queryClient.getQueryData(childrenKey(folderId))).toEqual(nodes);
+    }
+    for (const { id } of renamed.index.files) {
+      const oldId = id.replace("s3:new", "s3:old");
+      expect((await readCachedFile(id))?.text).toBe(`text of ${oldId}`);
+      expect(await readCachedFile(oldId)).toBeUndefined();
+      expect(queryClient.getQueryData(childrenKey(oldId))).toBeUndefined();
+    }
+    syncQueue.dispose();
+  },
+);
+
+it("sends an edit made during a folder rename to the note's new path", async () => {
+  const { queryClient, syncQueue } = await setUp(1, 2);
+  const opsQueue = new OpsQueue(queryClient, syncQueue);
+  opsQueue.setBackend("s3");
+  const patchReached = deferred<void>();
+  const releasePatch = deferred<void>();
+  const saved: Array<{ id: string; text: string }> = [];
+  server.use(
+    http.patch("/api/folders/s3%3Aold", async () => {
+      patchReached.resolve();
+      await releasePatch.promise;
+      return HttpResponse.json(makeNode("s3:new", "new", "folder"));
+    }),
+    http.put("/api/files/:id/content", async ({ params, request }) => {
+      const id = String(params.id);
+      if (id.startsWith("s3:old")) {
+        return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+      }
+      saved.push({ id, text: await request.text() });
+      return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
+    }),
+  );
+
+  const renaming = opsQueue.renameFolder("s3:old", "new", "old");
+  await patchReached.promise;
+  syncQueue.enqueueSave("s3:old/0/1.md", "edited", '"r1"', "text of s3:old/0/1.md");
+  await vi.waitFor(() => expect(syncQueue.getFileState("s3:old/0/1.md").status).toBe("error"));
+  releasePatch.resolve();
+  await renaming;
+
+  await vi.waitFor(() => expect(syncQueue.getFileState("s3:new/0/1.md").status).toBe("synced"));
+  expect(saved).toEqual([{ id: "s3:new/0/1.md", text: "edited" }]);
+  expect(await readPendingWrite("s3:old/0/1.md")).toBeUndefined();
+  expect(await readPendingWrite("s3:new/0/1.md")).toBeUndefined();
+  opsQueue.dispose();
+  syncQueue.dispose();
+});
+
+it.each([
+  { stored: "nothing", earlier: undefined },
+  { stored: "an earlier edit", earlier: "first" },
+])(
+  "moves an edit stored under the old path right after the move, over $stored",
+  async ({ earlier }) => {
+    const { queryClient, syncQueue } = await setUp(1, 1);
+    const saved: Array<{ id: string; text: string; ifMatch: string | null }> = [];
+    server.use(
+      http.put("/api/files/:id/content", async ({ params, request }) => {
+        const ifMatch = request.headers.get("If-Match");
+        saved.push({ id: String(params.id), text: await request.text(), ifMatch });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
+      }),
+    );
+    if (earlier !== undefined) {
+      await upsertPendingWrite("s3:old/0/0.md", earlier, '"r1"', "base");
+    }
+
+    await remapFolderSubtreeIds({
+      queryClient,
+      syncQueue,
+      oldFolderId: "s3:old",
+      updatedFolder: makeNode("s3:new", "new", "folder"),
+      runSerialized: async (fn) => {
+        const result = await fn();
+        if ((await readCachedFile("s3:new/0/0.md")) !== undefined) {
+          await upsertPendingWrite("s3:old/0/0.md", "typed late", '"r1"', "base");
+        }
+        return result;
+      },
+    });
+
+    await vi.waitFor(() => expect(syncQueue.getFileState("s3:new/0/0.md").status).toBe("synced"));
+    expect(saved).toEqual([{ id: "s3:new/0/0.md", text: "typed late", ifMatch: '"r1"' }]);
+    expect((await readCachedFile("s3:new/0/0.md"))?.text).toBe("typed late");
+    expect(await readPendingWrite("s3:old/0/0.md")).toBeUndefined();
+    expect(await readCachedFile("s3:old/0/0.md")).toBeUndefined();
+    syncQueue.dispose();
+  },
+);
+
+it("reads the queued operations twice, and the vault index once, for each one it replays", async () => {
+  const { queryClient, syncQueue, renamed } = await setUp(1, 20);
+  const opsQueue = new OpsQueue(queryClient, syncQueue);
+  const now = Date.now();
+  for (const { id, name } of renamed.index.files) {
+    await enqueueOrCoalesceOp({
+      opId: makeOpId(),
+      kind: "rename_file",
+      targetId: id,
+      targetName: `renamed ${name}`,
+      name: `renamed ${name}`,
+      previousName: name,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  queryClient.setQueryData(VAULT_INDEX_KEY, renamed.index);
+  await writeCachedVaultIndex(renamed.index);
+  await opsQueue.hydrate(false);
+  server.use(
+    http.patch("/api/files/:id", async ({ params, request }) => {
+      const { name } = (await request.json()) as { name: string };
+      return HttpResponse.json(makeNode(String(params.id), name, "markdown"));
+    }),
+  );
+  const fullReads = countCalls("getAll");
+  const puts = countCalls("put");
+
+  await opsQueue.flushAll({ force: true });
+
+  // The last read finds nothing left to send.
+  expect([fullReads("ops"), puts("meta")]).toEqual([2 * 20 + 1, 20]);
+  expect(await readAllPendingOps()).toEqual([]);
+  opsQueue.dispose();
+  syncQueue.dispose();
+});
