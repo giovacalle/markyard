@@ -355,6 +355,11 @@ export class OpsQueue {
   private backend: VaultBackend | undefined;
   private readonly states = new Map<string, OpRuntimeStatus>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Set while the server asks to slow down (429); sends the queue when it ends. It is not tied to
+   * the op that got the 429, which the user can undo in the meantime.
+   */
+  private rateLimitPause: { until: number; timer: ReturnType<typeof setTimeout> } | null = null;
   private readonly retryAttempts = new Map<string, number>();
   private readonly discardedOpIds = new Set<string>();
   private readonly activeOnlineOpIds = new Set<string>();
@@ -468,6 +473,21 @@ export class OpsQueue {
     }
     this.retryTimers.clear();
     this.retryAttempts.clear();
+    clearTimeout(this.rateLimitPause?.timer);
+    this.rateLimitPause = null;
+  }
+
+  private pauseForRateLimit(delay: number): void {
+    const until = Date.now() + delay;
+    if (this.rateLimitPause !== null && this.rateLimitPause.until >= until) {
+      return;
+    }
+    clearTimeout(this.rateLimitPause?.timer);
+    const timer = setTimeout(() => {
+      this.rateLimitPause = null;
+      void this.flushAll({ automatic: true });
+    }, delay);
+    this.rateLimitPause = { until, timer };
   }
 
   private setOpState(opId: string, state: OpRuntimeStatus): void {
@@ -488,14 +508,13 @@ export class OpsQueue {
     return this.isWaitingForRetry(opId) || (state?.status === "error" && state.retry === undefined);
   }
 
-  /** Whether the server asked to slow down and the retry that resumes the queue is scheduled. */
-  private isRateLimitPaused(): boolean {
-    return this.ops.some(({ opId }) => {
-      const state = this.states.get(opId);
-      return (
-        state?.status === "error" && isRateLimited(state.error) && this.isWaitingForRetry(opId)
-      );
-    });
+  /** So that a 429 only postpones these ops: the automatic pass after it skips failed ones. */
+  private clearTransientErrors(): void {
+    for (const { opId } of this.ops) {
+      if (this.states.get(opId)?.status === "error" && !this.hasPermanentError(opId)) {
+        this.states.set(opId, this.waitingStatus(opId));
+      }
+    }
   }
 
   private hasPermanentError(opId: string): boolean {
@@ -537,6 +556,9 @@ export class OpsQueue {
     }
     this.retryAttempts.set(opId, attempt);
     const delay = retryDelayMs(attempt, error);
+    if (isRateLimited(error)) {
+      this.pauseForRateLimit(delay);
+    }
     const epoch = this.globalEpoch;
     this.setOpState(opId, {
       status: "error",
@@ -1861,6 +1883,9 @@ export class OpsQueue {
       do {
         this.flushAgain = false;
         this.flushAgainAutomatic = true;
+        if (!isAutomatic) {
+          this.clearTransientErrors();
+        }
         await this.drainOnce(epoch, { force, automatic: isAutomatic });
         isAutomatic = this.flushAgainAutomatic;
       } while (this.flushAgain && this.isEpochCurrent(epoch) && isOnline());
@@ -1890,7 +1915,7 @@ export class OpsQueue {
         return;
       }
       this.syncOpsFromDb(ops);
-      if (this.isRateLimitPaused()) {
+      if (this.rateLimitPause !== null) {
         this.emit();
         return;
       }

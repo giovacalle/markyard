@@ -3900,6 +3900,42 @@ describe("automatic retries", () => {
     });
   });
 
+  it("goes on after Retry-After when the operation that got the 429 is undone meanwhile", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      const sent = recordSends(h, (id) =>
+        id === "a" ? { status: 429, retryAfter: 20 } : { status: 403 },
+      );
+      await h.opsQueue.flushAll();
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+
+      const undone = await h.opsQueue.renameFile("a", "a.md", "a new.md");
+      expect(undone.opId).toBeUndefined();
+      await advance(18);
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+      await advance(4);
+      expect(sent.map((s) => s.id)).toEqual(["a", "b"]);
+    });
+  });
+
+  it("tries an operation out of retries once the 429 that stopped a manual flush is over", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      let answers: Record<string, { status: number; retryAfter?: number }> = {};
+      const sent = recordSends(h, (id) => answers[id] ?? { status: 503 });
+      await h.opsQueue.flushAll();
+      await advance(300);
+      sent.length = 0;
+
+      answers = { a: { status: 429, retryAfter: 20 }, b: { status: 403 } };
+      await h.opsQueue.flushAll();
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+      answers.a = { status: 403 };
+      await advance(22);
+      expect(sent.map((s) => s.id)).toEqual(["a", "a", "b"]);
+    });
+  });
+
   it("runs a full pass when a manual flush arrives during an automatic one", async () => {
     await withFakeClock(async (h) => {
       await seedRenames(h, ["a"]);
