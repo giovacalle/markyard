@@ -118,6 +118,10 @@ const MAX_WARM_FOLDERS = 12;
 const ATTACHMENTS_WARM_STALE_MS = 30_000;
 const NO_FILES: readonly CachedFile[] = [];
 const EMPTY_ATTACHMENTS: readonly AttachmentItem[] = [];
+/** One array for "no hits", so clearing them again renders nothing. */
+const NO_HITS: readonly SearchHit[] = [];
+/** How many notes, and how many attachments, a `tag:` search lists. */
+const MAX_TAGGED = 50;
 
 function hiddenAttachmentsFolderIds(
   queryClient: QueryClient,
@@ -268,7 +272,7 @@ export function CommandPalette({
   const [cachedFiles, setCachedFiles] = useState<readonly CachedFile[]>(NO_FILES);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [treeVersion, setTreeVersion] = useState(0);
-  const [driveHits, setDriveHits] = useState<SearchHit[]>([]);
+  const [driveHits, setDriveHits] = useState<readonly SearchHit[]>(NO_HITS);
   const [searchingDrive, setSearchingDrive] = useState(false);
 
   const attachmentsQuery = useQuery({
@@ -315,7 +319,7 @@ export function CommandPalette({
       return;
     }
     setQuery(initialQuery);
-    setDriveHits([]);
+    setDriveHits(NO_HITS);
     setSearchingDrive(false);
     setRecentIds(getRecentFileIds());
     setTreeVersion((v) => v + 1);
@@ -419,7 +423,7 @@ export function CommandPalette({
       isTagMode ||
       trimmed.length < 2
     ) {
-      setDriveHits([]);
+      setDriveHits(NO_HITS);
       setSearchingDrive(false);
       return;
     }
@@ -1363,6 +1367,9 @@ export function CommandPalette({
     }
   }
 
+  // Other searches limit their own groups, and `tag:` alone lists every tag.
+  const shownPerSection = isTagMode && effectiveQuery.length > 0 ? MAX_TAGGED : Infinity;
+
   const emptyMessage = isHeadingMode
     ? openFileId === null
       ? "Open a note to jump to its headings."
@@ -1452,8 +1459,13 @@ export function CommandPalette({
               <CommandGroup key={section.title} className="mb-1.5 last:mb-0">
                 <CommandGroupLabel className="px-2.5 py-1 text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500">
                   {section.title}
+                  {section.items.length > shownPerSection && (
+                    <span className="font-normal tracking-normal normal-case">
+                      {` · ${section.items.length - shownPerSection} more, keep typing to narrow`}
+                    </span>
+                  )}
                 </CommandGroupLabel>
-                {section.items.map((item) => (
+                {section.items.slice(0, shownPerSection).map((item) => (
                   <CommandItem
                     key={item.id}
                     value={item.id}

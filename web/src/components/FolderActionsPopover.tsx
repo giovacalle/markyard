@@ -33,8 +33,6 @@ export function FolderActionsPopover({
   folder,
   controller,
   finalFocus,
-  open: controlledOpen,
-  onOpenChange,
   onCreateNote,
   onCreateSubfolder,
   onRename,
@@ -48,8 +46,6 @@ export function FolderActionsPopover({
   controller?: MenuController<HTMLElement>;
   /** Where focus goes on close; the ⋯ button by default. */
   finalFocus?: MenuFinalFocus;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
   onCreateNote?: (folder: DriveNode) => void;
   onCreateSubfolder?: (folder: DriveNode) => void;
   onRename?: (folder: DriveNode) => void;
@@ -60,9 +56,7 @@ export function FolderActionsPopover({
   /** Pointer handlers that show the ⋯ button's hover hint, such as the file tree's shared tooltip. */
   triggerHint?: TriggerHint;
 }) {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const setOpen = onOpenChange ?? setUncontrolledOpen;
+  const [open, setOpen] = useState(false);
 
   return (
     <Menu controller={controller} open={open} onOpenChange={(next) => setOpen(next)}>
