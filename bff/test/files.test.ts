@@ -6,12 +6,13 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   AT,
   CLEAR_SESSION,
+  expectSecurityHeaders,
+  fake,
   FakeGoogle,
   NEW_AT,
   NOW,
   get,
   json,
-  on,
   request,
   send,
   setCookies,
@@ -21,9 +22,9 @@ import {
   streamOf,
   unreachable,
   type Answer,
+  type FakeRoute as R,
   type Scripted,
 } from "./support/harness.ts";
-import { CSP, NOSNIFF } from "../src/http/app.ts";
 
 const ETAG = '"MTcwMDAwMDAwMDAwMA"';
 const NEW_ETAG = '"MTcwMDAwMDAwMDAwMQ"';
@@ -31,13 +32,6 @@ const NEW_ETAG = '"MTcwMDAwMDAwMDAwMQ"';
 const META_URL = "https://fake.test/drive/v2/files/";
 const MEDIA_URL = "https://fake.test/drive/v3/files/";
 const UPLOAD_URL = "https://fake.test/upload/drive/v2/files/";
-
-/** A route matched like the Rust `Fake`: same method and the URL contains `fragment`. */
-type R = readonly [method: string, fragment: string, answer: Scripted];
-
-/** Rust `Fake::new`. */
-const fake = (routes: ReadonlyArray<R> = []): FakeGoogle =>
-  new FakeGoogle(routes.map(([m, f, a]) => on(m, f, a, { contains: true })));
 
 const bytesAnswer = (status: number, body: Uint8Array): Answer => ({ status, body });
 
@@ -91,11 +85,6 @@ const bodyBytes = async (res: Response): Promise<Uint8Array> =>
 
 const jsonBody = async (res: Response): Promise<Record<string, unknown>> =>
   (await res.clone().json()) as Record<string, unknown>;
-
-const expectSecurityHeaders = (res: Response): void => {
-  expect(res.headers.get("content-security-policy")).toBe(CSP);
-  expect(res.headers.get("x-content-type-options")).toBe(NOSNIFF);
-};
 
 const fileMeta = (
   id: string,

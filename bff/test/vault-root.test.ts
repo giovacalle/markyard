@@ -9,6 +9,7 @@ import {
   DRIVE_SESSION_FIELDS,
   EMAIL,
   FakeGoogle,
+  FOLDER_MIME,
   get,
   json,
   KEYS_1,
@@ -24,7 +25,6 @@ import {
   type Route,
 } from "./support/harness.ts";
 
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const MODIFIED = "2026-11-20T10:00:00.000Z";
 const FILES = "https://fake.test/drive/v3/files";
 const OTHER = "second@example.com";

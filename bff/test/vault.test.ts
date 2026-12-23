@@ -3,10 +3,8 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { FakeGoogle, get, json, on, send, signedInCookie } from "./support/harness.ts";
+import { FakeGoogle, FOLDER_MIME, get, json, on, send, signedInCookie } from "./support/harness.ts";
 import { MAX_INDEX_FILES, MAX_INDEX_FOLDERS } from "../src/application/vault.ts";
-
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 const item = (id: string, name: string, mimeType: string, createdTime?: string) => ({
   id,

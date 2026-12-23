@@ -4,16 +4,18 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
+import { utf8 } from "../src/domain/encoding.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
 import {
   EMAIL,
   FakeGoogle,
+  FOLDER_MIME,
   get,
   json,
   NOW,
   oidcCookieHeader,
   on,
+  pathId as s3Id,
   request,
   s3Env,
   send,
@@ -26,13 +28,10 @@ import {
 
 type Backend = "drive" | "s3";
 
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const V3 = "https://fake.test/drive/v3/files/";
 const V2 = "https://fake.test/drive/v2/files/";
 const UPLOAD_V2 = "https://fake.test/upload/drive/v2/files/";
 const PREFIX = `vaults/${EMAIL}`;
-
-const s3Id = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 
 interface BackendHarness {
   readonly cookie: string;

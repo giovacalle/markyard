@@ -8,6 +8,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
+import { expect } from "vite-plus/test";
 
 import {
   parseConfig,
@@ -16,13 +17,14 @@ import {
   type IdentityMode,
 } from "../../src/application/config.ts";
 import { AppConfig, ResponseSink, Upstream } from "../../src/application/ports.ts";
+import { base64UrlNoPad, utf8 } from "../../src/domain/encoding.ts";
 import {
   encodeOidcSession,
   encodeSession,
   type OidcSession,
   type Session,
 } from "../../src/domain/session.ts";
-import { makeFetch } from "../../src/http/app.ts";
+import { CSP, makeFetch, NOSNIFF } from "../../src/http/app.ts";
 import { importKeyring, seal, unseal } from "../../src/infrastructure/cookie-seal.ts";
 import { fetchUpstream } from "../../src/infrastructure/fetch-upstream.ts";
 
@@ -36,6 +38,7 @@ export const EMAIL = "owner@example.com";
 export const CLEAR_SESSION = "__Host-s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0";
 export const CLEAR_STATE = "__Host-state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
 export const SESSION_ATTRS = " Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000";
+export const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 /** Backend and capability fields reported by `GET /api/session` for the Drive backend. */
 export const DRIVE_SESSION_FIELDS = {
@@ -252,6 +255,31 @@ export class FakeGoogle {
     return this.calls.filter((c) => c.url.includes(fragment));
   }
 }
+
+/** Shorthand route tuple matched by method and URL substring (like the Rust `Fake`). */
+export type FakeRoute = readonly [
+  method: string,
+  fragment: string,
+  answer: Scripted,
+  once?: boolean,
+];
+
+/** Builds a `FakeGoogle` whose routes match by method and URL substring (`contains: true`). */
+export const fake = (routes: ReadonlyArray<FakeRoute> = []): FakeGoogle =>
+  new FakeGoogle(
+    routes.map(([m, f, a, once]) =>
+      on(m, f, a, { contains: true, ...(once === true ? { once: true } : {}) }),
+    ),
+  );
+
+/** Encodes a vault-relative S3 path as its base64url file/folder ID. */
+export const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
+
+/** Asserts the standard CSP and `nosniff` response headers on an API response. */
+export const expectSecurityHeaders = (res: Response): void => {
+  expect(res.headers.get("content-security-policy")).toBe(CSP);
+  expect(res.headers.get("x-content-type-options")).toBe(NOSNIFF);
+};
 
 // ---------------------------------------------------------------------------
 // Running requests

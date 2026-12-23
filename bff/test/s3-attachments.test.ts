@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { MAX_ATTACHMENT_BYTES } from "../src/domain/attachments.ts";
-import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
+import { utf8 } from "../src/domain/encoding.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
 import {
   droppedAfter,
@@ -13,6 +13,7 @@ import {
   get,
   NOW,
   oidcCookieHeader,
+  pathId,
   request,
   s3Env,
   send,
@@ -21,8 +22,6 @@ import {
 
 const PREFIX = `vaults/${EMAIL}`;
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
-
-const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 
 const vaultCookie = (rootFolderId: string = pathId("Vault")): Promise<string> =>
   oidcCookieHeader({ email: EMAIL, rootFolderId, iat: NOW, ep: 0 });

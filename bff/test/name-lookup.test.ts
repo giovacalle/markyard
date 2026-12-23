@@ -7,6 +7,7 @@ import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
 import {
   EMAIL,
+  FOLDER_MIME,
   NOW,
   oidcCookieHeader,
   request,
@@ -16,7 +17,6 @@ import {
 } from "./support/harness.ts";
 
 const SIZE = 2500;
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 interface Backend {
