@@ -4,6 +4,8 @@ import { isDataUpdate } from "./treeCache";
 import { buildVaultDocuments, noStoredNotes, type VaultDocument } from "./vaultDocuments";
 
 const REFRESH_DEBOUNCE_MS = 300;
+/** Waits before reading again what could not be read; after these, the next change or view does. */
+const RETRY_DELAYS_MS = [2_000, 10_000, 60_000];
 /** Switching notes unmounts one view and mounts the next: keep the texts meanwhile. */
 const KEEP_UNUSED_MS = 10_000;
 
@@ -20,6 +22,8 @@ class VaultDocumentStore {
   private textChanged = false;
   private loads = Promise.resolve();
   private stop: (() => void) | null = null;
+  private failures = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private dropTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<() => void>();
@@ -33,12 +37,15 @@ class VaultDocumentStore {
     if (this.listeners.size === 1) {
       clearTimeout(this.dropTimer);
       this.stop ??= this.watch();
+    }
+    if (this.listeners.size === 1 || this.failures > 0) {
       this.refresh();
     }
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
         clearTimeout(this.refreshTimer);
+        clearTimeout(this.retryTimer);
         this.dropTimer = setTimeout(this.drop, KEEP_UNUSED_MS);
       }
     };
@@ -99,17 +106,21 @@ class VaultDocumentStore {
         return; // Dropped meanwhile.
       }
       if (read === undefined) {
-        // Keep what was read before, and try these again with the next refresh.
+        // Keep what was read before, and try these again.
         this.outdated =
           outdated === null || this.outdated === null
             ? null
             : new Set([...outdated, ...this.outdated]);
-      } else if (outdated === null) {
-        this.stored = read;
+        this.retryLater();
       } else {
-        for (const id of outdated) {
-          replace(stored.files, id, read.files.get(id));
-          replace(stored.pending, id, read.pending.get(id));
+        this.failures = 0;
+        if (outdated === null) {
+          this.stored = read;
+        } else {
+          for (const id of outdated) {
+            replace(stored.files, id, read.files.get(id));
+            replace(stored.pending, id, read.pending.get(id));
+          }
         }
       }
     }
@@ -129,12 +140,22 @@ class VaultDocumentStore {
     }
   }
 
+  private retryLater() {
+    const delay = RETRY_DELAYS_MS[this.failures];
+    this.failures += 1;
+    clearTimeout(this.retryTimer);
+    if (delay !== undefined && this.listeners.size > 0) {
+      this.retryTimer = setTimeout(() => this.refresh(), delay);
+    }
+  }
+
   private readonly drop = () => {
     this.stop?.();
     this.stop = null;
     this.docs = null;
     this.stored = noStoredNotes();
     this.outdated = null;
+    this.failures = 0;
   };
 }
 
