@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import Dexie, { type EntityTable, type Table } from "dexie";
+import Dexie, { type EntityTable, type ObservabilitySet, RangeSet, type Table } from "dexie";
 import {
   isUnauthenticated,
   type DriveNode,
@@ -990,6 +990,34 @@ export function clearLocalCache(): Promise<void> {
 /** Whether IndexedDB currently holds any unsynced edits (`outbox`) or structural operations (`ops`). */
 export function hasPersistedPendingWork(): Promise<boolean> {
   return safe(async (db) => (await db.outbox.count()) + (await db.ops.count()) > 0, false);
+}
+
+/**
+ * Calls `onChange` after a write to the stored notes or pending edits, in this tab or another one,
+ * with the ids written, or `null` when it may have touched any of them (a clear, a large write).
+ */
+export function onStoredNotesChange(onChange: (ids: string[] | null) => void): () => void {
+  const listener = (parts: ObservabilitySet) => {
+    const ids: string[] = [];
+    for (const table of ["files", "outbox"]) {
+      const written = parts[`idb://markyard/${table}/`];
+      if (written === undefined) {
+        continue;
+      }
+      for (const { from, to } of new RangeSet().add(written)) {
+        if (typeof from !== "string" || from !== to) {
+          onChange(null);
+          return;
+        }
+        ids.push(from);
+      }
+    }
+    if (ids.length > 0) {
+      onChange(ids);
+    }
+  };
+  Dexie.on.storagemutated.subscribe(listener);
+  return () => Dexie.on.storagemutated.unsubscribe(listener);
 }
 
 /** Reads every persisted structural operation in strict FIFO `++seq` order. */

@@ -11,14 +11,14 @@ import { type PkmApi, PkmContext } from "./pkm";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 
-const readVaultDocumentsSpy = vi.hoisted(() => vi.fn());
+const readStoredNotesSpy = vi.hoisted(() => vi.fn());
 vi.mock("./vaultDocuments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./vaultDocuments")>();
   return {
     ...actual,
-    readVaultDocuments: (...args: Parameters<typeof actual.readVaultDocuments>) => {
-      readVaultDocumentsSpy(...args);
-      return actual.readVaultDocuments(...args);
+    readStoredNotes: (...args: Parameters<typeof actual.readStoredNotes>) => {
+      readStoredNotesSpy(...args);
+      return actual.readStoredNotes(...args);
     },
   };
 });
@@ -834,7 +834,7 @@ describe("Editor inline query previews integration", () => {
 
   it("makes zero vault scans for a hidden editor with query blocks", () => {
     const { doc, queryClient, pkm, syncQueue } = dashboardVault();
-    readVaultDocumentsSpy.mockClear();
+    readStoredNotesSpy.mockClear();
     const hidden = render(
       <QueryClientProvider client={queryClient}>
         <SyncQueueContext.Provider value={syncQueue}>
@@ -848,12 +848,12 @@ describe("Editor inline query previews integration", () => {
     act(() => {
       ensureSyntaxTree(hiddenView.view.state, hiddenView.view.state.doc.length, 5_000);
     });
-    expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(0);
+    expect(readStoredNotesSpy).toHaveBeenCalledTimes(0);
   });
 
   it("shares one vault-documents scan across two query blocks under one provider", async () => {
     const { doc, queryClient, pkm, syncQueue } = dashboardVault();
-    readVaultDocumentsSpy.mockClear();
+    readStoredNotesSpy.mockClear();
     const multi = render(
       <QueryClientProvider client={queryClient}>
         <SyncQueueContext.Provider value={syncQueue}>
@@ -872,7 +872,7 @@ describe("Editor inline query previews integration", () => {
         within(multiView.view.dom).getAllByRole("link", { name: "Dashboard" }).length,
       ).toBeGreaterThanOrEqual(2);
     });
-    expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(1);
+    expect(readStoredNotesSpy).toHaveBeenCalledTimes(1);
   });
 
   it("keeps vault docs across a closing-fence round-trip with no re-scan", async () => {
@@ -883,7 +883,7 @@ describe("Editor inline query previews integration", () => {
       pkm: pkm2,
       syncQueue: sq2,
     } = setupEditorVault([{ id: "n-one", name: "One.md", text: singleDoc }], "n-one");
-    readVaultDocumentsSpy.mockClear();
+    readStoredNotesSpy.mockClear();
     const rt = render(
       <QueryClientProvider client={qc2}>
         <SyncQueueContext.Provider value={sq2}>
@@ -900,7 +900,7 @@ describe("Editor inline query previews integration", () => {
     await waitFor(() => {
       expect(within(view.dom).getByRole("link", { name: "One" })).toBeInTheDocument();
     });
-    expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(1);
+    expect(readStoredNotesSpy).toHaveBeenCalledTimes(1);
 
     const closeStart = view.state.doc.toString().lastIndexOf("```");
     act(() => {
@@ -921,7 +921,7 @@ describe("Editor inline query previews integration", () => {
     });
     expect(within(view.dom).queryByText("Running query…")).toBeNull();
     expect(within(view.dom).getByRole("link", { name: "One" })).toBeInTheDocument();
-    expect(readVaultDocumentsSpy).toHaveBeenCalledTimes(1);
+    expect(readStoredNotesSpy).toHaveBeenCalledTimes(1);
   });
 
   const linkNotes = [

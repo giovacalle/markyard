@@ -178,6 +178,17 @@ export function matchesAttachmentSearch(
   return tags.some((tag) => tag.toLowerCase().includes(needle));
 }
 
+const docTags = new WeakMap<VaultDocument, string[]>();
+
+function tagsOfDocument(doc: VaultDocument): string[] {
+  let tags = docTags.get(doc);
+  if (tags === undefined) {
+    tags = extractFrontmatterTags(doc.text);
+    docTags.set(doc, tags);
+  }
+  return tags;
+}
+
 /** Deduplicated sorted tags across all known attachments and locally cached notes. */
 export function collectKnownTags(
   attachments: readonly Pick<AttachmentItem, "tags">[],
@@ -199,7 +210,7 @@ export function collectKnownTags(
   }
   if (docs !== null) {
     for (const doc of docs) {
-      for (const tag of extractFrontmatterTags(doc.text)) {
+      for (const tag of tagsOfDocument(doc)) {
         add(tag);
       }
     }
