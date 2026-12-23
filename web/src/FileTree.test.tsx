@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { App } from "./App";
+import { writeCachedFolder } from "./localCache";
 import { resetSettings, updateSettings } from "./settings";
 
 const server = setupServer();
@@ -327,6 +328,21 @@ describe("lazy tree expansion", () => {
 
     expect(await within(alpha2).findByRole("treeitem", { name: /inner\.md/ })).toBeInTheDocument();
     expect(received).toEqual(["root-id", "alpha-id", "alpha2-id"]);
+  });
+
+  it("opens a folder created offline from the copy stored on this device", async () => {
+    signedInWithRoot();
+    server.use(
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("local:trips", "Trips", "folder")] }),
+      ),
+    );
+    render(<App />);
+    const trips = await screen.findByRole("treeitem", { name: /Trips/ });
+    // Stored after the start, so it is not among the listings loaded into memory then.
+    await writeCachedFolder("local:trips", [node("local:rome", "Rome.md", "markdown")]);
+    fireEvent.click(trips);
+    expect(await within(trips).findByRole("treeitem", { name: /Rome\.md/ })).toBeInTheDocument();
   });
 
   it("collapsing and expanding again keeps the children", async () => {

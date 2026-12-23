@@ -17,7 +17,7 @@ afterEach(async () => {
   await clearLocalCache();
 });
 
-/** Every IndexedDB call that hands back whole rows. */
+/** Every IndexedDB call that hands back whole rows, other than a read of one row by its key. */
 function spyOnRowReads() {
   return [
     vi.spyOn(IDBObjectStore.prototype, "openCursor"),
@@ -33,7 +33,7 @@ it("reads when each note was stored without reading the notes", async () => {
   await writeCachedFile("b", "text b", "r1");
   vi.setSystemTime(2_000);
   await writeCachedFile("a", "text a, edited", "r2");
-  const rowReads = spyOnRowReads();
+  const rowReads = [...spyOnRowReads(), vi.spyOn(IDBObjectStore.prototype, "get")];
 
   expect(await readCachedFileStamps()).toEqual(
     new Map([

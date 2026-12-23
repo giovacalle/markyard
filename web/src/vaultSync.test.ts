@@ -5,9 +5,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { DriveNode, VaultIndex } from "./api";
 import {
   readCachedFile,
+  readCachedFolder,
   readVaultState,
   upsertPendingWrite,
   writeCachedFile,
+  writeCachedFolder,
   writeCachedSession,
 } from "./localCache";
 import { SyncQueue } from "./syncQueue";
@@ -82,6 +84,21 @@ describe("VaultSync", () => {
     expect(snapshot).toMatchObject({ running: false, total: 3, cached: 3, failed: 0 });
     expect(snapshot.lastSyncedAt).not.toBeNull();
     expect(await readVaultState()).toMatchObject({ total: 3, cached: 3 });
+  });
+
+  it("stores the listings this device lacks and leaves the stored ones alone", async () => {
+    const stored = { id: "seen", name: "seen.md", kind: "markdown" as const, modifiedTime: OLD };
+    await writeCachedFolder("root", [stored]);
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json(index([{ id: "n", modifiedTime: OLD, parentId: "sub" }])),
+      ),
+      http.get("/api/files/:id/content", () => new HttpResponse("text")),
+    );
+    await new VaultSync(client()).run();
+
+    expect((await readCachedFolder("root"))?.nodes).toEqual([stored]);
+    expect((await readCachedFolder("sub"))?.nodes.map((node) => node.id)).toEqual(["n"]);
   });
 
   it("never overwrites a note with local edits waiting to sync", async () => {
