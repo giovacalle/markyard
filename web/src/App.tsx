@@ -104,7 +104,6 @@ import {
   DriveChangesContext,
   useDriveChanges,
   useDriveChangesPolling,
-  useFocusRefetch,
   useRecentDriveChanges,
 } from "./driveChanges";
 import { findHeading, updateLinksAfterRename } from "./linkIndex";
@@ -324,11 +323,9 @@ function RootFolderContent({
   revealPath?: readonly string[];
   revealRequest?: number;
 }) {
-  const refetchOnWindowFocus = useFocusRefetch();
   const { data, error, refetch } = useQuery({
     queryKey: ["root"],
     queryFn: ({ signal }) => fetchAndCacheRoot(signal),
-    refetchOnWindowFocus,
   });
 
   if (data !== undefined) {
@@ -791,11 +788,9 @@ function SessionContent({
     }
   }, [rootEnabled]);
 
-  const refetchOnWindowFocus = useFocusRefetch();
   const rootQuery = useQuery({
     queryKey: ["root"],
     queryFn: ({ signal }) => fetchAndCacheRoot(signal),
-    refetchOnWindowFocus,
     enabled: rootEnabled,
   });
   const { treeSortDesc } = useViewPrefs();

@@ -148,20 +148,58 @@ describe("DriveChanges", () => {
     expect((await readChangesState())?.startPageToken).toBe("t2");
   });
 
-  it("refreshes the root folder when it changes elsewhere", async () => {
+  it.each([
+    ["renamed", { node: node("b", "other name.md"), parentIds: ["sub"] }, ["sub"]],
+    ["moved", { node: node("b", "b.md"), parentIds: ["other"] }, ["sub", "other"]],
+    ["deleted", { removed: true, node: undefined, parentIds: [] }, ["sub"]],
+    ["only saved", { node: node("b", "b.md"), parentIds: ["sub"] }, []],
+  ])("refreshes the right folders when a note we just saved is %s", async (_name, extra, stale) => {
     await updateChangesState({ startPageToken: "t1" });
     server.use(
       http.get("/api/changes", () =>
         HttpResponse.json({
           nextPageToken: "t2",
           hasMore: false,
-          changes: [change("root", ["outside"], { node: node("root", "Renamed", "folder") })],
+          changes: [change("b", ["sub"], extra)],
         }),
       ),
     );
     const client = seededClient();
-    await new DriveChanges(client).poll();
-    expect(client.getQueryState(["root"])?.isInvalidated).toBe(true);
+    const changes = new DriveChanges(client);
+    markSelfWrite("b");
+    await changes.poll();
+    expect(["root", "sub", "other"].filter((id) => isInvalidated(client, id))).toEqual(stale);
+    expect(changes.getSnapshot().recent).toEqual([]);
+  });
+
+  it("does not claim to see every change while the feed fails, and catches up after", async () => {
+    let failing = true;
+    server.use(
+      http.get("/api/changes/start-token", () =>
+        failing ? HttpResponse.error() : HttpResponse.json({ startPageToken: "t1" }),
+      ),
+      http.get("/api/changes", () =>
+        failing
+          ? HttpResponse.error()
+          : HttpResponse.json({ nextPageToken: "t1", hasMore: false, changes: [] }),
+      ),
+    );
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(false);
+    failing = false;
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(true);
+    // Changes made before the feed's start are not in it.
+    expect(isInvalidated(client, "sub")).toBe(true);
+
+    failing = true;
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(false);
+    failing = false;
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(true);
   });
 
   it("reports changes by others to the offline vault, but not our own writes", async () => {

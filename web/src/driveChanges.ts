@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { Query, QueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import {
   ApiError,
@@ -120,8 +120,10 @@ export class DriveChanges {
   private followUp: Promise<void> | null = null;
   private openFileId: string | null = null;
   private hooks: DriveChangesHooks | undefined;
-  /** Snapshot polls in a row that found nothing changed by others. */
+  /** Background polls in a row since the user came back or someone else changed the vault. */
   private quietPolls = 0;
+  /** The last poll failed: changes may be waiting unseen. */
+  private failing = false;
   private pausedUntil = 0;
   /** Bumped by `reset()`: work begun for a previous account must not land. */
   private epoch = 0;
@@ -171,14 +173,22 @@ export class DriveChanges {
     this.hooks = hooks;
   }
 
-  /** Whether polls notice every change, deletions included: a truncated index hides those. */
+  /** Whether polls notice every change: not while they fail, nor deletions in a truncated index. */
   seesEveryChange(): boolean {
-    return this.mode === "delta" || this.snapshotBaseline?.truncated === false;
+    return (
+      !this.failing &&
+      (this.mode === "delta" ? this.token !== null : this.snapshotBaseline?.truncated === false)
+    );
   }
 
   /** The user is back: the next background polls start again from the short interval. */
   resetPollDelay(): void {
     this.quietPolls = 0;
+  }
+
+  /** A background poll starts: the next one waits longer, unless this one finds a change. */
+  extendPollDelay(): void {
+    this.quietPolls += 1;
   }
 
   /** How long to wait before the next background poll. */
@@ -279,10 +289,16 @@ export class DriveChanges {
     try {
       if (mode === "snapshot") {
         await this.runSnapshotPoll(epoch);
+        this.failing = false;
         return;
       }
       if (this.token === null) {
         await this.startFresh(epoch);
+        if (this.failing && epoch === this.epoch) {
+          // The feed starts here: what changed since the first, failed try is not in it.
+          this.refreshEverything();
+        }
+        this.failing = false;
         return;
       }
       let token = this.token;
@@ -298,6 +314,7 @@ export class DriveChanges {
           break;
         }
       }
+      this.failing = false;
       if (changes.length === 0 && token === this.token) {
         return;
       }
@@ -318,12 +335,14 @@ export class DriveChanges {
       if (epoch !== this.epoch) {
         return;
       }
+      this.failing = true;
+      this.quietPolls = 0;
       if (mode === "delta" && isTokenExpired(error)) {
         // The feed lost our place: start over and re-read every loaded folder once.
         try {
           await this.startFresh(epoch);
-          void this.queryClient.invalidateQueries({ queryKey: ["folders"] });
-          this.hooks?.onVaultChange?.();
+          this.refreshEverything();
+          this.failing = false;
         } catch {
           // Try again on the next trigger.
         }
@@ -342,6 +361,12 @@ export class DriveChanges {
       }
       // Network or server trouble: the next trigger tries again from the same token or baseline.
     }
+  }
+
+  /** Changes went unseen: re-reads every loaded folder, and the offline vault. */
+  private refreshEverything(): void {
+    void this.queryClient.invalidateQueries({ queryKey: ["folders"] });
+    this.hooks?.onVaultChange?.();
   }
 
   /**
@@ -376,13 +401,15 @@ export class DriveChanges {
     }
 
     const { openChanged, changed, external } = this.applySnapshotDiff(prev, raw);
-    this.quietPolls = external ? 0 : this.quietPolls + 1;
     if (!changed) {
       return;
     }
     if (external) {
-      this.refreshIndexQuery(raw, startedAt);
-      this.hooks?.onVaultChange?.(raw);
+      this.quietPolls = 0;
+      // A write of ours that ended during the request may be missing from this index.
+      const current = !snapshotSelfWrites().some(([, at]) => at >= startedAt);
+      this.refreshIndexQuery(raw, current ? startedAt : 0);
+      this.hooks?.onVaultChange?.(current ? raw : undefined);
     }
     await writeCachedVaultIndex(raw);
     if (epoch !== this.epoch || this.mode !== "snapshot") {
@@ -447,6 +474,9 @@ export class DriveChanges {
           if (isMarkdown && entry.id === this.openFileId) {
             openChanged = entry.id;
           }
+          for (const id of this.listingsToCorrect(entry.id, entry.name, [entry.parentId])) {
+            stale.add(id);
+          }
           continue;
         }
         external = true;
@@ -482,6 +512,9 @@ export class DriveChanges {
           removed.add(before.id);
         }
         if (isSelfChange(before.id, undefined)) {
+          for (const id of listingsContaining(this.queryClient, before.id)) {
+            stale.add(id);
+          }
           continue;
         }
         external = true;
@@ -496,11 +529,33 @@ export class DriveChanges {
     diffCollection(prev.files, next.files, true);
     diffCollection(prev.images ?? [], next.images ?? [], false);
 
+    if (prev.truncated && !next.truncated) {
+      // Deletions went unseen until now.
+      void this.queryClient.invalidateQueries({ queryKey: ["folders"] });
+    }
     for (const folderId of stale) {
       void this.queryClient.invalidateQueries({ queryKey: childrenKey(folderId), exact: true });
     }
     this.mergeRecent(added, removed);
     return { openChanged, changed, external };
+  }
+
+  /**
+   * The loaded folders that disagree with the server on an item taken to be our own write: someone
+   * else changed it right after us, so the tree does not show its outcome yet.
+   */
+  private listingsToCorrect(id: string, name: string, parentIds: readonly string[]): string[] {
+    const shown = listingsContaining(this.queryClient, id);
+    const listed = (folderId: string) =>
+      this.queryClient.getQueryData<DriveNode[]>(childrenKey(folderId));
+    return [
+      ...shown.filter(
+        (folderId) =>
+          !parentIds.includes(folderId) ||
+          listed(folderId)?.some((node) => node.id === id && node.name !== name) === true,
+      ),
+      ...parentIds.filter((folderId) => !shown.includes(folderId) && listed(folderId)),
+    ];
   }
 
   private mergeRecent(added: RecentDriveChange[], removed: ReadonlySet<string>): void {
@@ -534,7 +589,6 @@ export class DriveChanges {
     openChanged: string | null;
     external: boolean;
   } {
-    const rootId = this.queryClient.getQueryData<DriveNode>(["root"])?.id;
     const folders = knownFolders(this.queryClient);
     const deduped = lastPerFile(changes);
     // Include folders created or moved into the vault in the same poll batch so files changed
@@ -581,19 +635,24 @@ export class DriveChanges {
         removed.add(change.fileId);
       }
       // Our own write: the caches already hold its outcome. The open note is still checked (by
-      // its text, so our uploads never raise a banner): someone may have edited it right after.
+      // its text, so our uploads never raise a banner), and so is the item's place in the tree:
+      // someone may have changed it right after.
       if (isSelfChange(change.fileId, change.time)) {
         if (!change.removed && change.fileId === this.openFileId) {
           openChanged = change.fileId;
+        }
+        const misplaced =
+          change.removed || change.node === undefined
+            ? oldParents
+            : this.listingsToCorrect(change.fileId, change.node.name, change.parentIds);
+        for (const id of misplaced) {
+          stale.add(id);
         }
         continue;
       }
       external = true;
       for (const id of [...oldParents, ...newParents]) {
         stale.add(id);
-      }
-      if (change.fileId === rootId) {
-        void this.queryClient.invalidateQueries({ queryKey: ["root"] });
       }
       const node: DriveNode | undefined = change.node;
       if (!change.removed && node?.kind === "markdown") {
@@ -663,6 +722,7 @@ export class DriveChanges {
     this.loading = null;
     this.pausedUntil = 0;
     this.quietPolls = 0;
+    this.failing = false;
     clearSelfWrites();
     this.update({ recent: [], external: null });
   }
@@ -693,11 +753,19 @@ export function useDriveChanges(): DriveChanges {
 
 /**
  * `refetchOnWindowFocus` for the folder listings. Every return to the app polls the changes feed,
- * which refreshes the listings that changed, so they refetch on their own only when it can miss some.
+ * which refreshes the listings that changed, so they refetch on their own only when it can miss
+ * some, or when that refresh failed.
  */
-export function useFocusRefetch(): () => boolean {
+export function useFocusRefetch(): (query: Pick<Query, "state">) => boolean {
   const changes = useOptionalDriveChanges();
-  return useCallback(() => changes === null || !changes.seesEveryChange(), [changes]);
+  return useCallback(
+    ({ state }) =>
+      changes === null ||
+      !changes.seesEveryChange() ||
+      state.isInvalidated ||
+      state.status === "error",
+    [changes],
+  );
 }
 
 const EMPTY_SNAPSHOT: Snapshot = { recent: [], external: null };
@@ -752,6 +820,7 @@ export function useDriveChangesPolling(
       }
       timer = window.setTimeout(() => {
         if (document.visibilityState === "visible" && isOnline()) {
+          changes.extendPollDelay();
           poll();
         } else {
           schedule();

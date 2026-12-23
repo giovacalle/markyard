@@ -24,6 +24,7 @@ import {
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 import {
   VAULT_PIN_STORAGE_KEY,
+  VAULT_SYNC_CHANGE_INTERVAL_MS,
   VAULT_SYNC_CONCURRENCY,
   VAULT_SYNC_MIN_INTERVAL_MS,
   VaultSync,
@@ -299,7 +300,7 @@ describe("VaultSync", () => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       sync.runAfterChange();
       sync.runAfterChange();
-      await vi.advanceTimersByTimeAsync(VAULT_SYNC_MIN_INTERVAL_MS - 1000);
+      await vi.advanceTimersByTimeAsync(VAULT_SYNC_CHANGE_INTERVAL_MS - 1000);
       expect(sync.getSnapshot().running).toBe(false);
       await vi.advanceTimersByTimeAsync(1000);
       expect(sync.getSnapshot().running).toBe(true);

@@ -27,7 +27,7 @@ import {
   writeCachedSession,
   writeCachedVaultIndex,
 } from "./localCache";
-import { clearSelfWrites, isSelfChange } from "./selfWrites";
+import { clearSelfWrites, isSelfChange, markSelfWrite } from "./selfWrites";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 
 const server = setupServer();
@@ -307,6 +307,11 @@ describe("DriveChanges snapshot mode", () => {
     await renameAttachment("img-old", "new.png");
     expect(isSelfChange("b-moved-id", nowIso)).toBe(true);
     expect(isSelfChange("img-new", nowIso)).toBe(true);
+    // As the app does with the result of a rename.
+    client.setQueryData(childrenKey("root"), [
+      node("a-renamed-id", "renamed.md"),
+      node("sub", "Sub", "folder"),
+    ]);
 
     await changes.poll();
 
@@ -525,6 +530,53 @@ describe("DriveChanges snapshot mode", () => {
     expect(isIndexInvalidated(client)).toBe(true);
   });
 
+  it("hands no index over when a write of ours ended during the poll", async () => {
+    const second: VaultIndex = {
+      ...baseIndex(),
+      files: [...baseIndex().files, { id: "n", name: "n.md", parentId: "sub", modifiedTime: T1 }],
+    };
+    mockSnapshotServer([baseIndex(), second]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    const onVaultChange = vi.fn();
+    changes.setHooks({ onVaultChange });
+    await changes.poll();
+    server.events.on("request:start", () => markSelfWrite("a"));
+    await changes.poll();
+    server.events.removeAllListeners();
+    expect(onVaultChange.mock.calls).toEqual([[undefined]]);
+    expect(isIndexInvalidated(client)).toBe(true);
+  });
+
+  it("refreshes a folder that still shows a note deleted elsewhere right after our save", async () => {
+    const second: VaultIndex = {
+      ...baseIndex(),
+      files: baseIndex().files.filter((file) => file.id !== "b"),
+    };
+    mockSnapshotServer([baseIndex(), second]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    await changes.poll();
+    markSelfWrite("b");
+    await changes.poll();
+    expect(isInvalidated(client, "sub")).toBe(true);
+    expect(isInvalidated(client, "root")).toBe(false);
+  });
+
+  it("refreshes every folder once the index is complete again", async () => {
+    mockSnapshotServer([{ ...baseIndex(), truncated: true }, baseIndex()]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(false);
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(true);
+    expect(isInvalidated(client, "other")).toBe(true);
+  });
+
   it("leaves the stored index alone when nothing changed", async () => {
     mockSnapshotServer([baseIndex()]);
     const changes = new DriveChanges(seededClient());
@@ -571,10 +623,7 @@ describe("DriveChanges snapshot mode", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const harness = start("snapshot");
       // Stands in for polls that find nothing: the real ones wait on IndexedDB.
-      harness.poll.mockImplementation(() => {
-        (harness.changes as unknown as { quietPolls: number }).quietPolls += 1;
-        return Promise.resolve();
-      });
+      harness.poll.mockResolvedValue();
       await vi.advanceTimersByTimeAsync(0);
       return harness;
     }
@@ -589,25 +638,37 @@ describe("DriveChanges snapshot mode", () => {
       poll.mockClear();
       window.dispatchEvent(new Event("focus"));
       expect(poll).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(poll).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(poll).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(poll).toHaveBeenCalledTimes(3);
     });
 
-    it("counts quiet polls and starts over after a change by others", async () => {
+    it("starts over after a change by others or a failure", async () => {
       const edited: VaultIndex = {
         ...baseIndex(),
         files: baseIndex().files.map((file) => ({ ...file, modifiedTime: T1 })),
       };
       const first = baseIndex();
-      mockSnapshotServer([first, first, first, first, first, edited]);
+      mockSnapshotServer([first, first, first, first, first, edited, edited]);
       const changes = new DriveChanges(seededClient());
       changes.setMode("snapshot");
       const delays: number[] = [];
-      for (let index = 0; index < 6; index += 1) {
+      const backgroundPoll = async () => {
+        changes.extendPollDelay();
         await changes.poll();
         delays.push(changes.pollDelay() / 60_000);
+      };
+      await changes.poll();
+      for (let index = 0; index < 6; index += 1) {
+        await backgroundPoll();
       }
-      expect(delays).toEqual([1, 2, 4, MAX_SNAPSHOT_INTERVAL_MS / 60_000, 5, 1]);
+      expect(delays).toEqual([2, 4, MAX_SNAPSHOT_INTERVAL_MS / 60_000, 5, 1, 2]);
+      server.use(http.get("/api/vault/index", () => HttpResponse.error()));
+      await backgroundPoll();
+      expect(delays.at(-1)).toBe(1);
     });
 
     it("keeps the one-minute interval on the changes feed", async () => {

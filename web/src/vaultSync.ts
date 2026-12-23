@@ -29,6 +29,8 @@ export const VAULT_PIN_STORAGE_KEY = "markyard:vault-pinned";
 export const VAULT_SYNC_CONCURRENCY = 3;
 /** Least time between two passes nobody asked for: each one lists every folder of the vault. */
 export const VAULT_SYNC_MIN_INTERVAL_MS = 5 * 60_000;
+/** The same when someone else changed the vault: there is something to download. */
+export const VAULT_SYNC_CHANGE_INTERVAL_MS = 60_000;
 const DEFAULT_RATE_LIMIT_PAUSE_S = 30;
 
 export interface VaultSyncSnapshot {
@@ -210,24 +212,24 @@ export class VaultSync {
     }
   }
 
-  /** Whether the last pass is recent enough to skip one nobody asked for. */
-  private msUntilDue(): number {
+  /** How long until the last pass is `interval` old. */
+  private msUntilDue(interval: number): number {
     const { lastSyncedAt, failed } = this.snapshot;
     return !this.passed || lastSyncedAt === null || failed > 0
       ? 0
-      : lastSyncedAt + VAULT_SYNC_MIN_INTERVAL_MS - Date.now();
+      : lastSyncedAt + interval - Date.now();
   }
 
   /** On sign-in and on each return to the app: a pass only when the last one is old or incomplete. */
   runIfDue(): void {
-    if (this.snapshot.pinned && this.msUntilDue() <= 0) {
+    if (this.snapshot.pinned && this.msUntilDue(VAULT_SYNC_MIN_INTERVAL_MS) <= 0) {
       void this.run();
     }
   }
 
   /**
    * Someone else changed the vault. With the fresh `index` at hand a pass costs only the changed
-   * notes, so it runs at once; without it the pass lists every folder, so it waits until due.
+   * notes, so it runs at once; without it the pass lists every folder, so at most once a minute.
    */
   runAfterChange(index?: VaultIndex): void {
     if (!this.snapshot.pinned) {
@@ -238,7 +240,7 @@ export class VaultSync {
       this.changedWhileRunning = true;
       return;
     }
-    const wait = index === undefined ? this.msUntilDue() : 0;
+    const wait = index === undefined ? this.msUntilDue(VAULT_SYNC_CHANGE_INTERVAL_MS) : 0;
     if (wait <= 0) {
       void this.run(index);
       return;
