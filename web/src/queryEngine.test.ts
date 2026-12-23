@@ -473,6 +473,26 @@ describe("executeQuery (notes)", () => {
     ]);
   });
 
+  it("sorts text without regard to case or accents, by path for equal titles", () => {
+    const docs = [
+      ["zeta", "a"],
+      ["Élan", "a"],
+      ["elan", "B"],
+      ["ELAN", "c"],
+      ["Apple", "a"],
+      ["ábaco", "a"],
+    ].map(([title, folder]) => makeDoc(`${folder}/${title}`, `${title}.md`, [folder], ""));
+    const query = parseQuery("sort: title asc");
+    expect(query.ok && executeQuery(query.query, docs, NOW).rows.map((row) => row.id)).toEqual([
+      "a/ábaco",
+      "a/Apple",
+      "a/Élan",
+      "B/elan",
+      "c/ELAN",
+      "a/zeta",
+    ]);
+  });
+
   it("sorts missing values last and respects limit while preserving totalMatched", () => {
     const q = parseQuery("sort: priority asc\nlimit: 2");
     expect(q.ok).toBe(true);

@@ -25,6 +25,7 @@ import { formatModifiedDate, formatQueryCountLabel, formatQueryFooter } from "..
 import { type SyncQueue, SyncQueueContext } from "../syncQueue";
 import { toggleTaskIfUnchanged } from "../taskToggle";
 import { useNoteRewrites } from "../useNoteRewrites";
+import { useStableCallback } from "../useStableCallback";
 import { useVaultDocuments } from "../useVaultDocuments";
 import { saveVaultDocument, type VaultDocument } from "../vaultDocuments";
 import { CheckIcon } from "./icons";
@@ -163,6 +164,10 @@ function TaskItem({
   );
 }
 
+function unwritableReason(field: string): string {
+  return `This note's "${field}" property can't be changed from the board`;
+}
+
 /**
  * A board of the notes, one card per note: its title link, folder, and the view's card fields the
  * note has, formatted like table cells. With `onMove` a card moves
@@ -174,7 +179,7 @@ function QueryBoard({
   rows,
   pkm,
   ordinal,
-  pinnedReason,
+  unwritableIds,
   onMove,
   drag,
   status,
@@ -184,38 +189,48 @@ function QueryBoard({
   rows: NoteQueryRow[];
   pkm: PkmApi | null;
   ordinal: number;
-  /** Why `row` cannot be moved, or undefined when it can. */
-  pinnedReason: (row: NoteQueryRow) => string | undefined;
+  /** Ids of the notes whose field cannot be written, so their cards stay in place. */
+  unwritableIds: ReadonlySet<string>;
   onMove?: (move: BoardMove) => boolean;
   drag: boolean;
   status?: string;
   focusCardId?: string;
 }) {
-  const grouped = boardColumns(view, rows);
-  const columns = grouped.map((column): KanbanBoardColumn => ({
-    id: column.id,
-    title: column.title,
-    accepts: column.kind === "value",
-    cards: column.rows.map((row) => {
-      const pinned =
-        column.kind === "multiple"
-          ? `This note has more than one "${view.field}" value`
-          : pinnedReason(row);
-      return {
-        id: row.id,
-        text: row.title,
-        done: false,
-        content: <NoteLink id={row.id} title={row.title} pkm={pkm} />,
-        subtitle: row.folder.length > 0 ? row.folder : undefined,
-        fields: view.fields
-          .filter((field) => hasFieldValue(row.getField(field.field)))
-          .map((field) => ({ label: field.label, value: renderCellValue(row, field.field, pkm) })),
-        movable: pinned === undefined,
-        pinnedReason: pinned,
-      };
-    }),
-  }));
-  const moveCard = (cardId: string, toColumnId: string): boolean => {
+  const grouped = useMemo(() => boardColumns(view, rows), [view, rows]);
+  // Memoized so a new status line renders no cards.
+  const columns = useMemo(
+    () =>
+      grouped.map((column): KanbanBoardColumn => ({
+        id: column.id,
+        title: column.title,
+        accepts: column.kind === "value",
+        cards: column.rows.map((row) => {
+          const pinned =
+            column.kind === "multiple"
+              ? `This note has more than one "${view.field}" value`
+              : unwritableIds.has(row.id)
+                ? unwritableReason(view.field)
+                : undefined;
+          return {
+            id: row.id,
+            text: row.title,
+            done: false,
+            content: <NoteLink id={row.id} title={row.title} pkm={pkm} />,
+            subtitle: row.folder.length > 0 ? row.folder : undefined,
+            fields: view.fields
+              .filter((field) => hasFieldValue(row.getField(field.field)))
+              .map((field) => ({
+                label: field.label,
+                value: renderCellValue(row, field.field, pkm),
+              })),
+            movable: pinned === undefined,
+            pinnedReason: pinned,
+          };
+        }),
+      })),
+    [grouped, view, unwritableIds, pkm],
+  );
+  const moveCard = useStableCallback((cardId: string, toColumnId: string): boolean => {
     const from = grouped.find((column) => column.rows.some((row) => row.id === cardId));
     const row = from?.rows.find((candidate) => candidate.id === cardId);
     const to = grouped.find((column) => column.id === toColumnId);
@@ -223,7 +238,7 @@ function QueryBoard({
       return false;
     }
     return onMove({ row, fromColumnId: from.id, to: { id: to.id, title: to.title } });
-  };
+  });
   return (
     <div className="query-block-board">
       <KanbanBoard
@@ -283,6 +298,22 @@ function QueryBlockContent({
     return executeQuery(parsed.query, effectiveDocs);
   }, [parsed, effectiveDocs]);
 
+  /** For a board: its notes' texts, and the notes whose field cannot be written. */
+  const board = useMemo(() => {
+    if (effectiveDocs === null || result?.view.kind !== "board") {
+      return null;
+    }
+    const { field } = result.view;
+    const textById = new Map(effectiveDocs.map((doc) => [doc.id, doc.text]));
+    const unwritableIds = new Set<string>();
+    for (const row of result.rows) {
+      if (!canMoveBoardCard(textById.get(row.id) ?? "", field)) {
+        unwritableIds.add(row.id);
+      }
+    }
+    return { textById, unwritableIds };
+  }, [result, effectiveDocs]);
+
   useEffect(() => {
     onContentChange?.();
   }, [onContentChange, parsed, result, effectiveDocs]);
@@ -335,11 +366,7 @@ function QueryBlockContent({
     writeNote(row.id, (fresh) => toggleTaskIfUnchanged(fresh, row));
   };
 
-  const effectiveTextById = new Map(effectiveDocs.map((doc) => [doc.id, doc.text]));
   const boardField = result.view.kind === "board" ? result.view.field : "";
-  const unwritable = `This note's "${boardField}" property can't be changed from the board`;
-  const pinnedReason = (row: NoteQueryRow) =>
-    canMoveBoardCard(effectiveTextById.get(row.id) ?? "", boardField) ? undefined : unwritable;
   const moveCard = ({ row, fromColumnId, to }: BoardMove): boolean => {
     let outcome: BoardCardMove["kind"] | undefined;
     const next = writeNote(row.id, (fresh) => {
@@ -348,7 +375,11 @@ function QueryBlockContent({
       return move.kind === "moved" ? move.text : null;
     });
     setBoardStatus(
-      outcome === "stale" ? STALE_MOVE : outcome === "unwritable" ? `${unwritable}.` : undefined,
+      outcome === "stale"
+        ? STALE_MOVE
+        : outcome === "unwritable"
+          ? `${unwritableReason(boardField)}.`
+          : undefined,
     );
     setMovedCard(next === null ? null : { id: row.id, text: next });
     return next !== null;
@@ -369,18 +400,18 @@ function QueryBlockContent({
       ) : result.rows.length === 0 &&
         !(result.view.kind === "board" && result.view.values.length > 0) ? (
         <p className="query-block-empty">No matching {result.type}.</p>
-      ) : result.view.kind === "board" && result.type === "notes" ? (
+      ) : board !== null && result.view.kind === "board" && result.type === "notes" ? (
         <QueryBoard
           view={result.view}
           rows={result.rows}
           pkm={pkm}
           ordinal={ordinal}
-          pinnedReason={pinnedReason}
+          unwritableIds={board.unwritableIds}
           onMove={canWrite ? moveCard : undefined}
           drag={!inEditor}
           status={boardStatus}
           focusCardId={
-            movedCard !== null && effectiveTextById.get(movedCard.id) === movedCard.text
+            movedCard !== null && board.textById.get(movedCard.id) === movedCard.text
               ? movedCard.id
               : undefined
           }

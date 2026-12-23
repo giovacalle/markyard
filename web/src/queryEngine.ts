@@ -1,5 +1,5 @@
 import { frontmatterTags, parseFrontmatter } from "./frontmatter";
-import { parseTasks } from "./tasks";
+import { tasksOf } from "./tasks";
 import type { VaultDocument } from "./vaultDocuments";
 import { maskInlineCode, noteStem, sourceLines } from "./wikilinks";
 
@@ -1113,6 +1113,9 @@ function isMissingForSort(value: FieldValue): boolean {
   return false;
 }
 
+/** Shared because `localeCompare` with options is far slower on every call. */
+const BASE_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
 function compareSortValues(a: FieldValue, b: FieldValue, direction: "asc" | "desc"): number {
   const aMissing = isMissingForSort(a);
   const bMissing = isMissingForSort(b);
@@ -1135,7 +1138,7 @@ function compareSortValues(a: FieldValue, b: FieldValue, direction: "asc" | "des
     if (aIsIso && bIsIso) {
       cmp = aStr < bStr ? -1 : aStr > bStr ? 1 : 0;
     } else {
-      cmp = aStr.localeCompare(bStr, undefined, { sensitivity: "base" });
+      cmp = BASE_COLLATOR.compare(aStr, bStr);
     }
   }
   return direction === "desc" ? -cmp : cmp;
@@ -1153,7 +1156,6 @@ interface PreparedNote {
 }
 
 const PREPARED = new WeakMap<VaultDocument, PreparedNote>();
-const TASKS = new WeakMap<VaultDocument, ReturnType<typeof parseTasks>>();
 
 function prepareNote(doc: VaultDocument): PreparedNote {
   const cached = PREPARED.get(doc);
@@ -1186,16 +1188,6 @@ function prepareNote(doc: VaultDocument): PreparedNote {
   };
   PREPARED.set(doc, prepared);
   return prepared;
-}
-
-function tasksOf(doc: VaultDocument): ReturnType<typeof parseTasks> {
-  const cached = TASKS.get(doc);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const tasks = parseTasks(doc.text);
-  TASKS.set(doc, tasks);
-  return tasks;
 }
 
 function noteFieldLookup(note: PreparedNote): (name: string) => FieldValue {
@@ -1268,10 +1260,7 @@ export function executeQuery(
         const modCmp = compareSortValues(a.modified, b.modified, "desc");
         if (modCmp !== 0) return modCmp;
       }
-      return (
-        a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) ||
-        a.path.localeCompare(b.path, undefined, { sensitivity: "base" })
-      );
+      return BASE_COLLATOR.compare(a.title, b.title) || BASE_COLLATOR.compare(a.path, b.path);
     });
 
     const totalMatched = rows.length;
@@ -1345,7 +1334,7 @@ export function executeQuery(
       const dueCmp = compareSortValues(a.due, b.due, "asc");
       if (dueCmp !== 0) return dueCmp;
     }
-    return a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || a.line - b.line;
+    return BASE_COLLATOR.compare(a.title, b.title) || a.line - b.line;
   });
 
   const totalMatched = rows.length;
@@ -1427,7 +1416,7 @@ export function boardColumns(
       column.rows.push(row);
     }
   }
-  undeclared.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+  undeclared.sort((a, b) => BASE_COLLATOR.compare(a.title, b.title));
   return [
     ...(none.rows.length > 0 ? [none] : []),
     ...declared,
