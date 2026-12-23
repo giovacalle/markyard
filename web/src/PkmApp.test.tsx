@@ -141,6 +141,25 @@ describe("PKM in the app", () => {
     });
   });
 
+  it("says that links were left alone when they cannot hold the note's new name", async () => {
+    await writeCachedFile("a-id", ALPHA, '"etag-a-id"');
+    history.replaceState(null, "", "/?file=doc-id");
+    const { puts } = serve({ "doc-id": PLAN, "a-id": ALPHA });
+    render(<App />);
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await expandWork();
+
+    fireEvent.click(await within(preview).findByRole("button", { name: "plan.md" }));
+    const input = within(preview).getByLabelText("File name");
+    fireEvent.change(input, { target: { value: "C# plan" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await screen.findByText(
+      "[[Links]] cannot contain #, |, [ or ]: wikilinks in 1 note keep the old name",
+    );
+    expect(puts).toEqual([]);
+  });
+
   it("creates an unresolved link's note in the open note's folder", async () => {
     history.replaceState(null, "", "/?file=doc-id");
     const { created } = serve({ "doc-id": "Next: [[Ideas]]" });

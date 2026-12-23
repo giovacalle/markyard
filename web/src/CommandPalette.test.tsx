@@ -113,6 +113,43 @@ describe("commandSearch unit helpers", () => {
     ]);
   });
 
+  it("extracts underlined and quoted headings, and skips indented code (#226)", () => {
+    const md = [
+      "Title of",
+      "the *note*",
+      "===",
+      "",
+      "Section",
+      "---",
+      "> [!note]",
+      "> ## In a callout",
+      "> Quoted",
+      "> ---",
+      "> ```",
+      "> # quoted code",
+      "> ```",
+      "",
+      "    # indented code",
+      "",
+      "- item",
+      "---",
+      "> quote",
+      "---",
+      "| a | b |",
+      "| - | - |",
+      "| 1 | 2 |",
+      "---",
+      "   ### Last",
+    ].join("\n");
+    expect(extractHeadings(md).map(({ level, text, line }) => [level, text, line])).toEqual([
+      [1, "Title of the note", 1],
+      [2, "Section", 5],
+      [2, "In a callout", 8],
+      [2, "Quoted", 9],
+      [3, "Last", 25],
+    ]);
+  });
+
   it("extracts clean full-text snippets skipping frontmatter (including `...` closing fence)", () => {
     const md = "---\ntags: secret\n---\nIntro line\nWe should ship the rocket launch tomorrow.\n";
     expect(findContentSnippet(md, "secret")).toBeNull();

@@ -284,7 +284,48 @@ function cleanHeadingText(raw: string): string {
   return stripInlineMarkdown(raw.replace(/\s+#+\s*$/, ""));
 }
 
-/** Extracts ATX Markdown headings (`#`..`######`), skipping YAML frontmatter and fenced code blocks. */
+/** The paragraph that the next line may continue or underline. */
+interface OpenParagraph {
+  readonly line: number;
+  readonly text: string;
+  readonly depth: number;
+  readonly canBeHeading: boolean;
+}
+
+/** Adds a line to the paragraph above it, unless a deeper quote starts a new one. */
+function joinParagraph(open: OpenParagraph | null, next: OpenParagraph): OpenParagraph {
+  if (open === null || next.depth > open.depth) {
+    return next;
+  }
+  return {
+    ...open,
+    text: `${open.text} ${next.text}`,
+    canBeHeading: open.canBeHeading && next.canBeHeading,
+  };
+}
+
+/** Splits up to `max` block quote markers off `line`. */
+function unquote(line: string, max: number): { depth: number; text: string } {
+  let depth = 0;
+  let text = line;
+  for (; depth < max && /^ {0,3}>/.test(text); depth += 1) {
+    text = text.replace(/^ {0,3}> ?/, "");
+  }
+  return { depth, text };
+}
+
+const LIST_HTML_OR_DEFINITION = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?:\s|$)|<[a-z/!?]|\[[^\]]+\]:)/i;
+
+/** Whether an underline below `line` makes it a heading: not for lists, HTML, definitions, tables. */
+function canBeUnderlined(line: string): boolean {
+  const isTableDelimiter = line.includes("-") && /^[\s:|-]*$/.test(line);
+  return !isTableDelimiter && !LIST_HTML_OR_DEFINITION.test(line);
+}
+
+/**
+ * Extracts Markdown headings, also inside block quotes: `#`..`######`, and text underlined with
+ * `=` or `-`. Skips YAML frontmatter, fenced and indented code. `line` is the heading's first line.
+ */
 export function extractHeadings(markdown: string): HeadingItem[] {
   const clean = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
   const lines = clean.split(/\r\n|\r|\n/);
@@ -293,15 +334,26 @@ export function extractHeadings(markdown: string): HeadingItem[] {
   const fm = parseFrontmatter(markdown);
   let i = fm === null ? 0 : fm.endLine;
 
-  let fence: { char: string; len: number } | null = null;
+  const add = (level: number, text: string, line: number) => {
+    if (text.length > 0) {
+      headings.push({ level, text, line, index: headings.length });
+    }
+  };
+
+  let fence: { char: string; len: number; depth: number } | null = null;
+  let paragraph: OpenParagraph | null = null;
   for (; i < lines.length; i += 1) {
-    const line = lines[i];
+    const { depth, text: line } = unquote(lines[i], fence?.depth ?? Infinity);
+    if (fence !== null && depth < fence.depth) {
+      fence = null; // The quote that holds the code block ended.
+    }
     const trimmed = line.trimStart();
     const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
     if (fenceMatch) {
       const marker = fenceMatch[1];
       if (fence === null) {
-        fence = { char: marker[0], len: marker.length };
+        fence = { char: marker[0], len: marker.length, depth };
+        paragraph = null;
       } else if (fence.char === marker[0] && marker.length >= fence.len) {
         fence = null;
       }
@@ -310,18 +362,36 @@ export function extractHeadings(markdown: string): HeadingItem[] {
     if (fence !== null) {
       continue;
     }
-    const headingMatch = /^(#{1,6})[ \t]+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      const text = cleanHeadingText(headingMatch[2]);
-      if (text.length > 0) {
-        headings.push({
-          level: headingMatch[1].length,
-          text,
-          line: i + 1,
-          index: headings.length,
-        });
-      }
+    if (trimmed === "") {
+      paragraph = null;
+      continue;
     }
+    const isIndented = /^(?: {4}| {0,3}\t)/.test(line);
+    if (isIndented && paragraph === null) {
+      continue;
+    }
+    const headingMatch = isIndented ? null : /^(#{1,6})[ \t]+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      add(headingMatch[1].length, cleanHeadingText(headingMatch[2]), i + 1);
+      paragraph = null;
+      continue;
+    }
+    const isUnderline = !isIndented && /^(?:=+|-+)\s*$/.test(trimmed);
+    if (isUnderline && paragraph?.canBeHeading === true && paragraph.depth === depth) {
+      add(trimmed.startsWith("=") ? 1 : 2, stripInlineMarkdown(paragraph.text), paragraph.line);
+      paragraph = null;
+      continue;
+    }
+    if (!isIndented && /^([-*_])(?:\s*\1){2,}\s*$/.test(trimmed)) {
+      paragraph = null;
+      continue;
+    }
+    paragraph = joinParagraph(paragraph, {
+      line: i + 1,
+      text: trimmed.trimEnd(),
+      depth,
+      canBeHeading: isIndented || canBeUnderlined(line),
+    });
   }
 
   return headings;
