@@ -470,6 +470,18 @@ it.each([
   },
 );
 
+it("stores what was typed under an open conflict when the page is left", async () => {
+  const view = await openNote();
+  remote = { text: "server", revision: '"r9"' };
+  typeAndLeave(view);
+  await screen.findByRole("button", { name: "Reload the remote version" });
+  typeAndLeave(view);
+  await settled();
+  expect(await unsentTexts()).toEqual(["base!!"]);
+  expect(remote.text).toBe("server");
+  expect(screen.getByRole("button", { name: "Reload the remote version" })).toBeInTheDocument();
+});
+
 it("leaves no edit behind when one stored on leaving the page is undone after its upload failed", async () => {
   const view = await openNote();
   let uploads = 0;

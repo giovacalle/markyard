@@ -1005,10 +1005,10 @@ function DocumentSession({
   blocksNewSaveRef.current = blocksNewSave;
   reloadingRef.current = reloadMutation.isPending;
 
+  // Under an open conflict too, which only stops autosave: the draft is stored nowhere else.
   const flushPendingDraft = useCallback(() => {
     const activeId = fileIdRef.current;
     if (
-      blocksNewSaveRef.current ||
       reloadingRef.current ||
       syncQueue.sessionEpoch !== sessionEpochRef.current ||
       syncQueue.isDeleted(activeId) ||
