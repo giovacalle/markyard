@@ -620,6 +620,12 @@ export const QueryBlock = memo(function QueryBlock({
 }) {
   // Typing in the fence stays urgent; the query runs over the vault once it can.
   const deferredSource = useDeferredValue(source);
+  // An edit undone before the deferred render changes no result, but the widget reserved its height.
+  useEffect(() => {
+    if (source === deferredSource) {
+      onContentChange?.();
+    }
+  }, [source, deferredSource, onContentChange]);
   const queryClient = useContext(QueryClientContext);
   const sharedDocs = useContext(SharedVaultDocsContext);
   const pkm = usePkm();

@@ -229,8 +229,10 @@ describe("Editor inline query previews integration", () => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
     });
 
+    // The editor shows its own checkbox for B before the query has run.
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
+      const results = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(results).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
     });
 
     // Delete "- [ ] A\n" (8 chars) outside the query block so the widget's cached offsets are stale.
