@@ -12,10 +12,11 @@ import {
   type InvalidRequest,
   type NameExists,
 } from "../domain/errors.ts";
-import { folderNameProblem, rustTrim } from "../domain/folders.ts";
+import { folderNameProblem } from "../domain/folders.ts";
 import { parseJson } from "../domain/session.ts";
 import { isLiveFolderItem, nodeOf } from "../domain/vault.ts";
 import { VaultStore, type StoreFailure } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 export const MY_DRIVE = "root";
 const BAD_BODY = 'The request body must be JSON with a "name" and an optional "parentId".';
@@ -85,7 +86,7 @@ export const createDriveFolder = (
     if (problem !== undefined) return yield* Effect.fail(invalidName(problem));
     const parent = yield* pickerParent(input.parentId);
     const store = yield* VaultStore;
-    const siblings = yield* store.listChildren(parent.id);
-    if (siblings.some((c) => c.name === name)) return yield* Effect.fail(nameExists(NAME_TAKEN));
+    const taken = yield* store.findChildrenByName(parent.id, name);
+    if (taken.length > 0) return yield* Effect.fail(nameExists(NAME_TAKEN));
     return yield* store.createFolder(parent.id, name);
   });

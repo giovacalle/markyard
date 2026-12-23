@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { App } from "./App";
+import { writeCachedFolder } from "./localCache";
 import { resetSettings, updateSettings } from "./settings";
 
 const server = setupServer();
@@ -32,7 +33,33 @@ function refocus() {
   act(() => {
     focusManager.setFocused(false);
     focusManager.setFocused(true);
+    window.dispatchEvent(new Event("focus"));
   });
+}
+
+/** A changes feed that answers each poll with `changes()`, once the app has read its start. */
+function changesFeed(changes: () => unknown[]) {
+  const feed = { started: false };
+  server.use(
+    http.get("/api/changes/start-token", () => {
+      feed.started = true;
+      return HttpResponse.json({ startPageToken: "t1" });
+    }),
+    http.get("/api/changes", () =>
+      HttpResponse.json({ nextPageToken: "t2", hasMore: false, changes: changes() }),
+    ),
+  );
+  return feed;
+}
+
+function change(changed: ReturnType<typeof node>, parentId: string) {
+  return {
+    fileId: changed.id,
+    removed: false,
+    time: "2026-11-02T10:00:00.000Z",
+    node: changed,
+    parentIds: [parentId],
+  };
 }
 
 function signedInWithRoot(name = "Notes") {
@@ -176,9 +203,12 @@ describe("file tree of the root folder", () => {
     expect(calls).toBe(4);
   });
 
-  it("refetches the list when the window regains focus", async () => {
+  it("shows a note the changes feed reports when the window regains focus", async () => {
     signedInWithRoot();
     let extra = false;
+    const feed = changesFeed(() =>
+      extra ? [change(node("2", "b.md", "markdown"), "root-id")] : [],
+    );
     server.use(
       http.get("/api/folders/:id/children", () =>
         HttpResponse.json({
@@ -189,12 +219,12 @@ describe("file tree of the root folder", () => {
     render(<App />);
     await screen.findByRole("tree", { name: "Notes" });
     expect(rowNames("Notes")).toHaveLength(1);
+    await waitFor(() => expect(feed.started).toBe(true));
 
     extra = true;
     refocus();
 
-    await screen.findByText("b.md");
-    expect(rowNames("Notes")).toHaveLength(2);
+    await waitFor(() => expect(rowNames("Notes")).toHaveLength(2));
   });
 
   it("a 401 from the folder returns to the sign-in screen with the ended message", async () => {
@@ -329,6 +359,21 @@ describe("lazy tree expansion", () => {
     expect(received).toEqual(["root-id", "alpha-id", "alpha2-id"]);
   });
 
+  it("opens a folder created offline from the copy stored on this device", async () => {
+    signedInWithRoot();
+    server.use(
+      http.get("/api/folders/root-id/children", () =>
+        HttpResponse.json({ nodes: [node("local:trips", "Trips", "folder")] }),
+      ),
+    );
+    render(<App />);
+    const trips = await screen.findByRole("treeitem", { name: /Trips/ });
+    // Stored after the start, so it is not among the listings loaded into memory then.
+    await writeCachedFolder("local:trips", [node("local:rome", "Rome.md", "markdown")]);
+    fireEvent.click(trips);
+    expect(await within(trips).findByRole("treeitem", { name: /Rome\.md/ })).toBeInTheDocument();
+  });
+
   it("collapsing and expanding again keeps the children", async () => {
     signedInWithRoot();
     let alphaRequests = 0;
@@ -361,20 +406,20 @@ describe("lazy tree expansion", () => {
     expect(alphaRequests).toBe(1);
   });
 
-  it("window focus refetches every loaded folder", async () => {
+  it("window focus lists again only the folder the changes feed names", async () => {
     signedInWithRoot();
     let rootRequests = 0;
     let alphaRequests = 0;
     let extra = false;
+    const feed = changesFeed(() =>
+      extra ? [change(node("new-inner-id", "new-inner.md", "markdown"), "alpha-id")] : [],
+    );
     server.use(
       http.get("/api/folders/:id/children", ({ params }) => {
         if (params.id === "root-id") {
           rootRequests += 1;
           return HttpResponse.json({
-            nodes: [
-              node("alpha-id", "alpha", "folder"),
-              ...(extra ? [node("new-root-id", "new-root.md", "markdown")] : []),
-            ],
+            nodes: [node("alpha-id", "alpha", "folder")],
           });
         }
         if (params.id === "alpha-id") {
@@ -397,25 +442,16 @@ describe("lazy tree expansion", () => {
     expect(rootRequests).toBe(1);
     expect(alphaRequests).toBe(1);
 
-    fireEvent.click(alpha);
-    await waitFor(() => {
-      expect(screen.queryByRole("treeitem", { name: /inner\.md/ })).not.toBeInTheDocument();
-    });
+    await waitFor(() => expect(feed.started).toBe(true));
 
     extra = true;
     refocus();
 
-    await waitFor(() => {
-      expect(rootRequests).toBe(2);
-      expect(alphaRequests).toBe(2);
-    });
-    expect(await screen.findByRole("treeitem", { name: /new-root\.md/ })).toBeInTheDocument();
-
-    fireEvent.click(alpha);
     expect(
       await within(alpha).findByRole("treeitem", { name: /new-inner\.md/ }),
     ).toBeInTheDocument();
     expect(alphaRequests).toBe(2);
+    expect(rootRequests).toBe(1);
   });
 
   it("shows a loading status inside an expanding folder while its children load", async () => {

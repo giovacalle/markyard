@@ -14,7 +14,12 @@ import {
   vi,
 } from "vite-plus/test";
 import { moveFile, renameAttachment, renameFile, type DriveNode, type VaultIndex } from "./api";
-import { DriveChanges, useDriveChangesPolling, type ChangesMode } from "./driveChanges";
+import {
+  DriveChanges,
+  MAX_SNAPSHOT_INTERVAL_MS,
+  useDriveChangesPolling,
+  type ChangesMode,
+} from "./driveChanges";
 import {
   readCachedVaultIndex,
   readPendingWrite,
@@ -22,13 +27,15 @@ import {
   writeCachedSession,
   writeCachedVaultIndex,
 } from "./localCache";
-import { clearSelfWrites, isSelfChange } from "./selfWrites";
+import { clearSelfWrites, isSelfChange, markSelfWrite } from "./selfWrites";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 
 const server = setupServer();
 
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   server.resetHandlers();
   clearSelfWrites();
 });
@@ -150,7 +157,9 @@ describe("DriveChanges snapshot mode", () => {
     expect(isInvalidated(client, "sub")).toBe(true);
     expect(isInvalidated(client, "other")).toBe(true);
     expect(isInvalidated(client, "root")).toBe(false);
-    expect(isIndexInvalidated(client)).toBe(true);
+    // The index query takes the index just read: nothing needs to download it again (#228).
+    expect(isIndexInvalidated(client)).toBe(false);
+    expect(client.getQueryData(VAULT_INDEX_KEY)).toEqual(second);
     expect(changes.getSnapshot().recent).toEqual([
       { id: "new-note", name: "new.md", parentId: "sub", time: T1 },
     ]);
@@ -181,7 +190,7 @@ describe("DriveChanges snapshot mode", () => {
     expect(calls.changesCalls).toBe(0);
     expect(isInvalidated(client, "root")).toBe(true);
     expect(isInvalidated(client, "sub")).toBe(false);
-    expect(isIndexInvalidated(client)).toBe(true);
+    expect(client.getQueryData(VAULT_INDEX_KEY)).toEqual(second);
     expect(changes.getSnapshot().recent).toEqual([
       { id: "a", name: "a.md", parentId: "root", time: T1 },
     ]);
@@ -298,6 +307,11 @@ describe("DriveChanges snapshot mode", () => {
     await renameAttachment("img-old", "new.png");
     expect(isSelfChange("b-moved-id", nowIso)).toBe(true);
     expect(isSelfChange("img-new", nowIso)).toBe(true);
+    // As the app does with the result of a rename.
+    client.setQueryData(childrenKey("root"), [
+      node("a-renamed-id", "renamed.md"),
+      node("sub", "Sub", "folder"),
+    ]);
 
     await changes.poll();
 
@@ -480,6 +494,204 @@ describe("DriveChanges snapshot mode", () => {
     expect(calls.changesCalls).toBe(0);
     expect(changes.getSnapshot().recent).toEqual([]);
     expect(isInvalidated(client, "sub")).toBe(false);
+  });
+
+  it("adds pending operations to the index it hands over, and reports the change", async () => {
+    const second: VaultIndex = {
+      ...baseIndex(),
+      files: [...baseIndex().files, { id: "n", name: "n.md", parentId: "sub", modifiedTime: T1 }],
+    };
+    mockSnapshotServer([baseIndex(), second]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    const overlaid: VaultIndex = { ...second, files: [] };
+    const onVaultChange = vi.fn();
+    changes.setHooks({ overlayVaultIndex: () => overlaid, onVaultChange });
+
+    await changes.poll();
+    expect(onVaultChange).not.toHaveBeenCalled();
+    await changes.poll();
+    expect(client.getQueryData(VAULT_INDEX_KEY)).toEqual(overlaid);
+    expect(onVaultChange.mock.calls).toEqual([[second]]);
+  });
+
+  it("asks for the index again when this device changed the cached one during the poll", async () => {
+    const second: VaultIndex = { ...baseIndex(), files: [] };
+    mockSnapshotServer([baseIndex(), second]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    await changes.poll();
+    const local: VaultIndex = { ...baseIndex(), folders: [] };
+    client.setQueryData(VAULT_INDEX_KEY, local, { updatedAt: Date.now() + 60_000 });
+    await changes.poll();
+    expect(client.getQueryData(VAULT_INDEX_KEY)).toEqual(local);
+    expect(isIndexInvalidated(client)).toBe(true);
+  });
+
+  it("hands no index over when a write of ours ended during the poll", async () => {
+    const second: VaultIndex = {
+      ...baseIndex(),
+      files: [...baseIndex().files, { id: "n", name: "n.md", parentId: "sub", modifiedTime: T1 }],
+    };
+    mockSnapshotServer([baseIndex(), second]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    const onVaultChange = vi.fn();
+    changes.setHooks({ onVaultChange });
+    await changes.poll();
+    server.events.on("request:start", () => markSelfWrite("a"));
+    await changes.poll();
+    server.events.removeAllListeners();
+    expect(onVaultChange.mock.calls).toEqual([[undefined]]);
+    expect(isIndexInvalidated(client)).toBe(true);
+  });
+
+  it("refreshes a folder that still shows a note deleted elsewhere right after our save", async () => {
+    const second: VaultIndex = {
+      ...baseIndex(),
+      files: baseIndex().files.filter((file) => file.id !== "b"),
+    };
+    mockSnapshotServer([baseIndex(), second]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    await changes.poll();
+    markSelfWrite("b");
+    await changes.poll();
+    expect(isInvalidated(client, "sub")).toBe(true);
+    expect(isInvalidated(client, "root")).toBe(false);
+  });
+
+  it("refreshes every folder once the index is complete again", async () => {
+    mockSnapshotServer([{ ...baseIndex(), truncated: true }, baseIndex()]);
+    const client = seededClient();
+    const changes = new DriveChanges(client);
+    changes.setMode("snapshot");
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(false);
+    await changes.poll();
+    expect(changes.seesEveryChange()).toBe(true);
+    expect(isInvalidated(client, "other")).toBe(true);
+  });
+
+  it("leaves the stored index alone when nothing changed", async () => {
+    mockSnapshotServer([baseIndex()]);
+    const changes = new DriveChanges(seededClient());
+    changes.setMode("snapshot");
+    await changes.poll();
+    const edited: VaultIndex = { ...baseIndex(), folders: [] };
+    await writeCachedVaultIndex(edited);
+    await changes.poll();
+    expect(await readCachedVaultIndex()).toEqual(edited);
+  });
+
+  it.each([
+    ["an image's creation time", { images: [{ id: "i", createdTime: T1 }] }],
+    ["the truncated flag", { truncated: true }],
+  ])("stores the index again when only %s changed", async (_name, change) => {
+    const image = { id: "i", name: "i.png", parentId: "sub", modifiedTime: T0 };
+    const first: VaultIndex = { ...baseIndex(), images: [image] };
+    const second = {
+      ...first,
+      ...change,
+      images: [{ ...image, ...("images" in change ? change.images[0] : {}) }],
+    } as VaultIndex;
+    mockSnapshotServer([first, second]);
+    const changes = new DriveChanges(seededClient());
+    changes.setMode("snapshot");
+    await changes.poll();
+    await changes.poll();
+    expect(await readCachedVaultIndex()).toEqual(second);
+  });
+
+  describe("background polling", () => {
+    function start(mode: ChangesMode) {
+      const changes = new DriveChanges(seededClient());
+      const poll = vi.spyOn(changes, "poll");
+      function Harness() {
+        useDriveChangesPolling(changes, true, mode);
+        return null;
+      }
+      render(createElement(Harness));
+      return { changes, poll };
+    }
+
+    async function startQuiet() {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const harness = start("snapshot");
+      // Stands in for polls that find nothing: the real ones wait on IndexedDB.
+      harness.poll.mockResolvedValue();
+      await vi.advanceTimersByTimeAsync(0);
+      return harness;
+    }
+
+    it("slows down while nothing changes, and polls at once on focus", async () => {
+      const { poll } = await startQuiet();
+      poll.mockClear();
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(poll.mock.calls.length).toBeGreaterThan(4);
+      expect(poll.mock.calls.length).toBeLessThan(10);
+
+      poll.mockClear();
+      window.dispatchEvent(new Event("focus"));
+      expect(poll).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(poll).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(poll).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(poll).toHaveBeenCalledTimes(3);
+    });
+
+    it("starts over after a change by others or a failure", async () => {
+      const edited: VaultIndex = {
+        ...baseIndex(),
+        files: baseIndex().files.map((file) => ({ ...file, modifiedTime: T1 })),
+      };
+      const first = baseIndex();
+      mockSnapshotServer([first, first, first, first, first, edited, edited]);
+      const changes = new DriveChanges(seededClient());
+      changes.setMode("snapshot");
+      const delays: number[] = [];
+      const backgroundPoll = async () => {
+        changes.extendPollDelay();
+        await changes.poll();
+        delays.push(changes.pollDelay() / 60_000);
+      };
+      await changes.poll();
+      for (let index = 0; index < 6; index += 1) {
+        await backgroundPoll();
+      }
+      expect(delays).toEqual([2, 4, MAX_SNAPSHOT_INTERVAL_MS / 60_000, 5, 1, 2]);
+      server.use(http.get("/api/vault/index", () => HttpResponse.error()));
+      await backgroundPoll();
+      expect(delays.at(-1)).toBe(1);
+    });
+
+    it("keeps the one-minute interval on the changes feed", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const { poll } = start("delta");
+      poll.mockResolvedValue();
+      await vi.advanceTimersByTimeAsync(0);
+      poll.mockClear();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(poll).toHaveBeenCalledTimes(10);
+    });
+
+    it("polls once when a return to the app fires both visibilitychange and focus", async () => {
+      const { poll } = await startQuiet();
+      poll.mockClear();
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      window.dispatchEvent(new Event("focus"));
+      expect(poll).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event("focus"));
+      expect(poll).toHaveBeenCalledTimes(2);
+      window.dispatchEvent(new Event("focus"));
+      expect(poll).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("polls immediately when switching from delta mode to snapshot mode", async () => {

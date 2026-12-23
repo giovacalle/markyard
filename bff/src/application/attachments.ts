@@ -42,6 +42,7 @@ import {
   notFound,
   notImplemented,
   tooLarge,
+  uploadInterrupted,
   type Conflict,
   type Forbidden,
   type InvalidRequest,
@@ -50,7 +51,7 @@ import {
   type NotImplemented,
   type TooLarge,
 } from "../domain/errors.ts";
-import { matchFolderByName, parseFolderPath, rustTrim } from "../domain/folders.ts";
+import { matchFolderByName, parseFolderPath } from "../domain/folders.ts";
 import {
   isLiveFileItem,
   isLiveFolderItem,
@@ -61,6 +62,7 @@ import {
 import { readAtMost, type SaveBody } from "./files.ts";
 import { pathToRoot } from "./move.ts";
 import { Entropy, VaultStore, type StoreFailure } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 export const NOT_AN_IMAGE = "Only PNG, JPEG, WebP and GIF images are allowed.";
 export const EMPTY_IMAGE = "The image is empty.";
@@ -211,7 +213,9 @@ export const uploadAttachment = (
       const bytes =
         body.stream === null
           ? new Uint8Array(0)
-          : yield* readAtMost(body.stream, MAX_ATTACHMENT_BYTES);
+          : yield* readAtMost(body.stream, MAX_ATTACHMENT_BYTES).pipe(
+              Effect.mapError(uploadInterrupted),
+            );
       if (bytes === undefined) return yield* Effect.fail(tooLarge());
       if (bytes.length === 0) return yield* Effect.fail(invalidRequest(EMPTY_IMAGE));
       upload = bytes;
@@ -372,7 +376,11 @@ export const renameAttachment = (
     if (extProblem !== undefined) return yield* Effect.fail(invalidRequest(extProblem));
     const parent = parentOf(record);
     if (parent === undefined) return yield* Effect.fail(notFound());
-    const siblings = yield* store.listChildren(parent);
+    // The whole folder is listed only when another item has the wanted name.
+    const sameName = yield* store.findChildrenByName(parent, parsed.name);
+    const siblings = sameName.some((s) => s.id !== record.id)
+      ? yield* store.listChildren(parent)
+      : [];
     const taken = new Set(
       siblings.filter((sibling) => sibling.live && sibling.id !== record.id).map((s) => s.name),
     );
@@ -485,10 +493,8 @@ export const exportAttachmentTags = (
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
 
-    const children = yield* store.listChildren(folderId);
-    const existing = children
-      .filter((child) => isLiveFileItem(child) && child.name === ATTACHMENT_SIDECAR_NAME)
-      .sort(compareOldestFirst)[0];
+    const sameName = yield* store.findChildrenByName(folderId, ATTACHMENT_SIDECAR_NAME);
+    const existing = sameName.filter(isLiveFileItem).sort(compareOldestFirst)[0];
 
     let sidecar: AttachmentSidecar = EMPTY_SIDECAR;
     let existingBytes: Uint8Array | undefined;
@@ -500,7 +506,9 @@ export const exportAttachmentTags = (
       existingEtag = rev.etag;
       const stream = yield* store.openFile(existing.id);
       const bytes =
-        stream === null ? new Uint8Array(0) : yield* readAtMost(stream, MAX_SIDECAR_BYTES);
+        stream === null
+          ? new Uint8Array(0)
+          : yield* readAtMost(stream, MAX_SIDECAR_BYTES).pipe(Effect.mapError(driveUnreachable));
       if (bytes === undefined) {
         return yield* Effect.fail(
           invalidRequest(`${ATTACHMENT_SIDECAR_NAME} exceeds 4 MiB and was not modified.`),

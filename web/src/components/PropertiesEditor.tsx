@@ -58,10 +58,12 @@ function validatePropertyKey(raw: string): string | null {
 function TagsValueEditor({
   tags,
   vaultTags,
+  onInputFocus,
   onChangeTags,
 }: {
   tags: readonly string[];
   vaultTags: readonly string[];
+  onInputFocus?: () => void;
   onChangeTags: (nextTags: string[]) => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -137,6 +139,7 @@ function TagsValueEditor({
           type="text"
           aria-label="Add tag"
           placeholder="+ tag…"
+          onFocus={onInputFocus}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.stopPropagation();
@@ -247,6 +250,16 @@ function ListValueEditor({
       />
     </div>
   );
+}
+
+/**
+ * Names a row by its property, counting repeats of the same name. Text offsets would change when a
+ * value above is saved, recreating the row the user has just clicked into.
+ */
+function propertyRowKey(properties: EditableFrontmatter["properties"], index: number): string {
+  const { key } = properties[index];
+  const repeats = properties.slice(0, index).filter((prop) => prop.key === key).length;
+  return `${repeats}-${key}`;
 }
 
 function TextValueEditor({
@@ -470,6 +483,7 @@ export function PropertiesEditor({
   frontmatter,
   rawMode,
   vaultTags = [],
+  onTagInputFocus,
   onChange,
   onToggleRawMode,
 }: {
@@ -481,6 +495,8 @@ export function PropertiesEditor({
   rawMode: boolean;
   /** Optional tag suggestions from locally cached notes in the vault. */
   vaultTags?: readonly string[];
+  /** Called when a tag input takes focus, before its suggestions are needed. */
+  onTagInputFocus?: () => void;
   /** Receives the full updated note text after a surgical frontmatter edit. */
   onChange: (nextText: string) => void;
   /** Switches between Visual property editor and Raw YAML mode. */
@@ -593,7 +609,7 @@ export function PropertiesEditor({
           <div className="space-y-1.5">
             {frontmatter.properties.map((prop, index) => (
               <div
-                key={`${prop.key}-${prop.blockStart}`}
+                key={propertyRowKey(frontmatter.properties, index)}
                 className="grid grid-cols-[minmax(5rem,max-content)_1fr_auto] items-start gap-x-3 gap-y-1"
               >
                 <span className="truncate py-0.5 font-medium text-neutral-500 dark:text-neutral-400">
@@ -604,6 +620,7 @@ export function PropertiesEditor({
                     <TagsValueEditor
                       tags={prop.listItems ?? (Array.isArray(prop.value) ? prop.value : [])}
                       vaultTags={vaultTags}
+                      onInputFocus={onTagInputFocus}
                       onChangeTags={(nextTags) =>
                         onChange(setFrontmatterProperty(text, index, nextTags))
                       }

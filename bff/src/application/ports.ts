@@ -39,12 +39,7 @@ import type {
 } from "../domain/vault.ts";
 import type { Config } from "./config.ts";
 
-/** The raw Worker `env` bindings of the current request. */
-export class WorkerEnv extends Context.Service<WorkerEnv, Readonly<Record<string, unknown>>>()(
-  "@markyard/bff/WorkerEnv",
-) {}
-
-/** The configuration parsed from `WorkerEnv`, cached per `env` object. */
+/** The configuration parsed from the Worker `env` bindings, cached per `env` object. */
 export class AppConfig extends Context.Service<AppConfig, Config>()("@markyard/bff/AppConfig") {}
 
 /** The clock and the randomness of a request (Rust `Ctx.now` / `Ctx.random`). */
@@ -211,6 +206,18 @@ export type FolderStep<A> =
   | { readonly done: false; readonly cursor: string; readonly processed: number };
 
 /**
+ * Answers the live children of each asked folder, in the same order. `partial` is set when the
+ * store reached its own limit, so children may be missing.
+ */
+export type FolderWalk = (folderIds: ReadonlyArray<string>) => Effect.Effect<
+  {
+    readonly listings: ReadonlyArray<ReadonlyArray<VaultItem>>;
+    readonly partial: boolean;
+  },
+  StoreFailure
+>;
+
+/**
  * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
  *
  * Capability invariant: each boolean flag in `capabilities` except `trash` is `true` iff its
@@ -240,6 +247,16 @@ export interface VaultStoreService {
   readonly listChildren: (
     folderId: string,
   ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  /** The live children of a folder named exactly `name` (several on Drive), without listing it. */
+  readonly findChildrenByName: (
+    folderId: string,
+    name: string,
+  ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  /**
+   * Opens one walk of the folders under `rootFolderId`. A store may answer the walk with fewer
+   * calls than one per folder: Drive lists several folders per query, S3 reads the tree flat.
+   */
+  readonly folderWalk: (rootFolderId: string) => FolderWalk;
   readonly listSubfolders: (
     folderId: string,
   ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
@@ -362,7 +379,6 @@ export class ClientAddress extends Context.Service<
 
 /** Everything a handler may require from the per-request context. */
 export type RequestServices =
-  | WorkerEnv
   | AppConfig
   | Entropy
   | Upstream

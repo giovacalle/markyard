@@ -90,6 +90,8 @@ export class FakeS3 {
   readonly maxKeysCap: number;
   readonly omitListEtag: boolean;
   readonly dropMarkerMetadata: boolean;
+  /** Set on a store that lists from the start whatever `start-after` says. */
+  ignoreStartAfter = false;
   readonly weakReadEtags: "unless-identity" | "always" | undefined;
   conditional: "enforce" | "ignore" | "reject501";
   failNext:
@@ -414,8 +416,10 @@ export class FakeS3 {
     const seenPrefixes = new Set<string>();
     const keys = [...this.objects.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
+    const startAfter = url.searchParams.get("start-after");
     for (const key of keys) {
       if (!key.startsWith(prefix)) continue;
+      if (startAfter !== null && !this.ignoreStartAfter && key <= startAfter) continue;
       const rest = key.slice(prefix.length);
       if (delimiter !== "") {
         const delimIdx = rest.indexOf(delimiter);

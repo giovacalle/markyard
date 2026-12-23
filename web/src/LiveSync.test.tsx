@@ -4,12 +4,14 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { preloadEditor } from "./components/DocumentView";
+import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
 import {
   readCachedFile,
   readChangesState,
   readPendingWrite,
   updateChangesState,
+  upsertPendingWrite,
+  writeCachedFile,
   writeCachedSession,
 } from "./localCache";
 import { getOpenFileId } from "./openDocument";
@@ -145,6 +147,114 @@ describe("live Drive sync", () => {
     expect(screen.queryByText("This note was updated on Drive")).not.toBeInTheDocument();
   });
 
+  describe("downloading a note's text only when it changed", () => {
+    /** Serves doc-1 the way the BFF does, listing every text it sends. */
+    function serveNote(note: { text: string; etag: string }) {
+      const sent: string[] = [];
+      let reads = 0;
+      server.use(
+        http.get("/api/files/doc-1/content", ({ request }) => {
+          reads += 1;
+          if (request.headers.get("If-None-Match") === note.etag) {
+            return new HttpResponse(null, { status: 304, headers: { ETag: note.etag } });
+          }
+          sent.push(note.text);
+          return contentResponse(note.text, note.etag);
+        }),
+      );
+      return { sent, reads: () => reads };
+    }
+
+    it("downloads an external edit of the open note once", async () => {
+      history.replaceState(null, "", "/?file=doc-1");
+      signedIn();
+      const report = await changesFeed();
+      const note = { text: "mine", etag: '"r1"' };
+      const { sent } = serveNote(note);
+
+      render(<App />);
+      const preview = await screen.findByRole("region", { name: "Editor" });
+      await findNoteText(preview, "mine");
+
+      Object.assign(note, { text: "theirs", etag: '"r2"' });
+      report([externalChange("doc-1", "a.md")]);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+
+      await findNoteText(preview, "theirs");
+      expect(sent).toEqual(["mine", "theirs"]);
+      expect(await readCachedFile("doc-1")).toEqual({ text: "theirs", revision: '"r2"' });
+    });
+
+    it("does not save over an external edit when typing starts before the note was compared", async () => {
+      history.replaceState(null, "", "/?file=doc-1");
+      signedIn();
+      await changesFeed();
+      // As the database upgrade leaves it: a text without a revision.
+      await writeCachedFile("doc-1", "old", "");
+      const note = { text: "theirs", etag: '"r2"' };
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      const saves: (string | null)[] = [];
+      server.use(
+        http.get("/api/files/doc-1/content", async () => {
+          await answered;
+          return contentResponse(note.text, note.etag);
+        }),
+        http.put("/api/files/doc-1/content", async ({ request }) => {
+          saves.push(request.headers.get("If-Match"));
+          note.text = await request.text();
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"r3"' } });
+        }),
+      );
+
+      render(<App />);
+      const view = await findNoteText(await screen.findByRole("region", { name: "Editor" }), "old");
+      act(() => view.dispatch({ changes: { from: 3, insert: " and mine" } }));
+      answer();
+      await vi.waitFor(async () => expect((await readCachedFile("doc-1"))?.revision).toBe('"r2"'));
+      pressSave();
+
+      expect(await screen.findByText(/This note changed on Drive/)).toBeInTheDocument();
+      expect(saves).toEqual([]);
+      expect(note.text).toBe("theirs");
+      expect(await readPendingWrite("doc-1")).toMatchObject({ text: "old and mine" });
+    });
+
+    it("opens a stored note without downloading it again when it did not change", async () => {
+      history.replaceState(null, "", "/?file=doc-1");
+      signedIn();
+      await changesFeed();
+      await writeCachedFile("doc-1", "stored", '"r1"');
+      const { sent, reads } = serveNote({ text: "stored", etag: '"r1"' });
+
+      render(<App />);
+      await findNoteText(await screen.findByRole("region", { name: "Editor" }), "stored");
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(0));
+      expect(sent).toEqual([]);
+    });
+
+    it("asks for the whole note while a local edit of it waits for upload", async () => {
+      history.replaceState(null, "", "/?file=doc-1");
+      signedIn();
+      await changesFeed();
+      await upsertPendingWrite("doc-1", "my edit", '"r1"', "stored");
+      const { sent } = serveNote({ text: "stored", etag: '"r1"' });
+      server.use(
+        http.put("/api/files/doc-1/content", () =>
+          HttpResponse.json({ code: "drive_unreachable", message: "Down" }, { status: 502 }),
+        ),
+      );
+
+      render(<App />);
+      await findNoteText(await screen.findByRole("region", { name: "Editor" }), "my edit");
+      await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    });
+  });
+
   it("shows 'Updated from Drive' as a ui-sdk toast and dismisses it when another note opens", async () => {
     history.replaceState(null, "", "/?file=doc-1");
     signedIn([node("doc-1", "a.md", "markdown"), node("doc-2", "b.md", "markdown")]);
@@ -242,6 +352,94 @@ describe("live Drive sync", () => {
 
     fireEvent.click(within(alert).getByRole("button", { name: "Compare & Merge" }));
     expect(await screen.findByRole("region", { name: /merge/i })).toBeInTheDocument();
+  });
+
+  describe("with the vault kept offline", () => {
+    /** The open note, with vault sync pulling a newer version of it when `pull` is called. */
+    async function openPinnedNote() {
+      history.replaceState(null, "", "/?file=doc-1");
+      localStorage.setItem(VAULT_PIN_STORAGE_KEY, "1");
+      signedIn();
+      await changesFeed();
+      const drive = { text: "start", revision: 1, modifiedTime: MODIFIED };
+      const etag = () => `"r${drive.revision}"`;
+      server.use(
+        http.get("/api/files/doc-1/content", () => contentResponse(drive.text, etag())),
+        http.put("/api/files/doc-1/content", async ({ request }) => {
+          if (request.headers.get("If-Match") !== etag()) {
+            return HttpResponse.json({ code: "conflict", message: "Changed" }, { status: 412 });
+          }
+          drive.text = await request.text();
+          drive.revision += 1;
+          return new HttpResponse(null, { status: 204, headers: { ETag: etag() } });
+        }),
+        http.get("/api/vault/index", () =>
+          HttpResponse.json({
+            rootId: "root-id",
+            folders: [],
+            files: [
+              { id: "doc-1", name: "a.md", parentId: "root-id", modifiedTime: drive.modifiedTime },
+            ],
+            images: [],
+            truncated: false,
+          }),
+        ),
+      );
+      render(<App />);
+      const view = await getEditorView(await enterEditor());
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
+      const text = async () => (await getEditorView(await enterEditor())).state.doc.toString();
+      const type = async (next: string) => {
+        const current = await getEditorView(await enterEditor());
+        act(() => {
+          current.dispatch({ changes: { from: 0, to: current.state.doc.length, insert: next } });
+        });
+      };
+      const pull = async (next: string) => {
+        drive.text = next;
+        drive.revision += 1;
+        drive.modifiedTime = "2099-01-01T00:00:00.000Z";
+        const inspector = openInspector();
+        fireEvent.click(await within(inspector).findByRole("button", { name: "Sync vault now" }));
+        await vi.waitFor(async () => expect((await readCachedFile("doc-1"))?.text).toBe(next));
+      };
+      return { drive, text, type, pull };
+    }
+
+    it("shows a pulled version of a note edited here, says so, and saves on top of it", async () => {
+      const { drive, text, type, pull } = await openPinnedNote();
+      await type("mine");
+      pressSave();
+      await vi.waitFor(() => expect(drive.text).toBe("mine"));
+      // Vault sync skips the note until the answer to this save is stored.
+      await vi.waitFor(async () => expect(await readPendingWrite("doc-1")).toBeUndefined());
+
+      await pull("mine + theirs");
+      expect(await screen.findByText("Updated from Drive")).toBeInTheDocument();
+      await vi.waitFor(async () => expect(await text()).toBe("mine + theirs"));
+
+      await type("mine + theirs + more");
+      pressSave();
+      await vi.waitFor(() => expect(drive.text).toBe("mine + theirs + more"));
+    });
+
+    it("warns about a version pulled under a draft, and shows it once the draft is undone", async () => {
+      const { text, type, pull } = await openPinnedNote();
+      // The text must stay an unsaved draft however long the pull takes.
+      const setTimer = window.setTimeout;
+      vi.spyOn(window, "setTimeout").mockImplementation(((
+        run: TimerHandler,
+        ms?: number,
+        ...args: unknown[]
+      ) => (ms === AUTOSAVE_DELAY_MS ? 0 : setTimer(run, ms, ...args))) as typeof setTimeout);
+      await type("start!");
+      await pull("theirs");
+      expect(await screen.findByText("This note was updated on Drive")).toBeInTheDocument();
+      expect(await text()).toBe("start!");
+
+      await type("start");
+      await vi.waitFor(async () => expect(await text()).toBe("theirs"));
+    });
   });
 
   it("lists notes recently updated on Drive in the empty workspace and opens them", async () => {

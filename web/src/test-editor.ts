@@ -2,11 +2,13 @@ import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { act } from "@testing-library/react";
 import { vi } from "vite-plus/test";
+import { preloadEditor } from "./components/DocumentView";
 
 /**
  * Test helpers for the note editor, the only note view. CodeMirror mounts in a shadow root, so
  * Testing Library queries on the note region cannot see the note text; these read it from the
- * `EditorView` instead.
+ * `EditorView` instead. The waits start once the lazy editor module is loaded: a cold load can take
+ * most of their one second when several test files run at once.
  */
 
 /** The note editor's `EditorView` inside `region`, or `null` while it is not mounted. */
@@ -18,7 +20,8 @@ export function findNoteView(region: ParentNode): EditorView | null {
 }
 
 /** Waits for the note editor inside `region` to mount. */
-export function waitForNoteView(region: ParentNode): Promise<EditorView> {
+export async function waitForNoteView(region: ParentNode): Promise<EditorView> {
+  await preloadEditor();
   return vi.waitFor(() => {
     const view = findNoteView(region);
     if (!view) throw new Error("note editor not mounted");
@@ -31,8 +34,9 @@ function escapeRegExp(value: string): string {
 }
 
 /** Waits until the note editor inside `region` holds an ATX heading line named `name`. */
-export function findNoteHeading(region: ParentNode, name: string): Promise<EditorView> {
+export async function findNoteHeading(region: ParentNode, name: string): Promise<EditorView> {
   const line = new RegExp(`^#{1,6}[ \\t]+${escapeRegExp(name)}[ \\t]*#*[ \\t]*$`, "m");
+  await preloadEditor();
   return vi.waitFor(() => {
     const view = findNoteView(region);
     if (!view) throw new Error("note editor not mounted");
@@ -43,7 +47,8 @@ export function findNoteHeading(region: ParentNode, name: string): Promise<Edito
 }
 
 /** Waits until the note editor inside `region` holds `text` (or matches it). */
-export function findNoteText(region: ParentNode, text: string | RegExp): Promise<EditorView> {
+export async function findNoteText(region: ParentNode, text: string | RegExp): Promise<EditorView> {
+  await preloadEditor();
   return vi.waitFor(() => {
     const view = findNoteView(region);
     if (!view) throw new Error("note editor not mounted");
@@ -78,7 +83,8 @@ function revealInViewport(view: EditorView, needle: string): void {
 }
 
 /** Waits for the editor's image preview with alt text `alt` inside `region`. */
-export function findNoteImage(region: ParentNode, alt: string): Promise<HTMLImageElement> {
+export async function findNoteImage(region: ParentNode, alt: string): Promise<HTMLImageElement> {
+  await preloadEditor();
   return vi.waitFor(() => {
     const view = findNoteView(region);
     if (!view) throw new Error("note editor not mounted");
@@ -95,7 +101,11 @@ export function findNoteImage(region: ParentNode, alt: string): Promise<HTMLImag
 }
 
 /** Waits for the editor's broken-image fallback whose text is `text` inside `region`. */
-export function findNoteImageFallback(region: ParentNode, text: string): Promise<HTMLElement> {
+export async function findNoteImageFallback(
+  region: ParentNode,
+  text: string,
+): Promise<HTMLElement> {
+  await preloadEditor();
   return vi.waitFor(() => {
     const view = findNoteView(region);
     if (!view) throw new Error("note editor not mounted");

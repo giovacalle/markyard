@@ -258,6 +258,9 @@ describe("folder actions popover and dialogs", () => {
     fireEvent.contextMenu(fileLabel);
     expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "New subfolder" })).not.toBeInTheDocument();
+    // The closing menu does not take the focus back to its own row.
+    const firstItem = screen.getByRole("menuitem", { name: "Move to…" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(firstItem));
   });
 
   it.each([

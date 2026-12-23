@@ -28,21 +28,21 @@ import {
   type DriveNode,
   type Revision,
 } from "../api";
+import { hasUploadPlaceholder } from "../attachmentResolver";
+import { collectKnownTags } from "../attachmentTags";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { normalizeFileName, stripMarkdownExtension } from "../fileName";
 import {
-  extractFrontmatterTags,
   joinFrontmatter,
   parseFrontmatter,
   parseFrontmatterEditable,
   splitFrontmatter,
 } from "../frontmatter";
-import { hasUploadPlaceholder } from "../imageUploads";
 import {
   CACHE_STALE_TIMESTAMP,
   deleteCachedRemoteFile,
-  readAllCachedFiles,
   readCachedFile,
+  readSyncedFile,
   remapItemIdInDb,
   renameCachedChild,
   updateCachedVaultIndex,
@@ -52,9 +52,11 @@ import {
 import { isLocalId } from "../localIds";
 import { remapLockedNote, setNoteLocked, useNoteLocked } from "../lockedNotes";
 import { registerOpenDocument, remapOpenFileId } from "../openDocument";
+import { useVaultDocuments } from "../useVaultDocuments";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
 import {
+  NotStoredError,
   isPermanentSyncError,
   useFileDiscardVersion,
   useFileSyncState,
@@ -325,6 +327,7 @@ function DocumentContent({
 }) {
   const queryClient = useQueryClient();
   const syncQueue = useSyncQueue();
+  const driveChanges = useOptionalDriveChanges();
   const containerRef = useRef<HTMLElement>(null);
   const activeSessionKey = sessionKey ?? fileId;
   const [renamed, setRenamed] = useState<{ fileId: string; name: string } | null>(null);
@@ -337,7 +340,8 @@ function DocumentContent({
       }
       const generation = syncQueue.writeGeneration(fileId);
       try {
-        const fresh = await fetchContent(fileId, signal);
+        const known = driveChanges?.takeReportedContent(fileId) ?? (await readSyncedFile(fileId));
+        const fresh = await fetchContent(fileId, signal, known);
         const current = queryClient.getQueryData<{ text: string; revision: string }>([
           "files",
           fileId,
@@ -528,7 +532,7 @@ function RenameableTitle({
   fileName: string;
   hasKnownName: boolean;
   startRenameRef: RefObject<(() => void) | null>;
-  onRenamed: (node: DriveNode, revision?: string, previousName?: string) => void;
+  onRenamed: (node: DriveNode, previousName?: string) => void;
 }) {
   const queryClient = useQueryClient();
   const backend = useBackend();
@@ -545,22 +549,22 @@ function RenameableTitle({
     mutationFn: async ({ name, previousName }: { name: string; previousName?: string }) => {
       if (opsQueue !== null) {
         const res = await opsQueue.renameFile(fileId, name, previousName);
-        return { node: res.node, revision: res.revision, previousName };
+        return { node: res.node, previousName };
       }
       const res = await syncQueue.renameFile(fileId, name);
       if (res.node.id !== fileId) {
-        await remapItemIdInDb(fileId, res.node, { revision: res.revision });
+        await remapItemIdInDb(fileId, res.node);
         remapNodeId(queryClient, fileId, res.node);
         await updateCachedVaultIndex((index) => remappedInIndex(index, fileId, res.node));
         remapLockedNote(fileId, res.node.id);
         remapOpenFileId(fileId, res.node.id);
         remapRecentFile(fileId, res.node.id);
       }
-      return { node: res.node, revision: res.revision, previousName };
+      return { node: res.node, previousName };
     },
-    onSuccess: ({ node, revision, previousName }) => {
+    onSuccess: ({ node, previousName }) => {
       void driveChanges?.renameNote(fileId, node);
-      onRenamed(node, revision || undefined, previousName);
+      onRenamed(node, previousName);
       setEditing(false);
       setValidationError(null);
     },
@@ -794,11 +798,20 @@ function DocumentSession({
   const [editorGeneration, setEditorGeneration] = useState(0);
   const [mergeRemote, setMergeRemote] = useState<{ text: string; revision: string } | null>(null);
   const [rawYamlMode, setRawYamlMode] = useState(false);
-  const [vaultTags, setVaultTags] = useState<string[]>([]);
+  // Tag suggestions need every note's text, so it is read only once a tag is about to be typed.
+  const [suggestTags, setSuggestTags] = useState(false);
+  const vaultDocs = useVaultDocuments(suggestTags);
+  const vaultTags = useMemo(
+    () => (suggestTags ? collectKnownTags([], vaultDocs) : []),
+    [suggestTags, vaultDocs],
+  );
   const [uploadingImages, setUploadingImages] = useState(false);
   const frontmatter = useMemo(() => parseFrontmatter(draft), [draft]);
   const editableFrontmatter = useMemo(() => parseFrontmatterEditable(draft), [draft]);
-  const split = useMemo(() => splitFrontmatter(draft), [draft]);
+  const split = useMemo(
+    () => splitFrontmatter(draft, editableFrontmatter),
+    [draft, editableFrontmatter],
+  );
   const attachments = useAttachmentRefs(fileId, draft);
   const editorActive = mergeRemote === null;
   const showFormatting = editorActive && !readOnly;
@@ -824,7 +837,9 @@ function DocumentSession({
   const isSynced = syncState.status === "synced";
   const dirty = hasUnflushedDraft || (saveError !== null && draft !== base.text);
   const sessionLostWithUnsaved = isUnauthenticated(saveError) && draft !== base.text;
+  const notStored = syncState.status === "error" && syncState.notStored === true;
 
+  const [externalBanner, setExternalBanner] = useState(false);
   const prevRemoteRef = useRef(remote);
   // Apply background Drive updates seamlessly when clean; never clobber unsaved edits or local saves.
   useEffect(() => {
@@ -835,6 +850,7 @@ function DocumentSession({
     if (!discarded && remote === prevRemoteRef.current) {
       return;
     }
+    const prevRemote = prevRemoteRef.current;
     prevRemoteRef.current = remote;
     if (discarded) {
       setBase(remote);
@@ -854,9 +870,12 @@ function DocumentSession({
       return;
     }
     if (hasUnflushedDraft || isPendingLocal || isSyncing || saveError !== null) {
-      if (base.revision === "" && remote.revision !== "") {
+      // Only when the draft started from that very text: saving over another one would erase it.
+      if (base.revision === "" && remote.revision !== "" && remote.text === base.text) {
         setBase(remote);
       }
+      // Not applied yet: the draft may still be undone, and the note must catch up then.
+      prevRemoteRef.current = prevRemote;
       return;
     }
     if (remote.text === base.text && remote.revision !== base.revision) {
@@ -875,6 +894,7 @@ function DocumentSession({
       frontmatterRawRef.current = splitFrontmatter(remote.text).frontmatterRaw;
       setDraft(remote.text);
       setEditorGeneration((n) => n + 1);
+      setExternalBanner(false);
     }
   }, [
     remote,
@@ -1109,25 +1129,15 @@ function DocumentSession({
     [applyWholeNoteEdit],
   );
 
-  // Register this open note so post-move attachment rewrites preserve unsaved edits, update CM6 in
-  // place, and adopt the move's post-PATCH ETag when no earlier write is queued.
+  // Register this open note so post-move attachment rewrites preserve unsaved edits and update CM6
+  // in place.
   useEffect(
     () =>
       registerOpenDocument(fileId, {
         getText: () => draftRef.current,
-        applyRewrite: (nextText, overrideRevision) => {
-          if (
-            overrideRevision !== undefined &&
-            overrideRevision.length > 0 &&
-            !syncQueue.hasPendingForFile(fileId)
-          ) {
-            baseRevisionRef.current = overrideRevision;
-            setBase((prev) => ({ ...prev, revision: overrideRevision }));
-          }
-          applyWholeNoteEdit(nextText, false);
-        },
+        applyRewrite: (nextText) => applyWholeNoteEdit(nextText, false),
       }),
-    [fileId, syncQueue, applyWholeNoteEdit],
+    [fileId, applyWholeNoteEdit],
   );
 
   const statusText =
@@ -1154,7 +1164,6 @@ function DocumentSession({
   const hasLocalWorkRef = useRef(hasLocalWork);
   hasLocalWorkRef.current = hasLocalWork;
   const capabilities = useCapabilities();
-  const [externalBanner, setExternalBanner] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // This note's own toast queue: its notices never outlive the note they are about.
   const [toaster] = useState(() => createToaster({ duration: UPDATED_TOAST_MS }));
@@ -1258,43 +1267,6 @@ function DocumentSession({
     onRetry(() => compareMutation.mutate());
   };
 
-  // Collect locally cached vault tags for PropertiesEditor autocomplete (no network requests).
-  useEffect(() => {
-    let active = true;
-    void readAllCachedFiles().then((cached) => {
-      if (!active) {
-        return;
-      }
-      const byLower = new Map<string, string>();
-      const addFrom = (text: string) => {
-        for (const tag of extractFrontmatterTags(text)) {
-          const lower = tag.toLowerCase();
-          if (!byLower.has(lower)) {
-            byLower.set(lower, tag);
-          }
-        }
-      };
-      for (const file of cached) {
-        addFrom(file.text);
-      }
-      for (const [, entry] of queryClient.getQueriesData<{ text: string }>({
-        queryKey: ["files"],
-      })) {
-        if (entry?.text !== undefined) {
-          addFrom(entry.text);
-        }
-      }
-      setVaultTags(
-        Array.from(byLower.values()).sort((a, b) =>
-          a.localeCompare(b, undefined, { sensitivity: "accent" }),
-        ),
-      );
-    });
-    return () => {
-      active = false;
-    };
-  }, [queryClient]);
-
   const jumpToHeading = useCallback(({ line }: Pick<HeadingItem, "line">) => {
     const prefixLines = (frontmatterRawRef.current.match(/\r\n|\r|\n/g) ?? []).length;
     const targetLine = rawYamlModeRef.current ? line : Math.max(1, line - prefixLines);
@@ -1388,12 +1360,7 @@ function DocumentSession({
                 fileName={fileName}
                 hasKnownName={hasKnownName}
                 startRenameRef={startRenameRef}
-                onRenamed={(node, revision, previousName) => {
-                  if (revision && !hasLocalWorkRef.current) {
-                    setBase((prev) => ({ ...prev, revision }));
-                  }
-                  onRenamed(node, previousName);
-                }}
+                onRenamed={onRenamed}
               />
               <FolderPath path={folderPath} onReveal={onRevealInTree} className="px-1" />
             </div>
@@ -1538,6 +1505,7 @@ function DocumentSession({
             {saveError !== null && (
               <SaveError
                 error={saveError}
+                notStored={notStored}
                 retry={syncState.status === "error" ? syncState.retry : undefined}
                 isReloading={reloadMutation.isPending}
                 reloadFailed={reloadMutation.isError}
@@ -1603,6 +1571,7 @@ function DocumentSession({
                       frontmatter={editableFrontmatter}
                       rawMode={rawYamlMode}
                       vaultTags={vaultTags}
+                      onTagInputFocus={() => setSuggestTags(true)}
                       onChange={handleFrontmatterChange}
                       onToggleRawMode={handleToggleRawYaml}
                     />
@@ -1676,6 +1645,7 @@ const CONFLICT_BUTTON_CLASS =
 
 function SaveError({
   error,
+  notStored,
   retry,
   isReloading,
   reloadFailed,
@@ -1686,6 +1656,7 @@ function SaveError({
   onCompare,
 }: {
   error: unknown;
+  notStored: boolean;
   retry?: { attempt: number; maxAttempts: number; at: number };
   isReloading: boolean;
   reloadFailed: boolean;
@@ -1768,18 +1739,24 @@ function SaveError({
       </p>
     );
   }
-  const message = isRateLimited(error)
-    ? `${drive ? "Google Drive" : "Storage"} is busy. Your changes are saved locally and will sync when retried.`
-    : error instanceof TypeError
-      ? "Unable to reach the server. Your changes are saved locally and will sync when online."
-      : `Unable to sync to ${drive ? "Drive" : "storage"}. Your changes are saved locally.`;
+  const message = notStored
+    ? "Your changes are not synced, and this device could not store them. Keep this page open until they sync."
+    : isRateLimited(error)
+      ? `${drive ? "Google Drive" : "Storage"} is busy. Your changes are saved locally and will sync when retried.`
+      : error instanceof TypeError
+        ? "Unable to reach the server. Your changes are saved locally and will sync when online."
+        : `Unable to sync to ${drive ? "Drive" : "storage"}. Your changes are saved locally.`;
   return (
     <div
       className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm dark:border-red-900/60 dark:bg-red-950/50"
       role="alert"
     >
       <p className="text-red-700 dark:text-red-300">{message}</p>
-      <p className="text-xs text-red-600/90 dark:text-red-300/80">Reason: {describeError(error)}</p>
+      {!(error instanceof NotStoredError) && (
+        <p className="text-xs text-red-600/90 dark:text-red-300/80">
+          Reason: {describeError(error)}
+        </p>
+      )}
       {retry !== undefined && (
         <p className="text-xs text-red-600/90 dark:text-red-300/80">
           Retrying automatically (attempt {retry.attempt} of {retry.maxAttempts})…

@@ -30,13 +30,21 @@ export type PrecacheBundleItem =
 
 /**
  * Lazy modules that must work offline right after a deploy: opening a note cached in IndexedDB
- * in the editor. Matched on the chunk's facade module path.
+ * in the editor, and the panels and dialogs of `lazyViews.ts`. Matched on the chunk's facade
+ * module path.
  */
-export const OFFLINE_LAZY_MODULES = ["/components/Editor.tsx"] as const;
+export const OFFLINE_LAZY_MODULES = [
+  "/components/Editor.tsx",
+  "/components/TasksView.tsx",
+  "/components/AttachmentsView.tsx",
+  "/components/VaultPickerDialog.tsx",
+  "/components/SettingsDialog.tsx",
+  "/components/NewFromTemplateDialog.tsx",
+] as const;
 
 /**
  * Lists the URLs the service worker precaches on install: the static shell, every entry
- * chunk, the Editor chunk, the chunks it imports statically (transitively), and their CSS
+ * chunk, the offline lazy modules, the chunks they import statically (transitively), and their CSS
  * and assets. Chunks reached only through `import()` from those (Mermaid, KaTeX, merge view,
  * rich copy) stay out, so install and update stay lean;
  * the fetch handler caches them on first use. Throws when an offline module has no chunk.
@@ -162,6 +170,14 @@ async function trimCache(cache, limit) {
   }
 }
 
+// Stores an answer in the shell cache; a failed write (quota) only means it is not offline.
+function putInShell(key, response) {
+  return self.caches
+    .open(CACHE_NAME)
+    .then((cache) => cache.put(key, response))
+    .catch(() => undefined);
+}
+
 function cleanRedirectedResponse(response) {
   if (!response || !response.redirected) {
     return response;
@@ -258,9 +274,7 @@ self.addEventListener("fetch", (event) => {
           .then((response) => {
             if (response.ok && response.type === "basic" && !response.redirected) {
               const copy = response.clone();
-              void self.caches
-                .open(CACHE_NAME)
-                .then((cache) => cache.put(PLUGIN_SANDBOX_URL, copy));
+              event.waitUntil(putInShell(PLUGIN_SANDBOX_URL, copy));
             }
             return response;
           })
@@ -278,7 +292,7 @@ self.addEventListener("fetch", (event) => {
         .then((response) => {
           if (response.ok && response.type === "basic" && !response.redirected) {
             const copy = response.clone();
-            void self.caches.open(CACHE_NAME).then((cache) => cache.put("/", copy));
+            event.waitUntil(putInShell("/", copy));
           }
           return response;
         })
@@ -298,7 +312,7 @@ self.addEventListener("fetch", (event) => {
       }
       const response = await self.fetch(request);
       if (response.ok && response.type === "basic" && !response.redirected) {
-        void cache.put(request, response.clone());
+        event.waitUntil(putInShell(request, response.clone()));
       }
       return response;
     }),

@@ -15,12 +15,13 @@ import {
   type InvalidRequest,
   type NameExists,
 } from "../domain/errors.ts";
-import { decodeFolderNameBody, folderNameProblem, rustTrim } from "../domain/folders.ts";
+import { decodeFolderNameBody, folderNameProblem } from "../domain/folders.ts";
 import { decodePatchBody } from "../domain/move.ts";
 import { isValidIdempotencyKey } from "../domain/vault-paths.ts";
 import { isLiveFolderItem, nodeOf, parentOf } from "../domain/vault.ts";
 import { badMoveBody, checkDestinationId, CYCLE, pathToRoot, planMove, ROOT_MOVE } from "./move.ts";
 import { VaultStore, type FolderStep, type StoreFailure, type VaultStoreService } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 type FolderEffect<A, E = StoreFailure> = Effect.Effect<A, E, VaultStore>;
 type WriteFailure = StoreFailure | InvalidRequest | NameExists | Conflict;
@@ -102,8 +103,8 @@ export const create = (
     const name = yield* folderName(body);
     yield* liveFolder(parentFolderId);
     const store = yield* VaultStore;
-    const siblings = yield* store.listChildren(parentFolderId);
-    if (siblings.some((c) => c.name === name)) return yield* Effect.fail(nameExists(NAME_TAKEN));
+    const taken = yield* store.findChildrenByName(parentFolderId, name);
+    if (taken.length > 0) return yield* Effect.fail(nameExists(NAME_TAKEN));
     return yield* store.createFolder(parentFolderId, name);
   });
 
@@ -179,8 +180,8 @@ const rename = (
     if (!store.atomicFolderDestination) {
       const parent = parentOf(folder);
       if (parent !== undefined && isValidId(parent)) {
-        const siblings = yield* store.listChildren(parent);
-        if (siblings.some((c) => c.id !== id && c.name === name)) {
+        const taken = yield* store.findChildrenByName(parent, name);
+        if (taken.some((c) => c.id !== id)) {
           return yield* Effect.fail(nameExists(NAME_TAKEN));
         }
       }

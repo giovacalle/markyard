@@ -66,19 +66,23 @@ import { PluginSandboxWarmup } from "./components/PluginSandboxWarmup";
 import { IconTooltip } from "./components/IconTooltip";
 import { MoveDialog } from "./components/MoveDialog";
 import {
+  AttachmentsView,
   NewFromTemplateDialog,
-  type NewFromTemplateRequest,
-} from "./components/NewFromTemplateDialog";
+  preloadViews,
+  SettingsDialog,
+  TasksView,
+  VaultOnboarding,
+  VaultPickerDialog,
+} from "./components/lazyViews";
+import type { NewFromTemplateRequest } from "./components/NewFromTemplateDialog";
 import {
   AttachmentsMoveNotices,
   dismissAttachmentsMoveNotices,
   showAttachmentsFolderKept,
 } from "./components/MoveAttachmentsDialog";
-import { SettingsDialog, type SettingsSection } from "./components/SettingsDialog";
-import { VaultOnboarding, VaultPickerDialog } from "./components/VaultPickerDialog";
+import type { SettingsSection } from "./components/SettingsDialog";
 import { SyncInspector } from "./components/SyncInspector";
-import { TasksView } from "./components/TasksView";
-import { AttachmentsView, type FocusAttachmentRequest } from "./components/AttachmentsView";
+import type { FocusAttachmentRequest } from "./components/AttachmentsView";
 import { useOnlineStatus } from "./useOnlineStatus";
 import {
   DeleteFolderDialog,
@@ -117,6 +121,7 @@ import {
   clearLocalCache,
   clearVaultCache,
   hasPersistedPendingWork,
+  hasUnstoredPendingWork,
   hydrateQueryClient,
   requestPersistentStorage,
   writeCachedRoot,
@@ -144,7 +149,7 @@ import { clearExpandedFolders, writeExpandedFolders } from "./treeExpanded";
 import { setViewPref, useViewPrefs } from "./viewPrefs";
 import { SyncQueue, SyncQueueContext, useSyncQueue } from "./syncQueue";
 import { useTheme, type ThemePreference } from "./theme";
-import { useVaultSync, useVaultSyncState, VaultSync, VaultSyncContext } from "./vaultSync";
+import { useVaultPinned, useVaultSync, VaultSync, VaultSyncContext } from "./vaultSync";
 import { findNode, findNoteByNameInFolder, knownParentId } from "./treeCache";
 
 type WorkspacePanel = "tasks" | "attachments";
@@ -495,13 +500,28 @@ function SessionContent({
   const opsQueue = useOpsQueue();
   const driveChanges = useDriveChanges();
   const vaultSync = useVaultSync();
-  const vaultState = useVaultSyncState();
+  const vaultPinned = useVaultPinned();
   const [moveTarget, setMoveTarget] = useState<DriveNode | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const moveNode = useMoveNode({ onNotice: setMoveError });
   const pendingOpsCount = usePendingOpsCount();
   const pendingSyncCount = useTotalPendingSyncCount();
   const online = useOnlineStatus();
+
+  // Closing the page loses the changes that exist only in memory.
+  useEffect(() => {
+    if (pendingSyncCount === 0) {
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (hasUnstoredPendingWork()) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [pendingSyncCount]);
+
   const [dirty, setDirty] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -784,7 +804,9 @@ function SessionContent({
 
   useEffect(() => {
     if (rootEnabled) {
-      void preloadEditor().catch(() => undefined);
+      void preloadEditor()
+        .catch(() => undefined)
+        .then(preloadViews);
     }
   }, [rootEnabled]);
 
@@ -1003,9 +1025,7 @@ function SessionContent({
           await opsQueue.flushAll();
           await syncQueue.flushAll();
         })();
-        if (vaultSync !== null && vaultSync.getSnapshot().pinned) {
-          void vaultSync.run();
-        }
+        vaultSync?.runIfDue();
       }
     }
   }, [data, dataUpdatedAt, error, isSignedOut, opsQueue, syncQueue, driveChanges, vaultSync]);
@@ -1024,21 +1044,20 @@ function SessionContent({
         return;
       }
       const startedAt = Date.now();
-      void opsQueue
-        .flushAll()
-        .then(() => syncQueue.flushAll())
-        .then(() =>
-          queryClient.invalidateQueries({
-            predicate: (query) => {
-              if (query.queryKey[0] === "files" && typeof query.queryKey[1] === "string") {
-                if (isLocalId(query.queryKey[1]) || query.state.dataUpdatedAt >= startedAt) {
-                  return false;
-                }
+      void opsQueue.flushAll().then(() => {
+        // The refresh does not wait for the uploads: a busy server can hold them back for long.
+        void syncQueue.flushAll();
+        return queryClient.invalidateQueries({
+          predicate: (query) => {
+            if (query.queryKey[0] === "files" && typeof query.queryKey[1] === "string") {
+              if (isLocalId(query.queryKey[1]) || query.state.dataUpdatedAt >= startedAt) {
+                return false;
               }
-              return true;
-            },
-          }),
-        );
+            }
+            return true;
+          },
+        });
+      });
     };
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);
@@ -1079,7 +1098,9 @@ function SessionContent({
           : "notes";
     const offlineMessage = isOffline
       ? pendingSyncCount > 0
-        ? `Offline — ${pendingSyncCount} ${offlineUnit} saved locally, will sync when online`
+        ? hasUnstoredPendingWork()
+          ? `Offline — ${pendingSyncCount} ${offlineUnit} not fully stored on this device, keep this page open`
+          : `Offline — ${pendingSyncCount} ${offlineUnit} saved locally, will sync when online`
         : "Offline — showing cached notes"
       : undefined;
 
@@ -1254,7 +1275,7 @@ function SessionContent({
     const pkmApi: PkmApi = {
       notes: vaultNoteList,
       currentFileId: openFileId,
-      vaultPinned: vaultState.pinned,
+      vaultPinned,
       openNote: handleOpenNoteFromLink,
       createNote: handleCreateLinkedNote,
       loadTemplates: () =>
@@ -1301,9 +1322,14 @@ function SessionContent({
       const prevName = renamedFrom ?? previousName;
       if (prevName !== undefined && prevName !== updated.name) {
         void updateLinksAfterRename(queryClient, syncQueue, updated.id, prevName, updated.name)
-          .then((count) => {
-            if (count > 0) {
-              setLinkNotice(`Updated links in ${count} ${count === 1 ? "note" : "notes"}`);
+          .then(({ updated: changed, unnameable }) => {
+            const notes = (count: number) => `${count} ${count === 1 ? "note" : "notes"}`;
+            if (unnameable > 0) {
+              setLinkNotice(
+                `[[Links]] cannot contain #, |, [ or ]: wikilinks in ${notes(unnameable)} keep the old name`,
+              );
+            } else if (changed > 0) {
+              setLinkNotice(`Updated links in ${notes(changed)}`);
             }
           })
           .catch(() => setLinkNotice("Could not update links to the renamed note"));
@@ -1843,7 +1869,7 @@ function SessionContent({
                     setMoveTarget(openFileNode);
                   }
                 }}
-                vaultPinned={vaultState.pinned}
+                vaultPinned={vaultPinned}
                 onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
                 onSyncVault={vaultSync ? () => void vaultSync.run() : undefined}
                 onToggleSidebar={handleToggleSidebar}
@@ -1877,17 +1903,19 @@ function SessionContent({
                 onNotice={setMoveError}
               />
 
-              <NewFromTemplateDialog
-                open={newFromTemplateOpen}
-                rootFolder={rootQuery.data}
-                defaultFolderId={
-                  openFileId !== null
-                    ? (knownParentId(queryClient, openFileId) ?? rootQuery.data?.id)
-                    : rootQuery.data?.id
-                }
-                onClose={() => setNewFromTemplateOpen(false)}
-                onCreate={handleCreateFromTemplate}
-              />
+              {newFromTemplateOpen && (
+                <NewFromTemplateDialog
+                  open
+                  rootFolder={rootQuery.data}
+                  defaultFolderId={
+                    openFileId !== null
+                      ? (knownParentId(queryClient, openFileId) ?? rootQuery.data?.id)
+                      : rootQuery.data?.id
+                  }
+                  onClose={() => setNewFromTemplateOpen(false)}
+                  onCreate={handleCreateFromTemplate}
+                />
+              )}
 
               <DeleteFolderDialog
                 folder={deleteFolderTarget}
@@ -1895,39 +1923,43 @@ function SessionContent({
                 onDeleted={handleFolderDeleted}
               />
 
-              <SettingsDialog
-                open={settingsOpen}
-                initialSection={settingsSection}
-                onClose={() => {
-                  setSettingsOpen(false);
-                  setSettingsSection(undefined);
-                }}
-                backend={session.backend}
-                vaultName={rootQuery.data?.name}
-                onChangeVault={() => {
-                  setSettingsOpen(false);
-                  setSettingsSection(undefined);
-                  setVaultPickerOpen(true);
-                }}
-                theme={theme}
-                onThemeChange={onThemeChange}
-                cloudSync={session.cloudSync}
-                vaultPinned={vaultState.pinned}
-                onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
-                pendingSyncCount={pendingSyncCount}
-                onClearCache={() => resetVault()}
-              />
+              {settingsOpen && (
+                <SettingsDialog
+                  open
+                  initialSection={settingsSection}
+                  onClose={() => {
+                    setSettingsOpen(false);
+                    setSettingsSection(undefined);
+                  }}
+                  backend={session.backend}
+                  vaultName={rootQuery.data?.name}
+                  onChangeVault={() => {
+                    setSettingsOpen(false);
+                    setSettingsSection(undefined);
+                    setVaultPickerOpen(true);
+                  }}
+                  theme={theme}
+                  onThemeChange={onThemeChange}
+                  cloudSync={session.cloudSync}
+                  vaultPinned={vaultPinned}
+                  onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
+                  pendingSyncCount={pendingSyncCount}
+                  onClearCache={() => resetVault()}
+                />
+              )}
               <AttachmentsMoveNotices />
               <FolderOperationProgress />
               <PluginSandboxWarmup />
 
-              <VaultPickerDialog
-                open={vaultPickerOpen}
-                backend={session.backend}
-                currentRootId={rootQuery.data?.id}
-                onClose={() => setVaultPickerOpen(false)}
-                onPicked={handleVaultPicked}
-              />
+              {vaultPickerOpen && (
+                <VaultPickerDialog
+                  open
+                  backend={session.backend}
+                  currentRootId={rootQuery.data?.id}
+                  onClose={() => setVaultPickerOpen(false)}
+                  onPicked={handleVaultPicked}
+                />
+              )}
             </div>
           </PkmContext.Provider>
         </CapabilitiesContext.Provider>
@@ -2063,12 +2095,19 @@ export function App() {
       overlayListing: opsQueue.overlayListing,
       overlayVaultIndex: opsQueue.overlayVaultIndex,
       isPendingDeleted: opsQueue.isPendingDeleted,
+      syncQueue,
+      onTextReplaced: (fileId) => driveChanges.reportPulled(fileId),
+    });
+    driveChanges.setHooks({
+      overlayVaultIndex: opsQueue.overlayVaultIndex,
+      onVaultChange: (index) => vaultSync.runAfterChange(index),
     });
     return () => {
       syncQueue.setOnLocalFileFlush(undefined);
       vaultSync.setOpsHooks(undefined);
+      driveChanges.setHooks(undefined);
     };
-  }, [opsQueue, syncQueue, vaultSync]);
+  }, [opsQueue, syncQueue, vaultSync, driveChanges]);
 
   useEffect(() => {
     const handleOnline = () => setNetworkOffline(false);

@@ -52,9 +52,8 @@ export type TriggerHint = Pick<
 export function FileActionsPopover({
   file,
   controller,
+  onOpen,
   finalFocus,
-  open: controlledOpen,
-  onOpenChange,
   onMove,
   onDelete,
   getPath,
@@ -63,10 +62,10 @@ export function FileActionsPopover({
   file: DriveNode;
   /** Lets the tree open this menu from a right-click with focus on its first item. */
   controller?: MenuController<HTMLElement>;
+  /** Runs whenever the menu opens, by its button or by `controller`. */
+  onOpen?: () => void;
   /** Where focus goes on close; the ⋯ button by default. */
   finalFocus?: MenuFinalFocus;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
   onMove?: (file: DriveNode) => void;
   onDelete?: (file: DriveNode) => void;
   /** Root-relative path for "Copy path"; the row is hidden without it. */
@@ -74,12 +73,19 @@ export function FileActionsPopover({
   /** Pointer handlers that show the ⋯ button's hover hint, such as the file tree's shared tooltip. */
   triggerHint?: TriggerHint;
 }) {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const setOpen = onOpenChange ?? setUncontrolledOpen;
+  const [open, setOpen] = useState(false);
 
   return (
-    <Menu controller={controller} open={open} onOpenChange={(next) => setOpen(next)}>
+    <Menu
+      controller={controller}
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          onOpen?.();
+        }
+        setOpen(next);
+      }}
+    >
       <MenuTrigger
         aria-label={`Actions for ${file.name}`}
         {...triggerHint}

@@ -11,6 +11,7 @@ import {
   EMAIL,
   FakeGoogle,
   NOW,
+  droppedAfter,
   get,
   json,
   oidcCookieHeader,
@@ -63,9 +64,9 @@ const listAttachmentsIn = (folderId: string, files: ReadonlyArray<unknown>): R =
   json(200, { files }),
 ];
 
-const listChildrenIn = (folderId: string, files: ReadonlyArray<unknown>): R => [
+const findSidecarIn = (folderId: string, files: ReadonlyArray<unknown>): R => [
   "GET",
-  `q=%27${folderId}%27+in+parents+and+trashed%3Dfalse&pageSize=1000&fields=nextPageToken%2Cfiles%28id%2Cname%2CmimeType%2CmodifiedTime%2CcreatedTime%29`,
+  `q=%27${folderId}%27+in+parents+and+name%3D%27.markyard-attachments.json%27`,
   json(200, { files }),
 ];
 
@@ -118,7 +119,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           },
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "img-a",
           name: "alpha.jpg",
@@ -255,7 +256,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_receipt: "receipt" },
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "sidecar-id",
           name: ATTACHMENT_SIDECAR_NAME,
@@ -328,7 +329,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           trashed: false,
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "sidecar-id",
           name: ATTACHMENT_SIDECAR_NAME,
@@ -403,7 +404,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
             appProperties: { tag_x: "x" },
           },
         ]),
-        listChildrenIn("att-folder", [
+        findSidecarIn("att-folder", [
           {
             id: "sidecar-id",
             name: ATTACHMENT_SIDECAR_NAME,
@@ -463,7 +464,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_older: "older" },
         },
       ]),
-      listChildrenIn("att-folder", []),
+      findSidecarIn("att-folder", []),
       [
         "POST",
         V2_INSERT,
@@ -533,7 +534,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_cover: "cover" },
         },
       ]),
-      listChildrenIn("images-id", []),
+      findSidecarIn("images-id", []),
       [
         "POST",
         V2_INSERT,
@@ -579,7 +580,7 @@ describe("POST /api/attachments/export-tags (#119)", () => {
           appProperties: { tag_new: "new" },
         },
       ]),
-      listChildrenIn("att-folder", [
+      findSidecarIn("att-folder", [
         {
           id: "sidecar-id",
           name: ATTACHMENT_SIDECAR_NAME,
@@ -608,6 +609,56 @@ describe("POST /api/attachments/export-tags (#119)", () => {
 
     expect(res.status).toBe(412);
     expect((await res.json()) as { code: string }).toMatchObject({ code: "conflict" });
+  });
+
+  it("answers_502_without_writing_when_the_existing_sidecar_read_is_cut_off", async () => {
+    const google = fake([
+      findSubfolders("root-id", [ATT_FOLDER]),
+      listAttachmentsIn("att-folder", [
+        {
+          id: "img-1",
+          name: "shot.png",
+          mimeType: "image/png",
+          size: "10",
+          modifiedTime: "2026-11-22T12:00:00.000Z",
+          createdTime: "2026-11-12T10:00:00.000Z",
+          trashed: false,
+          appProperties: { tag_new: "new" },
+        },
+      ]),
+      findSidecarIn("att-folder", [
+        {
+          id: "sidecar-id",
+          name: ATTACHMENT_SIDECAR_NAME,
+          mimeType: "application/json",
+          modifiedTime: "2026-11-20T10:00:00.000Z",
+        },
+      ]),
+      [
+        "GET",
+        `${V2_REVISION}sidecar-id`,
+        json(200, {
+          etag: '"etag-stale"',
+          fileSize: "2",
+          mimeType: "application/json",
+          labels: { trashed: false },
+        }),
+      ],
+      [
+        "GET",
+        "https://fake.test/drive/v3/files/sidecar-id?alt=media",
+        { status: 200, body: droppedAfter(utf8('{"old')) },
+      ],
+    ]);
+
+    const res = await send(
+      request("POST", "/api/attachments/export-tags", { cookie: await signedInCookie() }),
+      { google },
+    );
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ code: "upstream_error" });
+    expect(google.calls.filter((call) => call.method === "PUT")).toHaveLength(0);
   });
 
   it("answers_501_not_implemented_on_s3_without_calling_upstream", async () => {

@@ -17,6 +17,7 @@ import {
   setCookies,
   signedInCookie,
   storedSession,
+  droppedAfter,
   streamOf,
   unreachable,
   type Answer,
@@ -157,6 +158,34 @@ describe("content", () => {
     expect(calls[1]!.url).toBe(`${MEDIA_URL}doc-1?alt=media`);
     expect(calls[0]!.headers.get("authorization")).toBe(`Bearer ${AT}`);
     expect(calls[1]!.headers.get("authorization")).toBe(`Bearer ${AT}`);
+  });
+
+  it("content_answers_304_without_opening_the_file_when_the_caller_holds_the_current_etag", async () => {
+    const readWith = async (ifNoneMatch: string, google: FakeGoogle) =>
+      send(
+        request("GET", "/api/files/doc-1/content", {
+          cookie: await fresh(),
+          headers: { "if-none-match": ifNoneMatch },
+        }),
+        { google },
+      );
+    for (const header of [ETAG, `W/${ETAG}`, `"older", ${ETAG}`]) {
+      const google = fake([metaOk("doc-1", 5, "text/markdown", false)]);
+      const res = await readWith(header, google);
+      expect(res.status, header).toBe(304);
+      expect(res.headers.get("etag"), header).toBe(ETAG);
+      expectSecurityHeaders(res);
+      expect(await bodyBytes(res), header).toHaveLength(0);
+      expect(google.callsContaining("alt=media"), header).toHaveLength(0);
+    }
+
+    const google = fake([
+      metaOk("doc-1", 5, "text/markdown", false),
+      ["GET", `${MEDIA_URL}doc-1?alt=media`, bytesAnswer(200, bytes("newer"))],
+    ]);
+    const res = await readWith('"older"', google);
+    expect(res.status).toBe(200);
+    expect(await bodyBytes(res)).toEqual(bytes("newer"));
   });
 
   it("content_of_an_empty_file_is_200_with_etag_and_empty_stream", async () => {
@@ -618,6 +647,36 @@ describe("save", () => {
     expect(resLarge.status).toBe(413);
     expect((await jsonBody(resLarge))["code"]).toBe("too_large");
     expect(googleLarge.calls).toHaveLength(0);
+  });
+
+  it("save_whose_body_is_cut_off_is_502_and_never_reaches_drive", async () => {
+    const google = fake();
+    const res = await send(
+      request("PUT", "/api/files/doc-1/content", {
+        cookie: await fresh(),
+        headers: { "if-match": ETAG },
+        body: droppedAfter(bytes("half a no")),
+      }),
+      { google },
+    );
+    expect(res.status).toBe(502);
+    expect((await jsonBody(res))["code"]).toBe("upstream_error");
+    expect(google.calls).toHaveLength(0);
+  });
+
+  it("rename_whose_body_is_cut_off_is_400", async () => {
+    const google = fake();
+    const res = await send(
+      request("PATCH", "/api/files/doc-1", {
+        cookie: await fresh(),
+        headers: { "content-type": "application/json" },
+        body: droppedAfter(bytes('{"name":')),
+      }),
+      { google },
+    );
+    expect(res.status).toBe(400);
+    expect((await jsonBody(res))["code"]).toBe("invalid_request");
+    expect(google.calls).toHaveLength(0);
   });
 
   it("save_with_content_length_streams_the_request_body_to_drive", async () => {

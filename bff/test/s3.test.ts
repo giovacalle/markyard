@@ -3,7 +3,7 @@
 // error/501 mapping.
 
 import * as Effect from "effect/Effect";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { Entropy } from "../src/application/ports.ts";
 import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
@@ -106,6 +106,38 @@ describe("SigV4 signing (AC9)", () => {
     );
   });
 
+  it("derives_a_new_signing_key_when_the_utc_day_or_the_config_changes", async () => {
+    const config = { ...awsConfig };
+    const importKey = vi.spyOn(crypto.subtle, "importKey");
+    const authorization = async (c: typeof awsConfig, nowSeconds: number) => {
+      const signed = await Effect.runPromise(
+        signS3Request(c, { method: "GET", key: "note.md" }).pipe(
+          Effect.provideService(Entropy, {
+            nowSeconds: Effect.succeed(nowSeconds),
+            random64: Effect.succeed(new Uint8Array(64)),
+          }),
+        ),
+      );
+      return signed.headers["authorization"];
+    };
+    try {
+      const nextDay = vectorTime + 86_400;
+      const today = await authorization(config, vectorTime);
+      const derivation = importKey.mock.calls.length;
+      expect(await authorization(config, vectorTime)).toBe(today);
+      expect(importKey.mock.calls.length).toBe(derivation);
+
+      // Each signature equals the one a config that never signed before gives.
+      const tomorrow = await authorization(config, nextDay);
+      expect(tomorrow).toBe(await authorization({ ...awsConfig }, nextDay));
+      expect(await authorization(config, vectorTime)).toBe(today);
+      const otherSecret = { ...awsConfig, secretAccessKey: "another-secret" };
+      expect(await authorization(otherSecret, vectorTime)).not.toBe(today);
+    } finally {
+      importKey.mockRestore();
+    }
+  });
+
   it("signs_runtime_requests_with_unsigned_payload", async () => {
     const s3 = new FakeS3();
     await s3.seed(`vaults/${EMAIL}/note.md`, "# hi");
@@ -121,6 +153,28 @@ describe("SigV4 signing (AC9)", () => {
       expect(call.headers.get("x-amz-content-sha256")).toBe("UNSIGNED-PAYLOAD");
       expect(call.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
     }
+  });
+
+  it("answers_304_without_getting_the_object_when_the_caller_holds_the_current_etag", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`vaults/${EMAIL}/note.md`, "# hi");
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    const read = (headers: Record<string, string>) =>
+      send(get(`/api/files/${pathId("note.md")}/content`, { cookie, headers }), {
+        env: s3Env(),
+        upstream: s3,
+      });
+    const etag = (await read({})).headers.get("etag")!;
+
+    s3.calls.length = 0;
+    const same = await read({ "if-none-match": etag });
+    expect(same.status).toBe(304);
+    expect(same.headers.get("etag")).toBe(etag);
+    expect(s3.calls.map((call) => call.method)).toEqual(["HEAD"]);
+
+    const stale = await read({ "if-none-match": '"older"' });
+    expect(stale.status).toBe(200);
+    expect(await stale.text()).toBe("# hi");
   });
 
   it("includes_user_metadata_and_conditional_headers_in_sigv4_signed_headers", async () => {

@@ -74,16 +74,30 @@ const sha256Hex = (text: string): Promise<string> =>
     .digest("SHA-256", utf8(text) as BufferSource)
     .then((buf) => hex(new Uint8Array(buf)));
 
-const hmacSha256 = async (key: Uint8Array, message: string): Promise<Uint8Array> => {
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    key as BufferSource,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await crypto.subtle.sign("HMAC", cryptoKey, utf8(message) as BufferSource);
-  return new Uint8Array(sig);
+const hmacKey = (key: Uint8Array): Promise<CryptoKey> =>
+  crypto.subtle.importKey("raw", key as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+  ]);
+
+const hmacSha256 = async (key: CryptoKey, message: string): Promise<Uint8Array> =>
+  new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8(message) as BufferSource));
+
+/** The last signing key derived per config: it changes only with the UTC day. */
+const signingKeys = new WeakMap<
+  S3Config,
+  { readonly dateStamp: string; readonly key: CryptoKey }
+>();
+
+const signingKey = async (config: S3Config, dateStamp: string): Promise<CryptoKey> => {
+  const cached = signingKeys.get(config);
+  if (cached?.dateStamp === dateStamp) return cached.key;
+  let key = await hmacKey(utf8(`AWS4${config.secretAccessKey}`));
+  for (const part of [dateStamp, config.region, "s3", "aws4_request"]) {
+    key = await hmacKey(await hmacSha256(key, part));
+  }
+  // The key, not the promise: a Worker request must not await work another request started.
+  signingKeys.set(config, { dateStamp, key });
+  return key;
 };
 
 const shouldSignHeader = (lowerName: string): boolean =>
@@ -196,11 +210,7 @@ export const signS3Request = (
     const signature = yield* Effect.promise(async () => {
       const canonicalHash = await sha256Hex(canonicalRequest);
       const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, canonicalHash].join("\n");
-      const kDate = await hmacSha256(utf8(`AWS4${config.secretAccessKey}`), dateStamp);
-      const kRegion = await hmacSha256(kDate, config.region);
-      const kService = await hmacSha256(kRegion, "s3");
-      const kSigning = await hmacSha256(kService, "aws4_request");
-      return hex(await hmacSha256(kSigning, stringToSign));
+      return hex(await hmacSha256(await signingKey(config, dateStamp), stringToSign));
     });
 
     outHeaders["authorization"] =
@@ -330,10 +340,14 @@ const discard = (response: Response): void => {
   void response.body?.cancel().catch(() => undefined);
 };
 
-const readBoundedText = (response: Response, maxBytes: number): Effect.Effect<string | undefined> =>
+const readBoundedText = (
+  response: Response,
+  maxBytes: number,
+): Effect.Effect<string | undefined, UpstreamError> =>
   response.body === null
     ? Effect.succeed("")
     : readAtMost(response.body, maxBytes).pipe(
+        Effect.mapError(s3Unreachable),
         Effect.map((bytes) =>
           bytes === undefined ? undefined : new TextDecoder("utf-8").decode(bytes),
         ),
@@ -652,6 +666,8 @@ export const listObjectsV2 = (
     readonly delimiter?: string;
     readonly maxKeys?: number;
     readonly continuationToken?: string;
+    /** Lists only keys after this one; some stores ignore it. */
+    readonly startAfter?: string;
   } = {},
 ): Effect.Effect<ListObjectsPage, StoreFailure, S3R> =>
   Effect.gen(function* () {
@@ -664,6 +680,7 @@ export const listObjectsV2 = (
     if (options.continuationToken !== undefined) {
       query.push(["continuation-token", options.continuationToken]);
     }
+    if (options.startAfter !== undefined) query.push(["start-after", options.startAfter]);
     const signed = yield* signS3Request(config, { method: "GET", key: "", query });
     const res = yield* sendRequest(
       new Request(signed.url, { method: "GET", headers: signed.headers }),

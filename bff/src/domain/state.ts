@@ -2,8 +2,9 @@
 // rules: what a valid state is, how a stored row and a `PUT` body decode. No I/O here.
 
 import { isValidId } from "./drive.ts";
-import { folderNameProblem, parseFolderPath, rustTrim } from "./folders.ts";
+import { folderNameProblem, parseFolderPath } from "./folders.ts";
 import { isU64, parseJson } from "./session.ts";
+import { rustTrim } from "./text.ts";
 
 /** The largest `PUT /api/state` body accepted, in bytes. */
 export const MAX_STATE_BYTES = 16_384;

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import lazyViewsSource from "./components/lazyViews.ts?raw";
 import {
   buildServiceWorkerSource,
   collectPrecacheUrls,
   collectServiceWorkerHashInputs,
+  OFFLINE_LAZY_MODULES,
   PLUGIN_SANDBOX_URL,
   SHELL_CACHE_PREFIX,
   STATIC_SHELL_URLS,
@@ -55,6 +57,7 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
         return cloned;
       },
       put: async (req, res) => {
+        if (putFailure.error !== undefined) throw putFailure.error;
         entries.set(keyOf(req), res);
       },
       keys: async () => Array.from(entries.keys()),
@@ -63,6 +66,8 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
   };
 
   const fetchMock = vi.fn<(req: Request) => Promise<Response>>();
+  /** Set to make every later `cache.put` fail, like a full quota. */
+  const putFailure: { error?: Error } = {};
   const skipWaiting = vi.fn().mockResolvedValue(undefined);
   const claim = vi.fn().mockResolvedValue(undefined);
 
@@ -104,7 +109,7 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
   const dispatchFetch = async (
     url: string,
     opts: { method?: string; mode?: RequestMode } = {},
-  ): Promise<{ intercepted: boolean; response?: Response }> => {
+  ): Promise<{ intercepted: boolean; response?: Response; background?: Promise<unknown>[] }> => {
     const listener = listeners.get("fetch");
     if (!listener) {
       throw new Error("Missing fetch listener");
@@ -132,13 +137,14 @@ function createMockSwEnv(cacheName: string, precacheUrls: string[]) {
     }
     const response = await responsePromise;
     await Promise.all(background);
-    return { intercepted: true, response };
+    return { intercepted: true, response, background };
   };
 
   return {
     stores,
     addedRequests,
     fetchMock,
+    putFailure,
     skipWaiting,
     claim,
     dispatchExtendable,
@@ -189,6 +195,14 @@ describe("collectPrecacheUrls", () => {
       `${SRC}/components/Editor.tsx`,
     ),
     "assets/codemirror-h.js": chunk(false),
+    // The panels and dialogs of `lazyViews.ts`, sharing a chunk of their own.
+    ...Object.fromEntries(
+      OFFLINE_LAZY_MODULES.filter((path) => !path.endsWith("/Editor.tsx")).map((path, index) => [
+        `assets/view-${index}.js`,
+        chunk(false, ["assets/shared-v.js"], [], [], `${SRC}${path}`),
+      ]),
+    ),
+    "assets/shared-v.js": chunk(false),
     // Reached only through import() from that chunk: cached by the fetch handler on first use.
     "assets/ConflictMerge-e.js": chunk(
       false,
@@ -225,7 +239,9 @@ describe("collectPrecacheUrls", () => {
         "/assets/index-a.js",
         "/assets/logo-c.svg",
         "/assets/plugin-sandbox-a1b2c3d4.js",
+        "/assets/shared-v.js",
         "/assets/vendor-b.js",
+        ...[0, 1, 2, 3, 4].map((index) => `/assets/view-${index}.js`),
       ].sort(),
     );
   });
@@ -233,6 +249,14 @@ describe("collectPrecacheUrls", () => {
   it("leaves Mermaid, KaTeX, the merge view and rich copy out of the precache", () => {
     const urls = collectPrecacheUrls(bundle).join("\n");
     expect(urls).not.toMatch(/mermaid|editorKatex|KaTeX|ConflictMerge|richHtml/);
+  });
+
+  it("lists every view of lazyViews.ts, so each one opens offline", () => {
+    const views = Array.from(lazyViewsSource.matchAll(/import\("\.(\/\w+)"\)/g), (m) => m[1]);
+    expect(views.length).toBeGreaterThan(0);
+    for (const view of views) {
+      expect(OFFLINE_LAZY_MODULES).toContain(`/components${view}.tsx`);
+    }
   });
 
   it("fails the build when the Editor or sandbox runtime asset cannot be found", () => {
@@ -473,6 +497,24 @@ describe("app-shell service worker", () => {
     });
     expect(await offlineApp.response?.text()).toBe("<html>app-shell</html>");
   });
+
+  it.each([
+    ["a navigation", "/", "navigate"],
+    ["a plugin sandbox navigation", "/plugin-sandbox/", "navigate"],
+    ["a lazily loaded asset", "/assets/lazy-9f8e7d6c.js", "cors"],
+  ] as const)(
+    "keeps the worker alive for the cache write of %s, and answers when it fails (#225)",
+    async (_name, path, mode) => {
+      const env = createMockSwEnv(CACHE_V2, PRECACHE);
+      env.putFailure.error = new DOMException("Quota exceeded", "QuotaExceededError");
+      env.fetchMock.mockResolvedValue(basicResponse("fresh"));
+      const { response, background } = await env.dispatchFetch(`https://notes.example.com${path}`, {
+        mode,
+      });
+      expect(await response?.text()).toBe("fresh");
+      expect(background).toHaveLength(1);
+    },
+  );
 
   it("does not store redirected responses in the shell cache (#183)", async () => {
     const env = createMockSwEnv(CACHE_V2, PRECACHE);

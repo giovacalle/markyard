@@ -136,7 +136,7 @@ describe("GET /api/files/{id}/revisions", () => {
     const url = new URL(list.url);
     expect(`${url.origin}${url.pathname}`).toBe(`${V3}/doc-1/revisions`);
     expect(url.searchParams.get("fields")).toBe(FIELDS);
-    expect(url.searchParams.get("pageSize")).toBe("50");
+    expect(url.searchParams.get("pageSize")).toBe("1000");
     expect(list.headers.get("authorization")).toBe(`Bearer ${AT}`);
   });
 

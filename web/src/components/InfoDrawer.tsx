@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type RefObject, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, useDeferredValue, useMemo, useRef, useState } from "react";
 import { fetchAttachments } from "../api";
 import { attachmentPreviewUrl } from "../attachmentRefs";
 import type { ImageResolver } from "../attachmentResolver";
@@ -25,18 +25,14 @@ import { IconTooltip } from "./IconTooltip";
 
 const LEVEL_INDENT = ["pl-2", "pl-2", "pl-5", "pl-8", "pl-11", "pl-14", "pl-17"];
 
-/**
- * Full-height right sidebar mirroring the left file sidebar: shows the note's outline, stats and
- * frontmatter properties. Docked beside the document column on desktop; a fixed overlay sheet with
- * a backdrop on narrow screens.
- */
 /** "Linked mentions": every locally cached note whose wikilinks resolve to `fileId`. */
 function Backlinks({ fileId }: { fileId: string }) {
   const pkm = usePkm();
+  const notes = pkm?.notes;
   const docs = useVaultDocuments(pkm !== null);
   const backlinks = useMemo(
-    () => (pkm === null || docs === null ? null : findBacklinks(fileId, docs, pkm.notes)),
-    [fileId, docs, pkm],
+    () => (notes === undefined || docs === null ? null : findBacklinks(fileId, docs, notes)),
+    [fileId, docs, notes],
   );
   if (pkm === null) {
     return null;
@@ -98,21 +94,19 @@ function NoteAttachments({
   resolveImage,
   readOnly,
   offline,
-  onEditText,
+  onRemove,
 }: {
   text: string;
   resolveImage: ImageResolver;
   readOnly: boolean;
   offline: boolean;
-  onEditText?: (nextText: string) => void;
+  onRemove?: (attachmentId: string) => void;
 }) {
   const { attachmentsFolder } = useSettings();
   const capabilities = useCapabilities();
   const pkm = usePkm();
   const refs = useMemo(() => extractAttachmentRefs(text, resolveImage), [text, resolveImage]);
   const noteTags = useMemo(() => extractFrontmatterTags(text), [text]);
-  const textRef = useRef(text);
-  textRef.current = text;
   const [removing, setRemoving] = useState<AttachmentRef | null>(null);
   const [inspecting, setInspecting] = useState<AttachmentRef | null>(null);
   const docs = useVaultDocuments(inspecting !== null && pkm !== null);
@@ -134,7 +128,7 @@ function NoteAttachments({
     return null;
   }
   const label = (ref: AttachmentRef) => ref.alt.trim() || byId.get(ref.id)?.name || ref.id;
-  const editable = !readOnly && onEditText !== undefined;
+  const editable = !readOnly && onRemove !== undefined;
 
   return (
     <section aria-label="Attachments" className="space-y-1.5">
@@ -224,9 +218,7 @@ function NoteAttachments({
           attachmentId={removing.id}
           count={removing.count}
           offline={offline}
-          onRemoveFromNote={() =>
-            onEditText?.(removeAttachmentRefs(textRef.current, removing.id, resolveImage))
-          }
+          onRemoveFromNote={() => onRemove?.(removing.id)}
           onClose={() => setRemoving(null)}
         />
       )}
@@ -234,20 +226,32 @@ function NoteAttachments({
   );
 }
 
-export function InfoDrawer({
-  id,
-  fileId,
-  text,
-  resolveImage,
-  frontmatter,
-  drawerRef,
-  readOnly = false,
-  offline = false,
-  onEditText,
-  onOpenVersionHistory,
-  onJump,
-  onClose,
-}: {
+/**
+ * `heading` of `shownText` as it is in `text`, edited since. Its line is counted from the end of the
+ * note when it is below the edit, so equal headings are not mixed up.
+ */
+function currentHeading(text: string, shownText: string, heading: HeadingItem): HeadingItem {
+  const before = shownText.split("\n");
+  const now = text.split("\n");
+  const shorter = Math.min(before.length, now.length);
+  let same = 0;
+  while (same < shorter && before[same] === now[same]) {
+    same += 1;
+  }
+  let line = heading.line;
+  if (line > same) {
+    let sameAtEnd = 0;
+    while (sameAtEnd < shorter - same && before.at(-1 - sameAtEnd) === now.at(-1 - sameAtEnd)) {
+      sameAtEnd += 1;
+    }
+    if (line > before.length - sameAtEnd) {
+      line += now.length - before.length;
+    }
+  }
+  return extractHeadings(text).find((item) => item.line === line) ?? { ...heading, line };
+}
+
+interface InfoDrawerProps {
   id: string;
   /** The open note, for its backlinks. */
   fileId?: string;
@@ -267,6 +271,67 @@ export function InfoDrawer({
   drawerRef: RefObject<HTMLElement | null>;
   onJump: (heading: HeadingItem) => void;
   onClose: () => void;
+}
+
+/**
+ * Full-height right sidebar mirroring the left file sidebar: shows the note's outline, stats and
+ * frontmatter properties. Docked beside the document column on desktop; a fixed overlay sheet with
+ * a backdrop on narrow screens.
+ */
+export function InfoDrawer(props: InfoDrawerProps) {
+  const latest = useRef(props);
+  latest.current = props;
+  // Handlers that never change, so that a keystroke does not render the drawer. They use the note as
+  // it is now: the text the drawer shows can be a moment behind.
+  const [actions] = useState(() => ({
+    onJump: (heading: HeadingItem, shownText: string) =>
+      latest.current.onJump(currentHeading(latest.current.text, shownText, heading)),
+    onClose: () => latest.current.onClose(),
+    onOpenVersionHistory: () => latest.current.onOpenVersionHistory?.(),
+    onRemoveAttachment: (attachmentId: string) => {
+      const { text, resolveImage, onEditText } = latest.current;
+      onEditText?.(removeAttachmentRefs(text, attachmentId, resolveImage));
+    },
+  }));
+  const { id, fileId, resolveImage, drawerRef, readOnly = false, offline = false } = props;
+  return (
+    <DrawerContent
+      id={id}
+      fileId={fileId}
+      text={useDeferredValue(props.text)}
+      frontmatter={useDeferredValue(props.frontmatter)}
+      resolveImage={resolveImage}
+      drawerRef={drawerRef}
+      readOnly={readOnly}
+      offline={offline}
+      onJump={actions.onJump}
+      onClose={actions.onClose}
+      onOpenVersionHistory={
+        props.onOpenVersionHistory === undefined ? undefined : actions.onOpenVersionHistory
+      }
+      onRemoveAttachment={props.onEditText === undefined ? undefined : actions.onRemoveAttachment}
+    />
+  );
+}
+
+const DrawerContent = memo(function DrawerContent({
+  id,
+  fileId,
+  text,
+  resolveImage,
+  frontmatter,
+  drawerRef,
+  readOnly,
+  offline,
+  onRemoveAttachment,
+  onOpenVersionHistory,
+  onJump,
+  onClose,
+}: Omit<InfoDrawerProps, "onEditText" | "onJump" | "readOnly" | "offline"> & {
+  readOnly: boolean;
+  offline: boolean;
+  onRemoveAttachment?: (attachmentId: string) => void;
+  onJump: (heading: HeadingItem, shownText: string) => void;
 }) {
   const headings = useMemo(() => extractHeadings(text), [text]);
   const stats = useMemo(() => documentStats(text), [text]);
@@ -340,7 +405,7 @@ export function InfoDrawer({
                     <button
                       type="button"
                       data-level={heading.level}
-                      onClick={() => onJump(heading)}
+                      onClick={() => onJump(heading, text)}
                       className={`block w-full cursor-pointer truncate rounded-md py-1 pr-2 text-left text-neutral-700 transition-colors hover:bg-neutral-200/70 hover:text-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-50 ${
                         LEVEL_INDENT[heading.level] ?? "pl-2"
                       } ${heading.level === 1 ? "font-medium" : ""}`}
@@ -360,7 +425,7 @@ export function InfoDrawer({
             resolveImage={resolveImage}
             readOnly={readOnly}
             offline={offline}
-            onEditText={onEditText}
+            onRemove={onRemoveAttachment}
           />
 
           <section aria-label="Stats" className="space-y-1.5">
@@ -408,4 +473,4 @@ export function InfoDrawer({
       </aside>
     </>
   );
-}
+});

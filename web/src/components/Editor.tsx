@@ -15,6 +15,7 @@ import {
   Compartment,
   EditorSelection,
   EditorState,
+  type Extension,
   Prec,
   Transaction,
 } from "@codemirror/state";
@@ -26,6 +27,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -503,6 +505,168 @@ export interface EditorHandle {
   syncText: (text: string, cursorPos?: number) => void;
 }
 
+const MODE_OFF: Extension = [];
+
+/** Swaps an extension, unless the editor already runs it (as it does when it was just created). */
+function reconfigure(view: EditorView | null, compartment: Compartment, extension: Extension) {
+  if (view !== null && compartment.get(view.state) !== extension) {
+    view.dispatch({ effects: compartment.reconfigure(extension) });
+  }
+}
+
+/** Memoized: the editor renders on every keystroke, and nothing here depends on the text. */
+const FormattingToolbar = memo(function FormattingToolbar({
+  run,
+  pickImage,
+}: {
+  run: (command: (view: EditorView) => boolean) => void;
+  pickImage: () => void;
+}) {
+  const prefs = useViewPrefs();
+
+  // Cancelling both pointerdown and mousedown on the whole row keeps editor focus, the selection
+  // and the iOS keyboard when a button (or a gap between buttons) is pressed.
+  const keepFocus = (event: { preventDefault: () => void }) => {
+    event.preventDefault();
+  };
+
+  const action = (
+    key: string,
+    label: string,
+    icon: ReactNode,
+    onClick: () => void,
+    extra: { shortcut?: string; description?: string; separatorBefore?: boolean } = {},
+  ): OverflowToolbarItem => ({
+    key,
+    separatorBefore: extra.separatorBefore,
+    node: (
+      <IconTooltip
+        label={label}
+        shortcut={extra.shortcut}
+        description={extra.description}
+        render={<ToolbarButton type="button" onClick={onClick} className={TOOLBAR_BUTTON_CLASS} />}
+      >
+        {icon}
+      </IconTooltip>
+    ),
+  });
+
+  const modeToggle = (
+    key: "focusMode" | "typewriterMode",
+    label: string,
+    description: string,
+    icon: ReactNode,
+    separatorBefore = false,
+  ): OverflowToolbarItem => ({
+    key,
+    separatorBefore,
+    node: (
+      <IconTooltip
+        label={label}
+        description={description}
+        render={
+          <Toggle
+            pressed={prefs[key]}
+            onPressedChange={(pressed) => setViewPref(key, pressed)}
+            className={TOOLBAR_BUTTON_CLASS}
+          />
+        }
+      >
+        {icon}
+      </IconTooltip>
+    ),
+  });
+
+  // One row in this order; whatever does not fit moves, in order, to the overflow row.
+  const toolbarItems: OverflowToolbarItem[] = [
+    action("h1", "H1 Heading 1", "H1", () => run((v) => toggleHeading(v, 1))),
+    action("h2", "H2 Heading 2", "H2", () => run((v) => toggleHeading(v, 2))),
+    action("h3", "H3 Heading 3", "H3", () => run((v) => toggleHeading(v, 3))),
+    action(
+      "bold",
+      "Bold",
+      <BoldIcon className="size-3.5" />,
+      () => run((v) => wrapSelection(v, "**", "**", "bold")),
+      { shortcut: "mod+b", separatorBefore: true },
+    ),
+    action(
+      "italic",
+      "Italic",
+      <ItalicIcon className="size-3.5" />,
+      () => run((v) => wrapSelection(v, "*", "*", "italic")),
+      { shortcut: "mod+i" },
+    ),
+    action("strike", "Strikethrough", <StrikethroughIcon className="size-3.5" />, () =>
+      run((v) => wrapSelection(v, "~~", "~~", "text")),
+    ),
+    action(
+      "code",
+      "Inline code",
+      <CodeIcon className="size-3.5" />,
+      () => run((v) => wrapSelection(v, "`", "`", "code")),
+      { shortcut: "mod+e" },
+    ),
+    action(
+      "bullet",
+      "Bullet list",
+      <ListIcon className="size-3.5" />,
+      () => run((v) => toggleLinePrefix(v, "- ")),
+      { separatorBefore: true },
+    ),
+    action("numbered", "Numbered list", <ListOrderedIcon className="size-3.5" />, () =>
+      run((v) => toggleLinePrefix(v, "1. ", true)),
+    ),
+    action("task", "Task list", <CheckSquareIcon className="size-3.5" />, () => run(toggleTask)),
+    action("outdent", "Outdent", <OutdentIcon className="size-3.5" />, () => run(outdent)),
+    action("indent", "Indent", <IndentIcon className="size-3.5" />, () => run(indent)),
+    action("quote", "Quote", <QuoteIcon className="size-3.5" />, () =>
+      run((v) => toggleLinePrefix(v, "> ")),
+    ),
+    action("codeblock", "Code block", <CodeBlockIcon className="size-3.5" />, () =>
+      run(insertCodeBlock),
+    ),
+    action("link", "Link", <LinkIcon className="size-3.5" />, () => run(insertLink), {
+      shortcut: "mod+shift+k",
+      separatorBefore: true,
+    }),
+    action("wikilink", "Wikilink", <span className="font-mono">[[</span>, () =>
+      run(insertWikilink),
+    ),
+    action("image", "Insert image", <ImageIcon className="size-3.5" />, pickImage, {
+      description: "Or paste or drop one into the note",
+    }),
+    action("undo", "Undo", <UndoIcon className="size-3.5" />, () => run(undo), {
+      shortcut: "mod+z",
+      separatorBefore: true,
+    }),
+    action("redo", "Redo", <RedoIcon className="size-3.5" />, () => run(redo), {
+      shortcut: "mod+shift+z",
+    }),
+    modeToggle(
+      "focusMode",
+      "Focus mode",
+      "Dims everything but the current paragraph",
+      <FocusIcon className="size-3.5" />,
+      true,
+    ),
+    modeToggle(
+      "typewriterMode",
+      "Typewriter mode",
+      "Keeps the current line centered",
+      <TypewriterIcon className="size-3.5" />,
+    ),
+  ];
+
+  return (
+    <OverflowToolbar
+      aria-label="Markdown formatting"
+      items={toolbarItems}
+      onPointerDown={keepFocus}
+      onMouseDown={keepFocus}
+    />
+  );
+});
+
 const IMAGE_ACCEPT = ATTACHMENT_TYPES.join(",");
 
 export const LIVE_DRAFT_DEBOUNCE_MS = 300;
@@ -578,10 +742,15 @@ export function Editor({
   textRef.current = text;
   const activeRef = useRef(active);
   const capabilities = useCapabilities();
-  const thumbnailsRef = useRef(capabilities.thumbnails);
-  thumbnailsRef.current = capabilities.thumbnails;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
+  const resolveImage = attachments?.resolve;
+  const imageExtension = useMemo(
+    () => imagePreviews({ thumbnails: capabilities.thumbnails, resolve: resolveImage }),
+    [capabilities.thumbnails, resolveImage],
+  );
+  const imageExtensionRef = useRef(imageExtension);
+  imageExtensionRef.current = imageExtension;
   const imagePreviewsRef = useRef(new Compartment());
   const fencePluginsRef = useRef(new Compartment());
   const pkmCompartmentRef = useRef(new Compartment());
@@ -835,12 +1004,7 @@ export function Editor({
         pkmCompartmentRef.current.of(editorPkm.of(pkmRef.current)),
         history(),
         imagePlaceholders,
-        imagePreviewsRef.current.of(
-          imagePreviews({
-            thumbnails: thumbnailsRef.current,
-            resolve: attachmentsRef.current?.resolve,
-          }),
-        ),
+        imagePreviewsRef.current.of(imageExtensionRef.current),
         fencePreviews(fenceWidgets),
         fencePluginsRef.current.of(fencePreviewPlugins.of(initialFenceMetas.metas)),
         fenceWidgetTheme,
@@ -852,8 +1016,8 @@ export function Editor({
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping,
         placeholder("Click anywhere to start writing…"),
-        focusModeRef.current.of(initialPrefs.focusMode ? focusMode : []),
-        typewriterRef.current.of(initialPrefs.typewriterMode ? typewriterMode : []),
+        focusModeRef.current.of(initialPrefs.focusMode ? focusMode : MODE_OFF),
+        typewriterRef.current.of(initialPrefs.typewriterMode ? typewriterMode : MODE_OFF),
         readOnlyRef.current.of(readOnlyLock(readOnlyValueRef.current)),
         // Permanent tabindex="0" keeps the editor focusable when locked (contenteditable="false")
         // and avoids a brief unfocusable gap when unlocking, which otherwise blurs in Chrome.
@@ -981,12 +1145,12 @@ export function Editor({
   }, [hasQueryBlocks, active]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({
-      effects: [
-        focusModeRef.current.reconfigure(prefs.focusMode ? focusMode : []),
-        typewriterRef.current.reconfigure(prefs.typewriterMode ? typewriterMode : []),
-      ],
-    });
+    reconfigure(viewRef.current, focusModeRef.current, prefs.focusMode ? focusMode : MODE_OFF);
+    reconfigure(
+      viewRef.current,
+      typewriterRef.current,
+      prefs.typewriterMode ? typewriterMode : MODE_OFF,
+    );
   }, [prefs.focusMode, prefs.typewriterMode]);
 
   useEffect(() => {
@@ -997,14 +1161,9 @@ export function Editor({
     setViewReadOnly(readOnly);
   }, [readOnly]);
 
-  const resolveImage = attachments?.resolve;
   useEffect(() => {
-    viewRef.current?.dispatch({
-      effects: imagePreviewsRef.current.reconfigure(
-        imagePreviews({ thumbnails: capabilities.thumbnails, resolve: resolveImage }),
-      ),
-    });
-  }, [capabilities.thumbnails, resolveImage]);
+    reconfigure(viewRef.current, imagePreviewsRef.current, imageExtension);
+  }, [imageExtension]);
 
   const fenceMetasKey = fencePreviewMetas.key;
   useEffect(() => {
@@ -1019,159 +1178,19 @@ export function Editor({
     });
   }, [fenceMetasKey]);
 
-  const run = (command: (view: EditorView) => boolean) => {
+  const run = useCallback((command: (view: EditorView) => boolean) => {
     if (viewRef.current) {
       command(viewRef.current);
     }
-  };
+  }, []);
 
-  // Cancelling both pointerdown and mousedown on the whole row keeps editor focus, the selection
-  // and the iOS keyboard when a button (or a gap between buttons) is pressed.
-  const keepFocus = (event: { preventDefault: () => void }) => {
-    event.preventDefault();
-  };
-
-  const pickImage = () => fileInputRef.current?.click();
-
-  const action = (
-    key: string,
-    label: string,
-    icon: ReactNode,
-    onClick: () => void,
-    extra: { shortcut?: string; description?: string; separatorBefore?: boolean } = {},
-  ): OverflowToolbarItem => ({
-    key,
-    separatorBefore: extra.separatorBefore,
-    node: (
-      <IconTooltip
-        label={label}
-        shortcut={extra.shortcut}
-        description={extra.description}
-        render={<ToolbarButton type="button" onClick={onClick} className={TOOLBAR_BUTTON_CLASS} />}
-      >
-        {icon}
-      </IconTooltip>
-    ),
-  });
-
-  const modeToggle = (
-    key: "focusMode" | "typewriterMode",
-    label: string,
-    description: string,
-    icon: ReactNode,
-    separatorBefore = false,
-  ): OverflowToolbarItem => ({
-    key,
-    separatorBefore,
-    node: (
-      <IconTooltip
-        label={label}
-        description={description}
-        render={
-          <Toggle
-            pressed={prefs[key]}
-            onPressedChange={(pressed) => setViewPref(key, pressed)}
-            className={TOOLBAR_BUTTON_CLASS}
-          />
-        }
-      >
-        {icon}
-      </IconTooltip>
-    ),
-  });
-
-  // One row in this order; whatever does not fit moves, in order, to the overflow row.
-  const toolbarItems: OverflowToolbarItem[] = [
-    action("h1", "H1 Heading 1", "H1", () => run((v) => toggleHeading(v, 1))),
-    action("h2", "H2 Heading 2", "H2", () => run((v) => toggleHeading(v, 2))),
-    action("h3", "H3 Heading 3", "H3", () => run((v) => toggleHeading(v, 3))),
-    action(
-      "bold",
-      "Bold",
-      <BoldIcon className="size-3.5" />,
-      () => run((v) => wrapSelection(v, "**", "**", "bold")),
-      { shortcut: "mod+b", separatorBefore: true },
-    ),
-    action(
-      "italic",
-      "Italic",
-      <ItalicIcon className="size-3.5" />,
-      () => run((v) => wrapSelection(v, "*", "*", "italic")),
-      { shortcut: "mod+i" },
-    ),
-    action("strike", "Strikethrough", <StrikethroughIcon className="size-3.5" />, () =>
-      run((v) => wrapSelection(v, "~~", "~~", "text")),
-    ),
-    action(
-      "code",
-      "Inline code",
-      <CodeIcon className="size-3.5" />,
-      () => run((v) => wrapSelection(v, "`", "`", "code")),
-      { shortcut: "mod+e" },
-    ),
-    action(
-      "bullet",
-      "Bullet list",
-      <ListIcon className="size-3.5" />,
-      () => run((v) => toggleLinePrefix(v, "- ")),
-      { separatorBefore: true },
-    ),
-    action("numbered", "Numbered list", <ListOrderedIcon className="size-3.5" />, () =>
-      run((v) => toggleLinePrefix(v, "1. ", true)),
-    ),
-    action("task", "Task list", <CheckSquareIcon className="size-3.5" />, () => run(toggleTask)),
-    action("outdent", "Outdent", <OutdentIcon className="size-3.5" />, () => run(outdent)),
-    action("indent", "Indent", <IndentIcon className="size-3.5" />, () => run(indent)),
-    action("quote", "Quote", <QuoteIcon className="size-3.5" />, () =>
-      run((v) => toggleLinePrefix(v, "> ")),
-    ),
-    action("codeblock", "Code block", <CodeBlockIcon className="size-3.5" />, () =>
-      run(insertCodeBlock),
-    ),
-    action("link", "Link", <LinkIcon className="size-3.5" />, () => run(insertLink), {
-      shortcut: "mod+shift+k",
-      separatorBefore: true,
-    }),
-    action("wikilink", "Wikilink", <span className="font-mono">[[</span>, () =>
-      run(insertWikilink),
-    ),
-    action("image", "Insert image", <ImageIcon className="size-3.5" />, pickImage, {
-      description: "Or paste or drop one into the note",
-    }),
-    action("undo", "Undo", <UndoIcon className="size-3.5" />, () => run(undo), {
-      shortcut: "mod+z",
-      separatorBefore: true,
-    }),
-    action("redo", "Redo", <RedoIcon className="size-3.5" />, () => run(redo), {
-      shortcut: "mod+shift+z",
-    }),
-    modeToggle(
-      "focusMode",
-      "Focus mode",
-      "Dims everything but the current paragraph",
-      <FocusIcon className="size-3.5" />,
-      true,
-    ),
-    modeToggle(
-      "typewriterMode",
-      "Typewriter mode",
-      "Keeps the current line centered",
-      <TypewriterIcon className="size-3.5" />,
-    ),
-  ];
-
-  const toolbar = (
-    <OverflowToolbar
-      aria-label="Markdown formatting"
-      items={toolbarItems}
-      onPointerDown={keepFocus}
-      onMouseDown={keepFocus}
-    />
-  );
+  const pickImage = useCallback(() => fileInputRef.current?.click(), []);
 
   return (
     <div className="flex flex-1 flex-col space-y-3">
-      {toolbarContainer && !readOnly ? createPortal(toolbar, toolbarContainer) : null}
+      {toolbarContainer && !readOnly
+        ? createPortal(<FormattingToolbar run={run} pickImage={pickImage} />, toolbarContainer)
+        : null}
       {aboveEditor}
 
       <input

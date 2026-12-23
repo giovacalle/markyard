@@ -108,6 +108,44 @@ describe("Editor [[ completion", () => {
     expect(listbox()).toBeNull();
   });
 
+  it("highlights the best match again after each typed character", () => {
+    const { view, type, press, options, listbox } = mount("", {
+      notes: [
+        { id: "abc", name: "Abc.md", path: [], folderId: "root" },
+        { id: "bob", name: "Bob.md", path: [], folderId: "root" },
+      ],
+    });
+    type("[[");
+    expect(options()).toEqual(["Abc", "Bob"]);
+    type("b");
+    expect(options()).toEqual(["Bob", "Abc"]);
+    expect(listbox()?.querySelector('[aria-selected="true"]')?.textContent).toBe("Bob");
+    press("Enter");
+    expect(view.state.doc.toString()).toBe("[[Bob]]");
+  });
+
+  it("looks up the link text only for the note that is accepted", () => {
+    let nameReads = 0;
+    const notes = Array.from({ length: 200 }, (_, i) => ({
+      id: `n${i}`,
+      path: [],
+      folderId: "root",
+      get name() {
+        nameReads += 1;
+        return `Note ${i}.md`;
+      },
+    }));
+    const { view, type, press, options } = mount("", { notes });
+    type("[[");
+    nameReads = 0;
+    type("note 1");
+    expect(options()).toHaveLength(50);
+    // A few reads per note to match and sort them, not one pass over the vault per listed option.
+    expect(nameReads).toBeLessThan(notes.length * 25);
+    press("Enter");
+    expect(view.state.doc.toString()).toBe("[[Note 1]]");
+  });
+
   it("never sets aria-expanded on the textbox, where ARIA does not allow it", () => {
     const { view, type, press, listbox } = mount("x");
     expect(view.contentDOM).not.toHaveAttribute("aria-expanded");
@@ -158,6 +196,22 @@ describe("Editor / completion", () => {
     press("Enter");
     expect(view.state.doc.toString()).toBe("## Current\n");
     expect(view.state.selection.main.head).toBe("## Current\n".length);
+  });
+
+  it("keeps the option picked with the arrows when templates load afterwards", async () => {
+    type Templates = Awaited<ReturnType<PkmApi["loadTemplates"]>>;
+    let resolveTemplates: ((templates: Templates) => void) | undefined;
+    const templates = new Promise<Templates>((resolve) => {
+      resolveTemplates = resolve;
+    });
+    const { type, press, options, listbox } = mount("", {
+      loadTemplates: () => templates,
+    });
+    type("/ta");
+    press("ArrowDown");
+    await act(async () => resolveTemplates?.([{ id: "t", name: "Tasks today.md", text: "x" }]));
+    expect(options()).toContain("/Tasks todayTemplate");
+    expect(listbox()?.querySelector('[aria-selected="true"]')?.textContent).toBe("/tableTable");
   });
 
   it("resolves {{folder}} and {{fm.key}} from unsaved frontmatter in the editor buffer", async () => {

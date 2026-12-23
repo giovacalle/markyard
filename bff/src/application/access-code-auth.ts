@@ -41,6 +41,7 @@ import {
   StateStore,
   type AuthAttemptCount,
 } from "./ports.ts";
+import { nonceOf } from "./signIn.ts";
 
 /** Failed attempts are counted in fixed 15-minute windows from the first one. */
 export const AUTH_FAILURE_WINDOW_SECONDS = 900;
@@ -52,8 +53,6 @@ const MAX_CODE_LENGTH = 1024;
 const GLOBAL_BUCKET = "global";
 
 const BAD_BODY = `The request body must be JSON {"code", "remember"} with a code of 1 to ${MAX_CODE_LENGTH} characters.`;
-
-const nonceOf = (random: Uint8Array): Uint8Array => random.slice(48, 60);
 
 interface CodeSignInBody {
   readonly code: string;

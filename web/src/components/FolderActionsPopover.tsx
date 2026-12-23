@@ -32,9 +32,8 @@ const ICON_CLASS = "size-3.5 text-neutral-500 dark:text-neutral-400";
 export function FolderActionsPopover({
   folder,
   controller,
+  onOpen,
   finalFocus,
-  open: controlledOpen,
-  onOpenChange,
   onCreateNote,
   onCreateSubfolder,
   onRename,
@@ -46,10 +45,10 @@ export function FolderActionsPopover({
   folder: DriveNode;
   /** Lets the tree open this menu from a right-click with focus on its first item. */
   controller?: MenuController<HTMLElement>;
+  /** Runs whenever the menu opens, by its button or by `controller`. */
+  onOpen?: () => void;
   /** Where focus goes on close; the ⋯ button by default. */
   finalFocus?: MenuFinalFocus;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
   onCreateNote?: (folder: DriveNode) => void;
   onCreateSubfolder?: (folder: DriveNode) => void;
   onRename?: (folder: DriveNode) => void;
@@ -60,12 +59,19 @@ export function FolderActionsPopover({
   /** Pointer handlers that show the ⋯ button's hover hint, such as the file tree's shared tooltip. */
   triggerHint?: TriggerHint;
 }) {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const setOpen = onOpenChange ?? setUncontrolledOpen;
+  const [open, setOpen] = useState(false);
 
   return (
-    <Menu controller={controller} open={open} onOpenChange={(next) => setOpen(next)}>
+    <Menu
+      controller={controller}
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          onOpen?.();
+        }
+        setOpen(next);
+      }}
+    >
       <MenuTrigger
         aria-label={`Actions for ${folder.name}`}
         {...triggerHint}

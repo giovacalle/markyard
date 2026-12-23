@@ -54,8 +54,20 @@ export function parseTasks(text: string): TaskItem[] {
   return tasks;
 }
 
+const TASKS = new WeakMap<{ text: string }, TaskItem[]>();
+
+/** `parseTasks` of a note's text, parsed once per note object. */
+export function tasksOf(note: { text: string }): readonly TaskItem[] {
+  let tasks = TASKS.get(note);
+  if (tasks === undefined) {
+    tasks = parseTasks(note.text);
+    TASKS.set(note, tasks);
+  }
+  return tasks;
+}
+
 export interface NoteTasks extends VaultNote {
-  tasks: TaskItem[];
+  tasks: readonly TaskItem[];
 }
 
 export type TaskStatusFilter = "open" | "completed" | "all";

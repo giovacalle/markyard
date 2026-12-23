@@ -1,6 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/react/menu";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type AttachmentItem, describeError, fetchAttachments, type UploadedRange } from "../api";
 import { attachmentPreviewUrl } from "../attachmentRefs";
 import { hasImageEmbed, hasResolvableImageRef } from "../attachmentResolver";
@@ -11,7 +21,7 @@ import { canCopyImages, copyImage } from "../copyImage";
 import { useOptionalOpsQueue } from "../opsQueue";
 import { usePkm } from "../pkm";
 import { useSettings } from "../settings";
-import { vaultIndexQueryOptions } from "../useAttachmentRefs";
+import { useCopyImageMarkdown, vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useVaultDocuments } from "../useVaultDocuments";
 import type { VaultDocument } from "../vaultDocuments";
 import { noteStem } from "../wikilinks";
@@ -30,9 +40,8 @@ import { TOOLTIP_CONTENT_CLASS } from "./tooltipStyles";
 import { DescriptionTooltip, IconTooltip } from "./IconTooltip";
 
 const FEEDBACK_MS = 3_000;
-/** Thumbnail sizes (longest edge, px): grid cards and the info sidebar, both at 2x density. */
-const CARD_THUMB_PX = 640;
-const INFO_THUMB_PX = 800;
+/** Thumbnail size (longest edge, px), one for cards and sidebar so an image is fetched once. */
+const THUMB_PX = 640;
 
 /** `1.2 MB`-style size, or `null` when Drive reported none. */
 export function formatBytes(size: number | undefined): string | null {
@@ -99,12 +108,6 @@ export function uploadedRangeOf(fromDay: string, toDay: string): UploadedRange {
   };
 }
 
-/** Markdown that embeds `attachment`, alt text escaped like editor uploads. */
-export function attachmentMarkdown(attachment: Pick<AttachmentItem, "name" | "url">): string {
-  const alt = attachment.name.replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g, " ");
-  return `![${alt}](${attachment.url})`;
-}
-
 const OVERLAY_ACTION_CLASS =
   "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-neutral-200/80 bg-white/90 text-neutral-600 shadow-sm backdrop-blur-sm transition-colors focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700/80 dark:bg-neutral-900/85 dark:text-neutral-300";
 
@@ -117,8 +120,15 @@ function CopyMenu({
   onFeedback: (message: string) => void;
 }) {
   const imageCopyable = canCopyImages();
+  const { loadPath, copyMarkdown } = useCopyImageMarkdown();
   return (
-    <Menu>
+    <Menu
+      onOpenChange={(open) => {
+        if (open) {
+          void loadPath();
+        }
+      }}
+    >
       <IconTooltip
         label={`Copy ${attachment.name}`}
         side="top"
@@ -133,7 +143,7 @@ function CopyMenu({
       <MenuContent side="top" align="end" sideOffset={6} className={COPY_MENU_CONTENT_CLASS}>
         <MenuItem
           onSelect={() => {
-            void navigator.clipboard?.writeText(attachmentMarkdown(attachment)).then(
+            void copyMarkdown(attachment).then(
               () => onFeedback("Copied Markdown."),
               () => onFeedback("Unable to copy Markdown."),
             );
@@ -163,7 +173,8 @@ function CopyMenu({
   );
 }
 
-function AttachmentCard({
+/** Memoized: its callbacks take the attachment, so they stay the same for every card. */
+const AttachmentCard = memo(function AttachmentCard({
   attachment,
   selected,
   detailsId,
@@ -178,8 +189,8 @@ function AttachmentCard({
   detailsId: string;
   canDelete: boolean;
   deleteHint: string;
-  onSelect: () => void;
-  onDelete: () => void;
+  onSelect: (attachment: AttachmentItem) => void;
+  onDelete: (attachment: AttachmentItem) => void;
   onFeedback: (message: string) => void;
 }) {
   const capabilities = useCapabilities();
@@ -199,11 +210,11 @@ function AttachmentCard({
           <TooltipTrigger
             aria-expanded={selected}
             aria-controls={selected ? detailsId : undefined}
-            onClick={onSelect}
+            onClick={() => onSelect(attachment)}
             className="block w-full cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600"
           >
             <AttachmentThumb
-              src={attachmentPreviewUrl(attachment.id, CARD_THUMB_PX, capabilities.thumbnails)}
+              src={attachmentPreviewUrl(attachment.id, THUMB_PX, capabilities.thumbnails)}
               alt=""
               className="aspect-video w-full"
             />
@@ -232,7 +243,7 @@ function AttachmentCard({
                 aria-disabled={!canDelete || undefined}
                 onClick={() => {
                   if (canDelete) {
-                    onDelete();
+                    onDelete(attachment);
                   }
                 }}
                 className={`${OVERLAY_ACTION_CLASS} hover:bg-red-50 hover:text-red-600 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-white/90 aria-disabled:hover:text-neutral-600 dark:hover:bg-red-950 dark:hover:text-red-400 dark:aria-disabled:hover:bg-neutral-900/85 dark:aria-disabled:hover:text-neutral-300`}
@@ -251,7 +262,7 @@ function AttachmentCard({
       </p>
     </li>
   );
-}
+});
 
 const SECTION_TITLE_CLASS =
   "text-[11px] font-semibold tracking-wider text-neutral-400 uppercase dark:text-neutral-500";
@@ -343,7 +354,7 @@ function AttachmentDetails({
               }
             >
               <AttachmentThumb
-                src={attachmentPreviewUrl(attachment.id, INFO_THUMB_PX, capabilities.thumbnails)}
+                src={attachmentPreviewUrl(attachment.id, THUMB_PX, capabilities.thumbnails)}
                 alt={attachment.name}
                 fit="contain"
                 className="aspect-video w-full"
@@ -550,10 +561,12 @@ export function AttachmentsPanel({
     () => (capabilities.tags ? collectKnownTags(attachments, docs) : []),
     [capabilities.tags, attachments, docs],
   );
-  const trimmedSearch = search.trim().toLowerCase();
+  // Typing stays urgent; the grid follows once it can.
+  const deferredSearch = useDeferredValue(search);
+  const trimmedSearch = deferredSearch.trim().toLowerCase();
   const visible = attachments.filter((item) =>
     capabilities.tags
-      ? matchesAttachmentSearch(item, search)
+      ? matchesAttachmentSearch(item, deferredSearch)
       : trimmedSearch.length === 0 || item.name.toLowerCase().includes(trimmedSearch),
   );
   // Nothing picked yet, or the pick left the list (trashed, outside the dates, filtered out by
@@ -561,6 +574,10 @@ export function AttachmentsPanel({
   const selected = infoOpen
     ? (visible.find((item) => item.id === selectedId) ?? visible[0] ?? null)
     : null;
+  const select = useCallback((attachment: AttachmentItem) => {
+    setSelectedId(attachment.id);
+    setInfoOpen(true);
+  }, []);
   const canDelete = !offline;
   const deleteHint = "Reconnect to delete";
   const editTagsHint = "Reconnect to edit tags.";
@@ -618,11 +635,8 @@ export function AttachmentsPanel({
             detailsId={detailsId}
             canDelete={canDelete}
             deleteHint={deleteHint}
-            onSelect={() => {
-              setSelectedId(attachment.id);
-              setInfoOpen(true);
-            }}
-            onDelete={() => setDeleting(attachment)}
+            onSelect={select}
+            onDelete={setDeleting}
             onFeedback={setFeedback}
           />
         ))}

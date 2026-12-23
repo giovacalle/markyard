@@ -526,13 +526,16 @@ export function formatImageReference(alt: string, path: string): string {
   return `![${escapeAlt(alt)}](${formatDestination(path)})`;
 }
 
-/** Computes a relative path from `noteDir` to `targetSegments`, or a `/`-rooted path if `noteDir` is null. */
+/**
+ * Computes the link path from `noteDir` to `targetSegments`, or a `/`-rooted one if `noteDir` is
+ * null, escaped so that it reads as a path.
+ */
 export function relativeReference(
   noteDir: readonly string[] | null,
   targetSegments: readonly string[],
 ): string {
   if (noteDir === null) {
-    return `/${targetSegments.join("/")}`;
+    return encodePathForRef(`/${targetSegments.join("/")}`);
   }
   let common = 0;
   const maxCommon = Math.min(noteDir.length, Math.max(0, targetSegments.length - 1));
@@ -547,7 +550,7 @@ export function relativeReference(
   for (let i = common; i < targetSegments.length; i += 1) {
     parts.push(targetSegments[i]);
   }
-  return parts.join("/");
+  return encodePathForRef(parts.join("/"));
 }
 
 export interface ParsedMarkdownDestination {
@@ -874,8 +877,39 @@ export function sameSegments(a: readonly string[], b: readonly string[]): boolea
   return a.length === b.length && a.every((seg, i) => seg === b[i]);
 }
 
+/** Escapes the characters a link destination would read as a scheme, query, fragment or escape. */
 function encodePathForRef(path: string): string {
-  return path.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
+  const escaped = path.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
+  return URL_SCHEME.test(escaped) ? escaped.replace(":", "%3A") : escaped;
+}
+
+/**
+ * Markdown that embeds `image` from any note, by its path from the vault root. Falls back to its
+ * `/api/files/<id>/blob` URL when `index` does not know the image, or when that Markdown would not
+ * show it: another image has the same name, or the name has characters that break the syntax.
+ */
+export function portableImageMarkdown(
+  image: { readonly id: string; readonly name: string; readonly url: string },
+  index: VaultIndex | undefined,
+): string {
+  const target = index === undefined ? undefined : prepareIndex(index).byId.get(image.id);
+  if (target !== undefined) {
+    const path = encodePathForRef(`/${target.segments.join("/")}`);
+    const markdown = formatImageReference(image.name, path);
+    const [written] = findImageReferences(markdown);
+    if (written !== undefined) {
+      const check = resolveAttachmentRef({
+        ref: written.ref,
+        noteDir: null,
+        index,
+        attachmentsFolder: "",
+      });
+      if (check.status === "resolved" && check.id === image.id) {
+        return markdown;
+      }
+    }
+  }
+  return formatImageReference(image.name, image.url);
 }
 
 export interface TextReplacement {
@@ -952,9 +986,7 @@ export function convertLegacyAttachmentRefs(
         unresolved.push(unwrapped);
         continue;
       }
-      const nextDest = formatDestination(
-        encodePathForRef(relativeReference(noteDir, target.segments)),
-      );
+      const nextDest = formatDestination(relativeReference(noteDir, target.segments));
       const check = resolveInternal({
         ref: nextDest,
         noteDir,
@@ -1026,8 +1058,7 @@ export function repairAttachmentRefs(
       }
       const cut = unwrapped.search(/[?#]/);
       const suffix = cut === -1 ? "" : unwrapped.slice(cut);
-      const nextPath =
-        encodePathForRef(relativeReference(noteDir, resolved.targetSegments)) + suffix;
+      const nextPath = relativeReference(noteDir, resolved.targetSegments) + suffix;
       const nextDest = formatDestination(nextPath);
       const check = resolveInternal({
         ref: nextDest,
@@ -1140,4 +1171,11 @@ export function unresolvedReasonLabel(reason: AttachmentUnresolvedReason): strin
     case "index_unavailable":
       return "Image index unavailable";
   }
+}
+
+const UPLOAD_PLACEHOLDER_PATTERN = /!\[Uploading [^\]]*…\]\(\)/;
+
+/** Whether `text` currently contains an image upload placeholder (`![Uploading …]()`). */
+export function hasUploadPlaceholder(text: string): boolean {
+  return UPLOAD_PLACEHOLDER_PATTERN.test(text);
 }

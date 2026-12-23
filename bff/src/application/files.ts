@@ -1,6 +1,7 @@
 // File use cases (port of Rust `core/src/files.rs`): read and save a file's bytes, rename a
-// Markdown file, move a file to the trash. Each one runs after `signedIn` gave the access token.
+// Markdown file, move a file to the trash. Each one runs for a signed-in session.
 
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 
 import {
@@ -21,11 +22,12 @@ import {
   notFound,
   preconditionRequired,
   tooLarge,
+  uploadInterrupted,
   type NotFound,
   type PreconditionRequired,
   type TooLarge,
 } from "../domain/errors.ts";
-import { decodeRenameBody, nameProblem, parseU64, rustTrim } from "../domain/files.ts";
+import { decodeRenameBody, nameProblem, parseU64 } from "../domain/files.ts";
 import { decodePatchBody } from "../domain/move.ts";
 import {
   isLiveFileItem,
@@ -36,17 +38,28 @@ import {
 } from "../domain/vault.ts";
 import { badMoveBody, checkDestinationId, planMove } from "./move.ts";
 import { ResponseSink, VaultStore, type StoreFailure } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 /** What `GET /api/files/{id}/content` answers: the raw body stream and revision etag. */
 export interface FileContent {
   readonly etag: string;
+  /** The caller already holds this revision, so the file was not opened. */
+  readonly notModified: boolean;
   /** Raw media body, unread (ADR 0003 constraint 1). */
   readonly body: ReadableStream<Uint8Array> | null;
 }
 
-/** `GET /api/files/{id}/content`: metadata first (type, size cap, etag), then the media stream. */
+/** Whether `If-None-Match` lists `etag`, comparing weakly as RFC 9110 asks. */
+const listsEtag = (header: string | null, etag: string): boolean =>
+  header !== null && header.split(",").some((tag) => rustTrim(tag).replace(/^W\//, "") === etag);
+
+/**
+ * `GET /api/files/{id}/content`: metadata first (type, size cap, etag), then the media stream,
+ * unless the caller already holds the current revision.
+ */
 export const readContent = (
   id: string,
+  ifNoneMatchHeader: string | null,
 ): Effect.Effect<FileContent, StoreFailure | NotFound | TooLarge, VaultStore> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
@@ -57,8 +70,10 @@ export const readContent = (
     if (size === undefined) return yield* Effect.fail(driveUnreachable());
     if (size > BigInt(MAX_FILE_BYTES)) return yield* Effect.fail(tooLarge());
     if (!isHeaderValue(rev.etag)) return yield* Effect.fail(driveUnreachable());
+    if (listsEtag(ifNoneMatchHeader, rev.etag))
+      return { etag: rev.etag, notModified: true, body: null };
     const body = yield* store.openFile(id);
-    return { etag: rev.etag, body };
+    return { etag: rev.etag, notModified: false, body };
   });
 
 /** The body of a save: a raw stream with its declared `Content-Length`, or a stream without one. */
@@ -67,35 +82,47 @@ export interface SaveBody {
   readonly contentLength: number | undefined;
 }
 
+/** A body stream failed before its end, such as on a dropped connection. */
+export class BodyInterrupted extends Data.TaggedError("BodyInterrupted")<{
+  readonly cause: unknown;
+}> {}
+
 /**
  * Reads at most `max + 1` bytes of `stream`: the bytes, or `undefined` when there are more than
- * `max` (the rest is cancelled).
+ * `max` (the rest is cancelled). Each caller maps `BodyInterrupted` to its own answer.
  */
 export const readAtMost = (
   stream: ReadableStream<Uint8Array>,
   max: number,
-): Effect.Effect<Uint8Array | undefined> =>
-  Effect.promise(async () => {
-    const reader = stream.getReader();
-    const chunks: Array<Uint8Array> = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      if (total > max) {
-        await reader.cancel();
-        return undefined;
+): Effect.Effect<Uint8Array | undefined, BodyInterrupted> =>
+  Effect.tryPromise({
+    try: async () => {
+      const reader = stream.getReader();
+      try {
+        const chunks: Array<Uint8Array> = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.length;
+          if (total > max) {
+            await reader.cancel().catch(() => undefined);
+            return undefined;
+          }
+          chunks.push(value);
+        }
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return out;
+      } finally {
+        reader.releaseLock();
       }
-      chunks.push(value);
-    }
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return out;
+    },
+    catch: (cause) => new BodyInterrupted({ cause }),
   });
 
 /**
@@ -126,7 +153,9 @@ export const saveContent = (
           : { stream: body.stream, length: body.contentLength };
     } else {
       const bytes =
-        body.stream === null ? new Uint8Array(0) : yield* readAtMost(body.stream, MAX_FILE_BYTES);
+        body.stream === null
+          ? new Uint8Array(0)
+          : yield* readAtMost(body.stream, MAX_FILE_BYTES).pipe(Effect.mapError(uploadInterrupted));
       if (bytes === undefined) return yield* Effect.fail(tooLarge());
       upload = bytes;
     }
@@ -191,8 +220,8 @@ const renameFile = (
     if (file.name === name) return nodeOf(file);
     const parent = parentOf(file);
     if (parent !== undefined && isValidId(parent)) {
-      const children = yield* store.listChildren(parent);
-      if (children.some((c) => c.id !== id && c.name === name))
+      const taken = yield* store.findChildrenByName(parent, name);
+      if (taken.some((c) => c.id !== id))
         return yield* Effect.fail(
           nameExists("A file with this name already exists in this folder."),
         );

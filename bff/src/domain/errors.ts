@@ -77,6 +77,10 @@ export const driveUnreachable = (): UpstreamError =>
     message: "Google Drive could not be reached. Try again.",
   });
 
+/** The request body stopped arriving before its end; nothing was stored. */
+export const uploadInterrupted = (): UpstreamError =>
+  new UpstreamError({ code: "upstream_error", message: "The upload was interrupted. Try again." });
+
 /** A save refused by `If-Match`; `drive: false` words it for a non-Drive store. */
 export const conflict = (drive = true): Conflict =>
   new Conflict({

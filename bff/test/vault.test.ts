@@ -21,13 +21,57 @@ const md = (id: string, name: string, createdTime?: string) =>
 const img = (id: string, name: string, mimeType = "image/png", createdTime?: string) =>
   item(id, name, mimeType, createdTime);
 
-/** A fake answering `files.list` for each folder id in `tree`, and failing the test otherwise. */
-const tree = (listing: Readonly<Record<string, ReadonlyArray<unknown>>>): FakeGoogle =>
-  new FakeGoogle(
-    Object.entries(listing).map(([id, files]) =>
-      on("GET", `q=%27${id}%27+in+parents`, json(200, { files }), { contains: true }),
-    ),
-  );
+interface TreeOptions {
+  readonly pageSize?: number;
+  readonly hideParents?: boolean;
+}
+type Listing = Readonly<Record<string, ReadonlyArray<{ readonly id: string }>>>;
+
+/**
+ * A Drive answering `files.list` for the folders of `listing`, one or several per query, in pages
+ * of `pageSize`. Like Drive, it names an item's `parents` only when the query asks for them.
+ */
+class FakeTree extends FakeGoogle {
+  private readonly listing: Listing;
+  private readonly options: TreeOptions;
+
+  constructor(listing: Listing, options: TreeOptions = {}) {
+    super();
+    this.listing = listing;
+    this.options = options;
+  }
+
+  override readonly fetch = async (request: Request): Promise<Response> => {
+    this.calls.push({
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      body: new Uint8Array(),
+      text: "",
+    });
+    const params = new URL(request.url).searchParams;
+    const parents = [...params.get("q")!.matchAll(/'([^']+)' in parents/g)].map((m) => m[1]!);
+    const unknown = parents.filter((id) => this.listing[id] === undefined);
+    if (parents.length === 0 || unknown.length > 0) {
+      this.unexpected.push(request.url);
+      return new Response(null, { status: 500 });
+    }
+    const withParents =
+      params.get("fields")!.includes("parents") && this.options.hideParents !== true;
+    const items = parents.flatMap((id) =>
+      this.listing[id]!.map((file) => (withParents ? { ...file, parents: [id] } : file)),
+    );
+    const start = Number(params.get("pageToken") ?? "0");
+    const end = start + (this.options.pageSize ?? items.length);
+    return Response.json({
+      files: items.slice(start, end),
+      ...(end < items.length ? { nextPageToken: String(end) } : {}),
+    });
+  };
+}
+
+const tree = (listing: Listing, options?: TreeOptions): FakeGoogle =>
+  new FakeTree(listing, options);
 
 const index = async (google: FakeGoogle): Promise<Response> =>
   send(get("/api/vault/index", { cookie: await signedInCookie() }), { google });
@@ -137,6 +181,42 @@ describe("GET /api/vault/index", () => {
     });
   });
 
+  /** 100 folders, two levels deep, with a note each. */
+  const hundredFolders = (): Listing => {
+    const listing: Record<string, ReadonlyArray<{ readonly id: string }>> = {};
+    const at = (ids: ReadonlyArray<string>) => ids.map((id) => dir(id, id.toUpperCase()));
+    const top = Array.from({ length: 50 }, (_, i) => `top-${i}`);
+    listing["root-id"] = at(top);
+    for (const id of top) {
+      listing[id] = [...at([`${id}-sub`]), md(`${id}-note`, "Note.md")];
+      listing[`${id}-sub`] = [md(`${id}-deep`, "Deep.md")];
+    }
+    return listing;
+  };
+
+  it("lists_several_drive_folders_per_query_and_follows_their_pages", async () => {
+    const google = tree(hundredFolders());
+    const whole = await body(await index(google));
+    const parentOf = Object.fromEntries(
+      (whole["files"] as Array<{ id: string; parentId: string }>).map((f) => [f.id, f.parentId]),
+    );
+
+    expect(whole["folders"]).toHaveLength(100);
+    expect(whole["files"]).toHaveLength(100);
+    expect(parentOf["top-7-note"]).toBe("top-7");
+    expect(parentOf["top-7-deep"]).toBe("top-7-sub");
+    // One query for the root, then two of 25 folders for each level.
+    expect(google.calls).toHaveLength(5);
+
+    expect(await body(await index(tree(hundredFolders(), { pageSize: 7 })))).toEqual(whole);
+  });
+
+  it("asks_folder_by_folder_when_drive_does_not_name_the_parents", async () => {
+    const whole = await body(await index(tree(hundredFolders())));
+    const hidden = await index(tree(hundredFolders(), { hideParents: true }));
+    expect(await body(hidden)).toEqual(whole);
+  });
+
   it("is_safe_against_folder_cycles", async () => {
     const google = tree({
       "root-id": [dir("f-a", "A")],
@@ -156,7 +236,7 @@ describe("GET /api/vault/index", () => {
     const manyDirs = Array.from({ length: MAX_INDEX_FOLDERS + 3 }, (_, i) =>
       dir(`d-${i}`, `D${i}`),
     );
-    const listing: Record<string, ReadonlyArray<unknown>> = { "root-id": manyDirs };
+    const listing: Record<string, ReadonlyArray<{ readonly id: string }>> = { "root-id": manyDirs };
     for (let i = 0; i < MAX_INDEX_FOLDERS; i++) listing[`d-${i}`] = [];
     const folders = await body(await index(tree(listing)));
     expect(folders["folders"]).toHaveLength(MAX_INDEX_FOLDERS);

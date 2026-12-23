@@ -17,6 +17,7 @@ import {
   REFERRER_POLICY,
   SANDBOX_CSP,
 } from "../bff/src/http/app.ts";
+import { ENCODINGS, isCompressible } from "./precompress.mjs";
 
 /** Headers `web/public/_headers` applies to every static response (`/*`). */
 export const SECURITY_HEADERS = Object.freeze([
@@ -66,6 +67,9 @@ const MIME_TYPES = new Map([
   [".xml", "application/xml; charset=utf-8"],
 ]);
 
+const isCompressedCopy = (rel) =>
+  ENCODINGS.some(({ suffix }) => rel.toLowerCase().endsWith(suffix));
+
 /** Files in the dist folder that configure the host and are never served. */
 const HIDDEN_FILES = ["_headers", "_redirects"];
 
@@ -107,7 +111,22 @@ const withSecurity = (headers, pathname = "") => {
   return headers;
 };
 
-const etagFor = (stats) => `"${stats.size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`;
+const etagFor = (stats, encoding) => {
+  const version = `${stats.size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}`;
+  return encoding === undefined ? `"${version}"` : `"${version}-${encoding}"`;
+};
+
+/** Whether an `Accept-Encoding` header allows `encoding` (RFC 9110 12.5.3). */
+const acceptsEncoding = (header, encoding) => {
+  let wildcard = false;
+  for (const item of (header ?? "").toLowerCase().split(",")) {
+    const [name, ...params] = item.split(";").map((part) => part.trim());
+    const allowed = !params.some((param) => /^q=0(\.0*)?$/.test(param));
+    if (name === encoding) return allowed;
+    if (name === "*") wildcard = allowed;
+  }
+  return wildcard;
+};
 
 /** `If-None-Match` uses the weak comparison (RFC 9110 13.1.2). */
 const matchesIfNoneMatch = (header, etag) => {
@@ -145,8 +164,12 @@ const regularFileInside = async (root, rel) => {
  * Whether `file` is `<root>/_headers` or `<root>/_redirects` under any name. Compared by device
  * and inode, not by name: case folding on a case-insensitive filesystem (`/_HEADERS`,
  * `/_header%C5%BF`) or a hard link reaches the same file through a name no string check covers.
+ *
+ * A file in a subfolder with a single name cannot be one of them, so assets skip the lookup. The
+ * ids are not kept between requests: a rebuild replaces the files and may reuse their inodes.
  */
-const isHiddenFile = async (root, file) => {
+const isHiddenFile = async (root, rel, file) => {
+  if (rel.includes(sep) && file.stats.nlink === 1) return false;
   for (const name of HIDDEN_FILES) {
     let stats;
     try {
@@ -170,8 +193,28 @@ const isHiddenFile = async (root, file) => {
 export const createStaticHandler = ({ distDir }) => {
   const rootPromise = realpath(resolve(distDir));
 
-  const serveFile = (request, pathname, file) => {
-    const etag = etagFor(file.stats);
+  /** The compressed copy of `file` to send to this client, if there is one. */
+  const encodedCopy = async (request, file) => {
+    const accepted = request.headers.get("accept-encoding");
+    for (const { name, suffix } of ENCODINGS) {
+      if (!acceptsEncoding(accepted, name)) continue;
+      const path = `${file.path}${suffix}`;
+      try {
+        const stats = await lstat(path);
+        // A copy older than its original comes from an earlier build.
+        const current = stats.isFile() && stats.mtimeMs >= file.stats.mtimeMs;
+        if (current) return { path, stats, encoding: name };
+      } catch {
+        // No copy in this encoding.
+      }
+    }
+    return undefined;
+  };
+
+  const serveFile = async (request, pathname, file) => {
+    const compressible = isCompressible(file.path);
+    const sent = (compressible ? await encodedCopy(request, file) : undefined) ?? file;
+    const etag = etagFor(sent.stats, sent.encoding);
     const headers = withSecurity(
       new Headers({
         etag,
@@ -180,14 +223,16 @@ export const createStaticHandler = ({ distDir }) => {
       }),
       pathname,
     );
+    if (compressible) headers.set("vary", "Accept-Encoding");
     if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
       return new Response(null, { status: 304, headers });
     }
     headers.set("content-type", contentTypeFor(file.path));
-    headers.set("content-length", String(file.stats.size));
+    headers.set("content-length", String(sent.stats.size));
+    if (sent.encoding !== undefined) headers.set("content-encoding", sent.encoding);
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
     // Streamed from disk, never read whole into memory.
-    const body = Readable.toWeb(createReadStream(file.path));
+    const body = Readable.toWeb(createReadStream(sent.path));
     return new Response(body, { status: 200, headers });
   };
 
@@ -208,8 +253,8 @@ export const createStaticHandler = ({ distDir }) => {
     const rel = relative(root, resolve(root, `.${target}`));
     if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return plain(403, "Forbidden");
 
-    const found = await regularFileInside(root, rel);
-    const file = found !== undefined && !(await isHiddenFile(root, found)) ? found : undefined;
+    const found = isCompressedCopy(rel) ? undefined : await regularFileInside(root, rel);
+    const file = found !== undefined && !(await isHiddenFile(root, rel, found)) ? found : undefined;
     // The cache rule follows the normalised path, so `/assets/..%2fsw.js` is not `immutable`.
     if (file !== undefined) return serveFile(request, `/${rel.split(sep).join("/")}`, file);
 

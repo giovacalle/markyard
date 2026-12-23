@@ -20,9 +20,10 @@ import {
   writeCachedRoot,
   writeCachedSession,
 } from "./localCache";
+import { MAX_PARALLEL_UPLOADS } from "./syncQueue";
 import { isLocalId } from "./localIds";
 import { updateSettings } from "./settings";
-import { findNoteHeading } from "./test-editor";
+import { findNoteHeading, findNoteText } from "./test-editor";
 
 const server = setupServer();
 
@@ -312,6 +313,36 @@ describe("local-first structural vault operations (App integration)", () => {
 
     const activeEditor = screen.getByRole("region", { name: "Editor" });
     expect(await getEditorView(activeEditor)).toBe(viewBeforeDialog);
+  });
+
+  it("refreshes the open note on reconnect while the server holds the uploads back", async () => {
+    mockSignedInVault([node("doc-1", "existing.md", "markdown")]);
+    let served = { text: "before", etag: '"etag-1"' };
+    let limited = false;
+    server.use(
+      http.get("/api/files/doc-1/content", () => contentResponse(served.text, served.etag)),
+      http.put("/api/files/:id/content", () => {
+        limited = true;
+        return HttpResponse.json(
+          { code: "rate_limited", message: "Busy." },
+          { status: 429, headers: { "Retry-After": "20" } },
+        );
+      }),
+    );
+    history.replaceState(null, "", "/?file=doc-1");
+    render(<App />);
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    await findNoteText(editor, "before");
+
+    setOnline(false);
+    // More than the upload slots, so that some wait for the pause to end.
+    for (let i = 0; i <= MAX_PARALLEL_UPLOADS; i += 1) {
+      await upsertPendingWrite(`queued-${i}`, "edit", '"etag-1"', "old");
+    }
+    served = { text: "after", etag: '"etag-2"' };
+    setOnline(true);
+    await findNoteText(editor, "after");
+    await vi.waitFor(() => expect(limited).toBe(true));
   });
 
   it("remaps localId -> realId on reconnect without unmounting CodeMirror and saves the mid-flight edit", async () => {

@@ -10,18 +10,25 @@ FROM ${NODE_IMAGE} AS base
 ARG PNPM_VERSION
 RUN npm install -g pnpm@${PNPM_VERSION} && npm cache clean --force
 WORKDIR /app
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# No root package.json: with it, pnpm adds the root's own tools (Alchemy, workerd, Playwright) to every
+# filtered install.
+COPY pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY web/package.json web/
 COPY bff/package.json bff/
 COPY host-node/package.json host-node/
 
 FROM base AS build
-RUN pnpm install --frozen-lockfile
-COPY . .
+RUN pnpm install --frozen-lockfile --filter markyard-web
+COPY web web
 RUN pnpm --dir web build
+COPY host-node/precompress.mjs host-node/
+RUN node host-node/precompress.mjs web/dist
 
 FROM base AS deps
 RUN pnpm install --frozen-lockfile --prod --filter @markyard/bff --filter @markyard/host-node
+# Node loads only the compiled JavaScript: drop effect's sources and docs, type declarations and source maps.
+RUN rm -rf node_modules/.pnpm/effect@*/node_modules/effect/src node_modules/.pnpm/effect@*/node_modules/effect/ai-docs \
+  && find node_modules -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.map' \) -delete
 
 FROM ${NODE_IMAGE}
 ENV NODE_ENV=production PORT=8080 HOST=0.0.0.0
@@ -32,7 +39,7 @@ COPY --from=deps /app/host-node/node_modules host-node/node_modules
 COPY package.json ./
 COPY bff/package.json bff/
 COPY bff/src bff/src
-COPY host-node/package.json host-node/host.mjs host-node/server.mjs host-node/sqlite-d1.mjs host-node/ssrf-guard.mjs host-node/static-host.mjs host-node/
+COPY host-node/package.json host-node/host.mjs host-node/precompress.mjs host-node/server.mjs host-node/sqlite-d1.mjs host-node/ssrf-guard.mjs host-node/static-host.mjs host-node/
 COPY --from=build /app/web/dist web/dist
 # Optional state sync: set STATE_DB_FILE=/data/markyard.db and mount a volume on /data.
 RUN mkdir /data && chown node:node /data

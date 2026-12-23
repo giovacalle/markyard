@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -121,17 +121,19 @@ async function assertNoOrphanPlaywrightProcesses() {
   assert.fail(`Orphaned ms-playwright process(es) still running:\n${lastOutput}`);
 }
 
-async function withMockBrowser(run, { extraFiles } = {}) {
+/** Shared by every test; each one gets its own context, so no storage or service worker leaks. */
+let browser;
+
+async function withMockBrowser(run, { extraFiles, contextOptions } = {}) {
   const server = await startMockServer({ extraFiles });
-  let browser;
+  let context;
   try {
-    browser = await chromium.launch({ headless: true });
-    const context = await browser.newContext();
+    context = await browser.newContext(contextOptions);
     const page = await context.newPage();
     return await run({ server, page });
   } finally {
     try {
-      await browser?.close();
+      await context?.close();
     } finally {
       await server.close();
     }
@@ -167,7 +169,12 @@ function describeAxeResults(results) {
 }
 
 describe("CSP end-to-end check against the built app", () => {
+  before(async () => {
+    browser = await chromium.launch({ headless: true });
+  });
+
   after(async () => {
+    await browser?.close();
     await assertNoOrphanPlaywrightProcesses();
   });
 
@@ -302,6 +309,8 @@ describe("CSP end-to-end check against the built app", () => {
         pageErrors.push(err.message);
       });
 
+      // The editor draws only the lines near the visible area: keep the whole note in it.
+      await page.setViewportSize({ width: 1280, height: 1600 });
       await page.goto(`${server.baseUrl}/?file=${server.imagesFileId}`, {
         waitUntil: "domcontentloaded",
       });
@@ -453,6 +462,15 @@ describe("CSP end-to-end check against the built app", () => {
         assert.equal(await page.evaluate(() => navigator.onLine), false);
         await assertPluginRendered();
 
+        // The lazily loaded views open offline too (`sw.test.ts` checks that they are precached).
+        await page.getByRole("button", { name: "Tasks", exact: true }).click();
+        await page.getByRole("region", { name: "Tasks" }).waitFor({ state: "visible" });
+        await accountSection
+          .getByRole("button", { name: new RegExp(escapeRegExp(server.fixture.session.email)) })
+          .click();
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+        await settingsDialog.waitFor({ state: "visible" });
+
         const reports = await fetchCspReports(server.baseUrl);
         assert.deepEqual(
           reports,
@@ -461,6 +479,44 @@ describe("CSP end-to-end check against the built app", () => {
         );
       },
       { extraFiles },
+    );
+  });
+
+  it("returns the focus to the opener of a dialog whose chunk was slow", async () => {
+    await withMockBrowser(
+      async ({ server, page }) => {
+        let release;
+        const released = new Promise((resolveRelease) => {
+          release = resolveRelease;
+        });
+        await page.route(/\/assets\/SettingsDialog-/, async (route) => {
+          await released;
+          await route.continue();
+        });
+        await page.goto(server.baseUrl);
+
+        const account = page
+          .locator('[data-slot="sidebar-account"]')
+          .getByRole("button", { name: new RegExp(escapeRegExp(server.fixture.session.email)) });
+        await account.click();
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+        await page
+          .getByRole("dialog", { name: "Loading settings…" })
+          .waitFor({ state: "visible" });
+
+        release();
+        const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+        await settings.waitFor({ state: "visible" });
+        await settings.getByRole("button", { name: "Close" }).click();
+        await settings.waitFor({ state: "hidden" });
+        await page.waitForFunction(
+          (element) => element === document.activeElement,
+          await account.elementHandle(),
+          { timeout: 5000 },
+        );
+      },
+      // The service worker would serve the chunk from its precache, past the delay.
+      { contextOptions: { serviceWorkers: "block" } },
     );
   });
 

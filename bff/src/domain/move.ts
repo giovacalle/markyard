@@ -3,14 +3,12 @@
 // rename and is decoded by the rename rules (`decodeRenameBody`, `decodeFolderNameBody`), so
 // rename-only callers keep their exact behavior.
 
+import { isRustString } from "./text.ts";
+
 export type PatchBody =
   | { readonly kind: "rename" }
   | { readonly kind: "move"; readonly parentId: string; readonly name: string | undefined }
   | { readonly kind: "invalid" };
-
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
-const isCleanString = (u: unknown): u is string => typeof u === "string" && !LONE_SURROGATE.test(u);
 
 export const decodePatchBody = (bytes: Uint8Array): PatchBody => {
   let json: unknown;
@@ -22,7 +20,7 @@ export const decodePatchBody = (bytes: Uint8Array): PatchBody => {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return { kind: "rename" };
   const { parentId, name } = json as Record<string, unknown>;
   if (parentId === undefined || parentId === null) return { kind: "rename" };
-  if (!isCleanString(parentId)) return { kind: "invalid" };
+  if (!isRustString(parentId)) return { kind: "invalid" };
   if (name === undefined || name === null) return { kind: "move", parentId, name: undefined };
-  return isCleanString(name) ? { kind: "move", parentId, name } : { kind: "invalid" };
+  return isRustString(name) ? { kind: "move", parentId, name } : { kind: "invalid" };
 };

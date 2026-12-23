@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
@@ -66,6 +66,36 @@ describe("tree cache hooks", () => {
       String(args[0]).includes("Cannot update a component"),
     );
     expect(renderPhaseUpdates).toEqual([]);
+    queryClient.clear();
+  });
+
+  it("look at the tree once for many listings set in one go, and not for a fetch that starts", async () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["root"], root);
+    queryClient.setQueryData(childrenKey(root.id), [projects]);
+    queryClient.setQueryData(childrenKey(projects.id), [note]);
+    const { result } = renderHook(() => useNodeFolderPath(note.id), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+    expect(result.current).toBe("Projects");
+    const treeReads = vi.spyOn(queryClient, "getQueriesData");
+
+    await act(() => queryClient.invalidateQueries({ queryKey: ["folders"] }));
+    expect(treeReads).not.toHaveBeenCalled();
+
+    await act(async () => {
+      queryClient.setQueryData(childrenKey("other"), []);
+    });
+    const readsForOne = treeReads.mock.calls.length;
+    treeReads.mockClear();
+    await act(async () => {
+      for (let index = 0; index < 100; index += 1) {
+        queryClient.setQueryData(childrenKey(`folder-${index}`), []);
+      }
+    });
+    expect(treeReads).toHaveBeenCalledTimes(readsForOne);
     queryClient.clear();
   });
 });

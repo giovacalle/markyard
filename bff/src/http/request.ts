@@ -3,7 +3,7 @@
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
-import { accessTokenOf, authorized, signedIn } from "../application/auth.ts";
+import { accessTokenOf, authorized } from "../application/auth.ts";
 import type { VaultBackend } from "../application/config.ts";
 import { readAtMost } from "../application/files.ts";
 import {
@@ -17,7 +17,6 @@ import {
 } from "../application/ports.ts";
 import { requireVaultRoot } from "../application/vaultRoot.ts";
 import { MAX_FILE_BYTES, rawPathId } from "../domain/drive.ts";
-import { notImplemented, type NotImplemented } from "../domain/errors.ts";
 import { parseContentLength } from "../domain/files.ts";
 import type { AnySession } from "../domain/session.ts";
 import type { VaultCapabilities } from "../domain/vault.ts";
@@ -51,9 +50,7 @@ export const readBodyBytes = (
       return Effect.succeed(undefined);
     }
     if (request.body === null) return Effect.succeed(new Uint8Array());
-    return Effect.tryPromise(() => Effect.runPromise(readAtMost(request.body!, maxBytes))).pipe(
-      Effect.orElseSucceed(() => new Uint8Array()),
-    );
+    return readAtMost(request.body, maxBytes).pipe(Effect.orElseSucceed(() => new Uint8Array()));
   });
 
 /**
@@ -72,12 +69,9 @@ export const bodyBytes = bodyBytesOf(MAX_JSON_BODY_BYTES);
 export const cookieHeader = Effect.map(webRequest, (request) => request.headers.get("cookie"));
 
 /**
- * The access token of the signed-in session (refreshing it when needed), or the 401/502 failure
- * every signed-in route answers with. Run it before validating anything else, as Rust does.
+ * The signed-in session (refreshing its access token when needed), or the 401/502 failure every
+ * signed-in route answers with. Run it before validating anything else, as Rust does.
  */
-export const accessToken = Effect.flatMap(cookieHeader, signedIn);
-
-/** The signed-in session (refreshing its access token when needed), or its 401/502 failure. */
 export const signedInSession = Effect.flatMap(cookieHeader, authorized);
 
 /**
@@ -112,11 +106,6 @@ export const pathId = (
   suffix = "",
 ): Effect.Effect<string, never, HttpServerRequest.HttpServerRequest> =>
   Effect.map(webRequest, (request) => rawPathId(request.url, prefix, suffix) ?? "");
-
-/** The answer of a route that phase 2 has not ported yet: 501 `not_implemented`. */
-export const notPorted: Effect.Effect<never, NotImplemented> = Effect.suspend(() =>
-  Effect.fail(notImplemented()),
-);
 
 /** The configured storage backend and its capabilities, resolved without a token or I/O. */
 export const vaultBackendInfo: Effect.Effect<

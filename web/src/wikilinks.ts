@@ -201,6 +201,11 @@ export function linkTargetFor(note: VaultNote, notes: readonly VaultNote[]): str
   return ambiguous && note.path.length > 0 ? `${note.path.join("/")}/${stem}` : stem;
 }
 
+/** Whether `[[stem]]` can name a note: a wikilink has no way to escape these characters. */
+export function canNameInWikilink(stem: string): boolean {
+  return !/[#|[\]]/.test(stem);
+}
+
 /**
  * Points every link `matches` accepts at `newStem`, replacing only the note-name part of its target
  * (folder segments, `.md`, heading and alias are kept), so every other byte stays as it was.

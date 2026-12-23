@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 import {
   CSP,
@@ -12,6 +24,7 @@ import {
   REFERRER_POLICY,
   SANDBOX_CSP,
 } from "../bff/src/http/app.ts";
+import { precompress } from "./precompress.mjs";
 import {
   CACHE_IMMUTABLE,
   CACHE_REVALIDATE,
@@ -273,6 +286,13 @@ describe("static host", () => {
     }
   });
 
+  it("hides a _headers file written while the server runs", async () => {
+    // A rebuild replaces the file, so the check must not remember the old one.
+    writeFileSync(join(dir, "_headers.new"), "/*\n  X-New: yes\n");
+    renameSync(join(dir, "_headers.new"), join(dir, "_headers"));
+    assert.equal(await get("/_headers"), undefined);
+  });
+
   it("refuses traversal and symlinks", async () => {
     for (const path of ["/..%2fsecret.txt", "/assets/..%2f..%2fsecret.txt", "/%2e%2e%2fsecret.txt"]) {
       const res = await get(path, NAV);
@@ -284,5 +304,117 @@ describe("static host", () => {
     assert.equal(await get("/link.txt"), undefined);
     assert.equal(await get("/linked-dir/leak.js"), undefined);
     assert.equal(await (await get("/link.txt", NAV)).text(), INDEX);
+  });
+});
+
+describe("static host with compressed copies", () => {
+  const { parent, dir } = makeDist();
+  const handle = createStaticHandler({ distDir: dir });
+  const get = (path, acceptEncoding, headers = {}, method = "GET") =>
+    handle(
+      new Request(`http://host.test${path}`, {
+        method,
+        headers: {
+          ...FETCH,
+          ...headers,
+          ...(acceptEncoding === undefined ? {} : { "accept-encoding": acceptEncoding }),
+        },
+      }),
+    );
+  const APP = "/assets/app-Ab12Cd34.js";
+  const SOURCE = "console.log('app');\n".repeat(200);
+  const DECODE = { br: brotliDecompressSync, gzip: gunzipSync };
+
+  before(async () => {
+    writeFileSync(join(dir, APP), SOURCE);
+    writeFileSync(join(dir, "index.html"), INDEX.repeat(100));
+    writeFileSync(join(dir, "assets/photo.png"), Buffer.alloc(5000));
+    await precompress(dir);
+  });
+  after(() => rmSync(parent, { recursive: true, force: true }));
+
+  it("sends the copy the client accepts, with the headers of the original", async () => {
+    const etags = new Set();
+    for (const [accept, encoding] of [
+      ["gzip, deflate, br, zstd", "br"],
+      ["BR", "br"],
+      ["*", "br"],
+      ["gzip", "gzip"],
+      ["br;q=0, gzip;q=0.5", "gzip"],
+      ["*;q=0, gzip", "gzip"],
+      [undefined, null],
+      ["identity", null],
+      ["br;q=0, gzip; q=0.0", null],
+      ["zstd", null],
+    ]) {
+      const res = await get(APP, accept);
+      assert.equal(res.status, 200, accept);
+      assert.equal(res.headers.get("content-encoding"), encoding, accept);
+      assert.equal(res.headers.get("vary"), "Accept-Encoding", accept);
+      assert.equal(res.headers.get("content-type"), "text/javascript; charset=utf-8", accept);
+      assert.equal(res.headers.get("cache-control"), CACHE_IMMUTABLE, accept);
+      assert.equal(res.headers.get("content-security-policy"), CSP, accept);
+      const body = Buffer.from(await res.arrayBuffer());
+      assert.equal(res.headers.get("content-length"), String(body.byteLength), accept);
+      assert.equal((DECODE[encoding]?.(body) ?? body).toString(), SOURCE, accept);
+      if (encoding !== null) assert.ok(body.byteLength < SOURCE.length / 5, accept);
+      etags.add(res.headers.get("etag"));
+
+      const head = await get(APP, accept, {}, "HEAD");
+      assert.equal(head.body, null);
+      assert.deepEqual([...head.headers], [...res.headers], accept);
+    }
+    assert.equal(etags.size, 3, "one ETag per encoding");
+  });
+
+  it("compresses the app shell for a navigation", async () => {
+    const res = await get("/some/route", "br", NAV);
+    assert.equal(res.headers.get("content-encoding"), "br");
+    assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(
+      brotliDecompressSync(Buffer.from(await res.arrayBuffer())).toString(),
+      INDEX.repeat(100),
+    );
+  });
+
+  it("answers 304 only for the ETag of the same encoding", async () => {
+    const etag = (await get(APP, "br")).headers.get("etag");
+    const same = await get(APP, "br", { "if-none-match": etag });
+    assert.equal(same.status, 304);
+    assert.equal(same.headers.get("etag"), etag);
+    assert.equal(same.headers.get("vary"), "Accept-Encoding");
+    assert.equal((await get(APP, "gzip", { "if-none-match": etag })).status, 200);
+    assert.equal((await get(APP, undefined, { "if-none-match": etag })).status, 200);
+  });
+
+  it("sends small and binary files as they are", async () => {
+    const small = await get("/icons/icon.svg", "br");
+    assert.equal(small.headers.get("content-encoding"), null);
+    assert.equal(small.headers.get("vary"), "Accept-Encoding");
+    const binary = await get("/assets/photo.png", "br");
+    assert.equal(binary.headers.get("content-encoding"), null);
+    assert.equal(binary.headers.get("vary"), null);
+  });
+
+  it("sends the original when it is newer than its copies", async () => {
+    const path = "/assets/rebuilt-Ab12Cd34.js";
+    writeFileSync(join(dir, path), SOURCE);
+    await precompress(dir);
+    assert.equal((await get(path, "br")).headers.get("content-encoding"), "br");
+    writeFileSync(join(dir, path), "console.log('new');");
+    utimesSync(join(dir, path), new Date(), new Date(Date.now() + 1000));
+    const res = await get(path, "br");
+    assert.equal(res.headers.get("content-encoding"), null);
+    assert.equal(await res.text(), "console.log('new');");
+  });
+
+  it("never serves a copy, or a hidden file, under its own name", async () => {
+    assert.ok(existsSync(join(dir, `${APP}.br`)) && existsSync(join(dir, `${APP}.gz`)));
+    for (const path of [`${APP}.br`, `${APP}.gz`, `${APP}.BR`, "/index.html.gz"]) {
+      assert.equal(await get(path, "br"), undefined, path);
+    }
+    writeFileSync(join(dir, "_headers"), "/*\n  X-Long: yes\n".repeat(200));
+    await precompress(dir);
+    for (const path of ["/_headers", "/_headers.br"]) assert.equal(await get(path, "br"), undefined);
   });
 });

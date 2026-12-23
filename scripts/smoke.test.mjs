@@ -10,6 +10,7 @@ import { gzipSync } from "node:zlib";
 
 import { createMockServer, loadFixture } from "./mock-api.mjs";
 import { testEnv } from "../bff/test/support/harness.ts";
+import { precompress } from "../host-node/precompress.mjs";
 import { startServer } from "../host-node/server.mjs";
 import {
   INITIAL_GZIP_BUDGET_BYTES,
@@ -186,7 +187,7 @@ describe("smoke runner", () => {
       join(hostDist, "plugin-sandbox/index.html"),
       '<!doctype html><html><body><div id="plugin-root"></div><script src="/assets/plugin-sandbox-deadbeef.js"></script></body></html>',
     );
-    writeFileSync(join(hostDist, "assets/app-1.js"), "console.log(1)");
+    writeFileSync(join(hostDist, "assets/app-1.js"), "console.log(1);\n".repeat(200));
     writeFileSync(join(hostDist, "assets/plugin-sandbox-deadbeef.js"), "console.log('sandbox')");
     writeFileSync(join(hostDist, "_headers"), "/*\n  X-Test: 1\n");
     const server = await startServer({
@@ -195,11 +196,19 @@ describe("smoke runner", () => {
     });
     const capture = makeMemoryOut();
     try {
-      await runHostMatrix(server.url.replace(/\/$/, ""), { out: capture.out });
+      const url = server.url.replace(/\/$/, "");
+      await assert.rejects(runHostMatrix(url, { out: makeMemoryOut().out, compressed: true }));
+      await runHostMatrix(url, { out: capture.out });
       assert.match(capture.text(), /ok payload-budget/);
+      assert.doesNotMatch(capture.text(), /compression/);
       assert.match(capture.text(), /ok sandbox/);
       assert.match(capture.text(), /ok traversal/);
       assert.doesNotMatch(capture.text(), /FAIL/);
+
+      await precompress(hostDist);
+      const compressed = makeMemoryOut();
+      await runHostMatrix(url, { out: compressed.out, compressed: true });
+      assert.match(compressed.text(), /ok compression/);
     } finally {
       await server.close(true);
     }

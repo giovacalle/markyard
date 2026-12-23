@@ -567,7 +567,22 @@ describe("Info Drawer attachments", () => {
     ].join("\n");
     const patched: { id: string; tags: string[] }[] = [];
     let currentTags = ["Coastal"];
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root-id",
+          folders: [
+            { id: "att-folder", name: "_attachments", parentId: "root-id", modifiedTime: MODIFIED },
+          ],
+          files: [],
+          images: [
+            { id: "img-1", name: "beach.png", parentId: "att-folder", modifiedTime: MODIFIED },
+          ],
+          truncated: false,
+        }),
+      ),
       http.get("/api/attachments/img-1", () =>
         HttpResponse.json({
           id: "img-1",
@@ -622,6 +637,11 @@ describe("Info Drawer attachments", () => {
         tags: ["Coastal", "Summer", "Sunset"],
       }),
     );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy Markdown" }));
+    expect(await within(dialog).findByText("Copied Markdown.")).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith("![beach.png](/_attachments/beach.png)");
+    Reflect.deleteProperty(navigator, "clipboard");
   });
 
   it("shows attachment filenames from a configured nested Attachments folder path", async () => {
