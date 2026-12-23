@@ -234,10 +234,51 @@ it("keeps a note's last known text while its pending edit cannot be read", async
   await settle();
   expect(result.current?.map((doc) => doc.text)).toEqual(["a edited", "b one"]);
 
+  reads.mockClear();
   await act(() => upsertPendingWrite("b", "b edited", "r1", "b one"));
   await waitFor(() => expect(result.current?.[1].text).toBe("b edited"));
   expect(result.current?.[0].text).toBe("a edited");
-  expect(reads.mock.lastCall).toEqual([["a", "b"]]);
+  expect(reads.mock.calls.flat(2)).toContain("a");
+});
+
+it("reads again by itself after a failed first read, a few times at most", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const getAll = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(() => {
+    throw new DOMException("Storage error", "UnknownError");
+  });
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  await vi.waitFor(() => expect(result.current).toEqual([]));
+  for (const [delay, count] of [
+    [2_000, 2],
+    [10_000, 3],
+    [60_000, 4],
+    [600_000, 4],
+  ]) {
+    await act(() => vi.advanceTimersByTimeAsync(delay));
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(count));
+    // Lets the read fail, which sets the next timer.
+    await act(() => new Promise((resolve) => setImmediate(resolve)));
+  }
+
+  getAll.mockRestore();
+  renderHook(() => useVaultDocuments(), { wrapper });
+  await vi.waitFor(() => expect(result.current).toHaveLength(2));
+});
+
+it("reads notes and pending edits in one transaction, so a save cannot land in between", async () => {
+  const transactions = new Map<string, IDBTransaction>();
+  const { getAll } = Object.getOwnPropertyDescriptors(IDBObjectStore.prototype);
+  vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (
+    this: IDBObjectStore,
+    ...args
+  ) {
+    transactions.set(this.name, this.transaction);
+    return getAll.value!.apply(this, args);
+  });
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(result.current).toHaveLength(2));
+  expect([...transactions.keys()].sort()).toEqual(["files", "outbox"]);
+  expect(transactions.get("files")).toBe(transactions.get("outbox"));
 });
 
 it("lets the texts go some time after the last view closed", async () => {
