@@ -334,6 +334,18 @@ export const streamOf = (bytes: Uint8Array, chunkSize = 64 * 1024): ReadableStre
   });
 };
 
+/** A stream that delivers `bytes`, then fails like a dropped connection. */
+export const droppedAfter = (bytes: Uint8Array): ReadableStream<Uint8Array> => {
+  let sent = false;
+  return new ReadableStream({
+    pull(controller) {
+      if (sent) return controller.error(new TypeError("terminated"));
+      sent = true;
+      controller.enqueue(bytes);
+    },
+  });
+};
+
 // ---------------------------------------------------------------------------
 // Reading responses
 // ---------------------------------------------------------------------------

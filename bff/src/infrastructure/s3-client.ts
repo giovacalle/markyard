@@ -330,10 +330,14 @@ const discard = (response: Response): void => {
   void response.body?.cancel().catch(() => undefined);
 };
 
-const readBoundedText = (response: Response, maxBytes: number): Effect.Effect<string | undefined> =>
+const readBoundedText = (
+  response: Response,
+  maxBytes: number,
+): Effect.Effect<string | undefined, UpstreamError> =>
   response.body === null
     ? Effect.succeed("")
     : readAtMost(response.body, maxBytes).pipe(
+        Effect.mapError(s3Unreachable),
         Effect.map((bytes) =>
           bytes === undefined ? undefined : new TextDecoder("utf-8").decode(bytes),
         ),
