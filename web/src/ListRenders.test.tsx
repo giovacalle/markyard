@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { useLayoutEffect } from "react";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
@@ -165,6 +166,38 @@ it("checks a drop against the folders as they are when it lands", () => {
   expect(onDropMove).not.toHaveBeenCalled();
 });
 
+it("accepts a drop on a folder listed since the drag started", async () => {
+  const onDropMove = vi.fn();
+  const a = node("a", "a.md", "markdown");
+  const { queryClient } = renderTree({ "root-id": [a] }, { onDropMove });
+  const dataTransfer = { setData: vi.fn(), effectAllowed: "", dropEffect: "" };
+  fireEvent.dragStart(label("a.md"), { dataTransfer });
+  act(() => {
+    queryClient.setQueryData(childrenKey("root-id"), [a, node("new", "New", "folder")]);
+  });
+  await screen.findByText("New");
+  // A dragover that is not cancelled refuses the drop.
+  expect(fireEvent.dragOver(label("New"), { dataTransfer })).toBe(false);
+  fireEvent.drop(label("New"), { dataTransfer });
+  expect(onDropMove).toHaveBeenCalledWith(a, "new");
+});
+
+it.each(["a.md", "Folder"])("closes %s's ⋯ menu when a long press opens a row's", async (name) => {
+  renderTree({
+    "root-id": [
+      node("f", "Folder", "folder"),
+      node("a", "a.md", "markdown"),
+      node("b", "b.md", "markdown"),
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: `Actions for ${name}` }));
+  await screen.findByRole("menu", { name: `Actions for ${name}` });
+
+  fireEvent.contextMenu(label("b.md"));
+  await screen.findByRole("menu", { name: "Actions for b.md" });
+  await waitFor(() => expect(screen.getAllByRole("menu")).toHaveLength(1));
+});
+
 it("hides a nested attachments folder once a rename above it completes its path", async () => {
   updateSettings({ attachmentsFolder: "assets/shared/images", showAttachmentsFolder: false });
   const { queryClient } = renderTree({
@@ -182,6 +215,12 @@ it("hides a nested attachments folder once a rename above it completes its path"
   await screen.findByText("assets");
   expect(screen.getByText("n.md")).toBeInTheDocument();
   expect(screen.queryByText("images")).not.toBeInTheDocument();
+
+  // The folder between them is renamed: no root-level row changes.
+  act(() => {
+    queryClient.setQueryData(childrenKey("top"), [node("mid", "other", "folder")]);
+  });
+  expect(await screen.findByText("images")).toBeInTheDocument();
 });
 
 async function openPalette() {
@@ -221,6 +260,7 @@ it("lists 50 notes of a tag and says how many more there are", async () => {
 
   fireEvent.change(input, { target: { value: "tag:work" } });
   await within(palette).findByText(/10 more, keep typing/);
+  expect(within(palette).getByText("10 more results not shown.")).toHaveRole("status");
   expect(within(palette).getAllByRole("option", { name: /note-\d+\.md/ })).toHaveLength(50);
 
   fireEvent.change(input, { target: { value: "tag:workshop" } });
@@ -266,6 +306,25 @@ it("renders only the attachment cards whose selection changes", async () => {
   vi.mocked(attachmentPreviewUrl).mockClear();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "png" } });
   expect(drawn().filter((id) => id !== "c")).toEqual([]);
+});
+
+it("follows a theme that changed between a plugin block's render and its subscription", () => {
+  const Block = () => <output>{usePluginTheme().mode}</output>;
+  const Darken = () => {
+    useLayoutEffect(() => document.documentElement.classList.add("dark"), []);
+    return null;
+  };
+  try {
+    render(
+      <>
+        <Darken />
+        <Block />
+      </>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("dark");
+  } finally {
+    document.documentElement.classList.remove("dark");
+  }
 });
 
 it("watches the theme once for every plugin block, until the last one unmounts", async () => {

@@ -894,7 +894,7 @@ export function portableImageMarkdown(
 ): string {
   const target = index === undefined ? undefined : prepareIndex(index).byId.get(image.id);
   if (target !== undefined) {
-    const path = encodePathForRef(relativeReference(null, target.segments));
+    const path = encodePathForRef(`/${target.segments.join("/")}`);
     const markdown = formatImageReference(image.name, path);
     const [written] = findImageReferences(markdown);
     if (written !== undefined) {

@@ -15,11 +15,13 @@ import {
   memo,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { fetchChildren, type DriveNode } from "../api";
 import { readCachedFolder, writeCachedFolder } from "../localCache";
@@ -36,6 +38,7 @@ import {
   knownAncestorIds,
   knownFolders,
   relativePath,
+  subscribeToTree,
 } from "../treeCache";
 import { useFocusRefetch } from "../driveChanges";
 import { vaultIndexQueryOptions } from "../useAttachmentRefs";
@@ -62,17 +65,23 @@ export function sortNodes(nodes: DriveNode[], descending = false): DriveNode[] {
 function useHiddenFolderId(rootFolderId: string): string | null {
   const queryClient = useQueryClient();
   const { attachmentsFolder, showAttachmentsFolder } = useSettings();
-  return showAttachmentsFolder
-    ? null
-    : resolveAttachmentsFolderId(queryClient, rootFolderId, attachmentsFolder);
+  const subscribe = useCallback(
+    (onChange: () => void) => subscribeToTree(queryClient, onChange),
+    [queryClient],
+  );
+  // Any listing on the folder's path can change which folder it is.
+  return useSyncExternalStore(subscribe, () =>
+    showAttachmentsFolder
+      ? null
+      : resolveAttachmentsFolderId(queryClient, rootFolderId, attachmentsFolder),
+  );
 }
 
 /** The rows of a listing: no files the tree cannot open, nor a hidden attachments folder. */
 function useVisibleNodes(
   nodes: DriveNode[] | undefined,
-  rootFolderId: string,
+  hiddenId: string | null,
 ): DriveNode[] | undefined {
-  const hiddenId = useHiddenFolderId(rootFolderId);
   return useMemo(
     () => nodes?.filter((node) => node.kind !== "other" && node.id !== hiddenId),
     [nodes, hiddenId],
@@ -151,7 +160,7 @@ interface TreeContextValue {
   onMove?: (node: DriveNode) => void;
   drag: TreeDrag | null;
   /** The menu last opened with a right-click, closed when another one opens. */
-  contextMenu: RefObject<MenuController<HTMLElement> | null>;
+  openMenu: RefObject<MenuController<HTMLElement> | null>;
 }
 
 /** Drag-and-drop moves inside the tree. */
@@ -297,7 +306,7 @@ function RootFolderContent({
   revealRequest?: number;
 }) {
   const { data, error, refetch } = useChildren(folderId);
-  const visible = useVisibleNodes(data, folderId);
+  const visible = useVisibleNodes(data, useHiddenFolderId(folderId));
 
   if (visible === undefined) {
     if (error) {
@@ -414,7 +423,7 @@ function RootTree({
     showRowHint(name, text);
   });
   useEffect(() => () => window.clearTimeout(nameTipTimer.current), []);
-  const contextMenu = useRef<MenuController<HTMLElement> | null>(null);
+  const openMenu = useRef<MenuController<HTMLElement> | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   // The dragged row, with the folder it sits in and the folders known when the drag started.
@@ -452,6 +461,10 @@ function RootTree({
       },
       active: () => dragged.current !== null,
       over: (folderId) => {
+        // A folder listed since the drag started.
+        if (folderId !== rootFolderId && dragged.current?.folders.has(folderId) === false) {
+          dragged.current.folders = knownFolders(queryClient);
+        }
         const allowed = canDrop(folderId);
         setDropTargetId(allowed ? folderId : null);
         return allowed;
@@ -706,7 +719,7 @@ function RootTree({
       onDeleteFile: deleteFile,
       onMove: move,
       drag,
-      contextMenu,
+      openMenu,
     }),
     [
       rootFolderId,
@@ -831,12 +844,20 @@ const Row = memo(function Row({
     onDeleteFile,
     onMove,
     drag,
-    contextMenu,
+    openMenu,
   } = useTreeContext();
   // A right-click can open the row's menu with focus on the first item, as the ⋯ button does. Its
   // payload is the row it opened from, where focus returns on close; the ⋯ button opens it without
   // one.
   const [menu] = useState(() => createMenuController<HTMLElement>());
+  // At most one row's menu is open. A long press on another row sends no click, so the open menu does
+  // not see it as a press outside.
+  const closeOtherMenu = () => {
+    if (openMenu.current !== menu) {
+      openMenu.current?.close();
+      openMenu.current = menu;
+    }
+  };
   /** Pointer handlers that show `text` in the tree's tooltip while the mouse rests on an element. */
   const rowHint = (text: string) => ({
     onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {
@@ -873,10 +894,7 @@ const Row = memo(function Row({
         // a right-click focuses it too, so the tree's tab stop follows.
         const row = event.currentTarget;
         row.focus({ preventScroll: true });
-        if (contextMenu.current !== menu) {
-          contextMenu.current?.close();
-          contextMenu.current = menu;
-        }
+        closeOtherMenu();
         void menu.open({
           focus: "first",
           payload: row,
@@ -970,6 +988,7 @@ const Row = memo(function Row({
               folder={node}
               triggerHint={rowHint("Folder actions")}
               controller={menu}
+              onOpen={closeOtherMenu}
               finalFocus={() => menu.getPayload() ?? null}
               onCreateNote={onCreateInFolder}
               onCreateSubfolder={onCreateSubfolder}
@@ -984,6 +1003,7 @@ const Row = memo(function Row({
               file={node}
               triggerHint={rowHint("More actions")}
               controller={menu}
+              onOpen={closeOtherMenu}
               finalFocus={() => menu.getPayload() ?? null}
               onMove={onMove}
               onDelete={onDeleteFile}
@@ -1002,9 +1022,9 @@ const Row = memo(function Row({
 });
 
 const FolderChildren = memo(function FolderChildren({ folderId }: { folderId: string }) {
-  const { controller, rootFolderId } = useTreeContext();
+  const { controller, hiddenFolderId } = useTreeContext();
   const { data, error, refetch } = useChildren(folderId);
-  const visible = useVisibleNodes(data, rootFolderId);
+  const visible = useVisibleNodes(data, hiddenFolderId);
 
   if (visible === undefined) {
     if (error) {

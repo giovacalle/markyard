@@ -1426,6 +1426,14 @@ export function CommandPalette({
               placeholder="Search notes, content, tag:, > commands, # headings…"
               className="min-w-0 flex-1 border-0 bg-transparent text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 dark:placeholder:text-neutral-500"
             />
+            <span role="status" className="sr-only">
+              {sections
+                .filter((section) => section.items.length > shownPerSection)
+                .map(
+                  (section) => `${section.items.length - shownPerSection} more results not shown.`,
+                )
+                .join(" ")}
+            </span>
             {searchingDrive && (
               <span
                 className="shrink-0 text-[11px] text-neutral-400 dark:text-neutral-500"
