@@ -1151,12 +1151,26 @@ export function clearVaultCache(): Promise<void> {
   }, undefined);
 }
 
-/** Empties the local note cache, and deletes the attachment images cached on this device. */
-export function clearLocalCache(): Promise<void> {
+/** The part of `clearLocalCache` that is not in IndexedDB: what this page and `localStorage` hold. */
+function clearOutsideDatabase(): void {
   localCacheGeneration += 1;
   forgetUnstoredChanges();
   setCustomCssMarker(false);
   clearCloudStateStamp();
+}
+
+/** `clearLocalCache`, without creating the database for a test that never used it. */
+export async function resetLocalCacheForTests(): Promise<void> {
+  if ((await indexedDB.databases()).length > 0) {
+    await clearLocalCache();
+  } else {
+    clearOutsideDatabase();
+  }
+}
+
+/** Empties the local note cache, and deletes the attachment images cached on this device. */
+export function clearLocalCache(): Promise<void> {
+  clearOutsideDatabase();
   void clearCachedImages();
   return safe(async (db) => {
     await db.transaction("rw", [db.meta, db.folders, db.files, db.outbox, db.ops], async () => {

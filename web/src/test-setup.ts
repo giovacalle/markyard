@@ -4,7 +4,7 @@ import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach } from "vite-plus/test";
 import { resetCustomCssForTests } from "./customCss";
 import { resetUserPluginsForTests } from "./userPlugins";
-import { clearLocalCache } from "./localCache";
+import { resetLocalCacheForTests } from "./localCache";
 import { resetLockedNotes } from "./lockedNotes";
 import { resetSettings } from "./settings";
 import { resetViewPrefs } from "./viewPrefs";
@@ -112,8 +112,14 @@ beforeEach(() => {
   }
 });
 
+// Taken here because a test can leave fake timers installed.
+const realSetTimeout = globalThis.setTimeout;
+
 afterEach(async () => {
   cleanup();
+  // Lets the zero-delay timers of this test run before the next one starts: after a drop, for
+  // example, the Kanban board swallows clicks until such a timer fires.
+  await new Promise((resolve) => realSetTimeout(resolve, 0));
   resetCustomCssForTests();
   resetUserPluginsForTests();
   localStorage.clear();
@@ -122,5 +128,5 @@ afterEach(async () => {
   resetSettings();
   document.documentElement.classList.remove("dark");
   document.documentElement.removeAttribute("data-layout");
-  await clearLocalCache();
+  await resetLocalCacheForTests();
 });
