@@ -37,30 +37,33 @@ export function vaultIndexQueryOptions(opsQueue: OpsQueue | null) {
   });
 }
 
+/** Browsers refuse a clipboard write that comes too long after the click. */
+const COPY_PATH_WAIT_MS = 1000;
+
 /**
- * Copies an image's Markdown with its vault path. Call `loadPath` when the copy button appears:
- * browsers refuse clipboard writes that come too long after the click, so the vault index should
- * already be there. It is fetched only when the cached one does not know the image.
+ * Copies an image's Markdown with its vault path. Call `loadPath` when the copy button appears, so
+ * that a recent vault index is there on click: an older one may hold a path the image no longer
+ * has. When the index takes too long, the copy uses the image's URL instead.
  */
 export function useCopyImageMarkdown() {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
 
-  const loadPath = useCallback(
-    async (imageId: string): Promise<VaultIndex | undefined> => {
-      const cached = queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
-      if (cached?.images?.some((entry) => entry.id === imageId) || !onlineManager.isOnline()) {
-        return cached;
-      }
+  const loadPath = useCallback(async (): Promise<VaultIndex | undefined> => {
+    if (onlineManager.isOnline()) {
       await queryClient.prefetchQuery(vaultIndexQueryOptions(opsQueue));
-      return queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
-    },
-    [queryClient, opsQueue],
-  );
+    }
+    return queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+  }, [queryClient, opsQueue]);
 
   const copyMarkdown = useCallback(
     async (image: { id: string; name: string; url: string }): Promise<void> => {
-      const index = await loadPath(image.id);
+      let timer: number | undefined;
+      const timeout = new Promise<undefined>((resolve) => {
+        timer = window.setTimeout(() => resolve(undefined), COPY_PATH_WAIT_MS);
+      });
+      const index = await Promise.race([loadPath(), timeout]);
+      window.clearTimeout(timer);
       await navigator.clipboard.writeText(portableImageMarkdown(image, index));
     },
     [loadPath],

@@ -116,7 +116,7 @@ function CopyMenu({
     <Menu
       onOpenChange={(open) => {
         if (open) {
-          void loadPath(attachment.id);
+          void loadPath();
         }
       }}
     >

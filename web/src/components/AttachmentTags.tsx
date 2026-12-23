@@ -142,6 +142,9 @@ function confirmedTagsOf(queryClient: QueryClient): Map<string, string[]> {
   return byId;
 }
 
+/** Clients whose image list must be fetched again once no tag save is in flight. */
+const staleLists = new WeakSet<QueryClient>();
+
 /**
  * Persists an attachment's `appProperties` tags to Drive serially per image (`scope`), with
  * synchronous item-level optimistic updates and rollback that never clobber concurrent edits.
@@ -160,8 +163,14 @@ export function useUpdateAttachmentTags(attachmentId: string) {
         confirmed.set(id, previousTags);
       }
       void queryClient.cancelQueries({ queryKey: attachmentDetailQueryKey(id) });
+      // A list read before this save would hide its tags, and the next edit would drop them.
+      if (queryClient.isFetching({ queryKey: ATTACHMENTS_QUERY_KEY }) > 0) {
+        staleLists.add(queryClient);
+        void queryClient.cancelQueries({ queryKey: ATTACHMENTS_QUERY_KEY });
+      }
     },
     onError: (_error, { id, previousTags }) => {
+      staleLists.add(queryClient);
       // Only roll back if no newer tag save for this image is queued behind us.
       if (queryClient.isMutating({ mutationKey: attachmentTagsMutationKey(id) }) > 1) {
         return;
@@ -178,12 +187,16 @@ export function useUpdateAttachmentTags(attachmentId: string) {
       applyTagsToCache(queryClient, updated.id, { tags: updated.tags ?? [], item: updated });
     },
     onSettled: (_data, error, { id }) => {
-      if (queryClient.isMutating({ mutationKey: attachmentTagsMutationKey(id) }) > 1) {
-        return;
+      if (queryClient.isMutating({ mutationKey: attachmentTagsMutationKey(id) }) <= 1) {
+        confirmedTagsOf(queryClient).delete(id);
+        if (error !== null) {
+          void queryClient.invalidateQueries({ queryKey: attachmentDetailQueryKey(id) });
+        }
       }
-      confirmedTagsOf(queryClient).delete(id);
-      if (error !== null) {
-        void queryClient.invalidateQueries({ queryKey: attachmentDetailQueryKey(id) });
+      if (
+        queryClient.isMutating({ mutationKey: ATTACHMENT_TAGS_MUTATION_KEY }) <= 1 &&
+        staleLists.delete(queryClient)
+      ) {
         void queryClient.invalidateQueries({ queryKey: ATTACHMENTS_QUERY_KEY });
       }
     },
@@ -564,8 +577,8 @@ export function AttachmentInfoDialog({
 
   const { loadPath, copyMarkdown } = useCopyImageMarkdown();
   useEffect(() => {
-    void loadPath(attachmentId);
-  }, [loadPath, attachmentId]);
+    void loadPath();
+  }, [loadPath]);
 
   const capabilities = useCapabilities();
   const item = query.data ?? cachedItem;

@@ -1,5 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { delay, HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
@@ -15,6 +23,8 @@ import { startOfMonth, todayDate } from "@ui-sdk/core/date";
 import { AttachmentsPanel, formatBytes } from "./components/AttachmentsView";
 import { dayRangeLabel } from "./components/UploadDateFilter";
 import { portableImageMarkdown } from "./attachmentResolver";
+import { VAULT_INDEX_KEY } from "./treeCache";
+import { useCopyImageMarkdown } from "./useAttachmentRefs";
 import { resetSettings, updateSettings } from "./settings";
 import type { VaultDocument } from "./vaultDocuments";
 
@@ -427,6 +437,83 @@ describe("AttachmentsPanel", () => {
     expect(shown?.tags ?? []).toEqual(stored);
   });
 
+  /** Answers each tag save by hand, and each list request made from now on. */
+  function holdRequests() {
+    const saves: { id: string; tags: string[]; answer: (ok: boolean) => void }[] = [];
+    const lists: (() => void)[] = [];
+    server.use(
+      http.get("/api/attachments", async () => {
+        await new Promise<void>((resolve) => lists.push(resolve));
+        return HttpResponse.json({ folderId: "att-folder", attachments: ATTACHMENTS });
+      }),
+      http.patch("/api/attachments/:id/tags", async ({ params, request }) => {
+        const id = String(params.id);
+        const { tags } = (await request.json()) as { tags: string[] };
+        const ok = await new Promise<boolean>((answer) => saves.push({ id, tags, answer }));
+        return ok
+          ? HttpResponse.json({ ...ATTACHMENTS.find((entry) => entry.id === id), tags })
+          : HttpResponse.json({ code: "internal", message: "Failed" }, { status: 500 });
+      }),
+    );
+    return { saves, lists };
+  }
+
+  function addTag(name: string, tag: string) {
+    const details = screen.getByRole("button", { name: `Details for ${name}` });
+    if (details.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(details);
+    }
+    const input = screen.getByRole("textbox", { name: "Add image tag" });
+    fireEvent.change(input, { target: { value: tag } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  }
+
+  const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+  it("keeps a tag added again after a failure when the list was being read", async () => {
+    renderPanel();
+    await screen.findByRole("list", { name: "Attachment list" });
+    const { saves, lists } = holdRequests();
+    addTag("orphan.png", "One");
+    await waitFor(() => expect(saves).toHaveLength(1));
+    saves[0].answer(false);
+    await waitFor(() => expect(lists).toHaveLength(1));
+    addTag("orphan.png", "One");
+    await waitFor(() => expect(saves).toHaveLength(2));
+    lists[0]();
+    await settle();
+    addTag("orphan.png", "Two");
+    saves[1].answer(true);
+    await waitFor(() => expect(saves).toHaveLength(3));
+    expect(saves[2].tags).toEqual(["One", "Two"]);
+    saves[2].answer(true);
+    // The read that was given up is done again once every save is over.
+    await waitFor(() => expect(lists).toHaveLength(2));
+    lists[1]();
+  });
+
+  it("keeps the tags of an image being saved when another image's save fails", async () => {
+    renderPanel();
+    await screen.findByRole("list", { name: "Attachment list" });
+    const { saves, lists } = holdRequests();
+    addTag("orphan.png", "One");
+    await waitFor(() => expect(saves).toHaveLength(1));
+    addTag("diagram.png", "Other");
+    await waitFor(() => expect(saves).toHaveLength(2));
+    saves[1].answer(false);
+    await settle();
+    lists.forEach((answer) => answer());
+    await settle();
+    addTag("orphan.png", "Two");
+    saves[0].answer(true);
+    await waitFor(() => expect(saves).toHaveLength(3));
+    expect(saves[2]).toMatchObject({ id: "img-b", tags: ["One", "Two"] });
+    expect(lists).toHaveLength(0);
+    saves[2].answer(true);
+    await waitFor(() => expect(lists).toHaveLength(1));
+    lists[0]();
+  });
+
   it("fetches the list again after a failed tag save", async () => {
     const { listUrls } = renderPanel();
     await screen.findByRole("list", { name: "Attachment list" });
@@ -805,6 +892,54 @@ describe("attachment helpers", () => {
     expect(formatBytes(25 * 1024 * 1024)).toBe("25 MB");
   });
 
+  describe("useCopyImageMarkdown", () => {
+    const image = { id: "img-b", name: "orphan.png", url: "/api/files/img-b/blob" };
+    const indexWith = (name: string) => ({
+      rootId: "root",
+      folders: [],
+      files: [],
+      images: [{ id: "img-b", name, parentId: "root", modifiedTime: "2026-11-01T10:00:00.000Z" }],
+      truncated: false,
+    });
+
+    /** Copies with a cached index that predates a rename, and returns the copied text. */
+    async function copyWithOldIndex(answer: () => Promise<Response>) {
+      server.use(http.get("/api/vault/index", answer));
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const client = new QueryClient();
+      client.setQueryData(VAULT_INDEX_KEY, indexWith("before-rename.png"), { updatedAt: 1 });
+      const { result } = renderHook(() => useCopyImageMarkdown(), {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      });
+      try {
+        await result.current.copyMarkdown(image);
+        return writeText.mock.calls[0]?.[0] as string;
+      } finally {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+
+    it("reads the vault again when the cached index is old", async () => {
+      expect(await copyWithOldIndex(async () => HttpResponse.json(indexWith("orphan.png")))).toBe(
+        "![orphan.png](/orphan.png)",
+      );
+    });
+
+    it("copies the file URL when the vault takes too long", async () => {
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      const copied = await copyWithOldIndex(async () => {
+        await held;
+        return HttpResponse.json(indexWith("orphan.png"));
+      });
+      answer();
+      expect(copied).toBe("![orphan.png](/api/files/img-b/blob)");
+    });
+  });
+
   describe("portableImageMarkdown", () => {
     const t = "2026-11-01T10:00:00.000Z";
     const image = (id: string, name: string) => ({ id, name, url: `/api/files/${id}/blob` });
@@ -828,6 +963,15 @@ describe("attachment helpers", () => {
       expect(portableImageMarkdown(image("y", "50% off #1?.png"), index)).toBe(
         "![50% off #1?.png](</_attachments/50%25 off %231%3F.png>)",
       );
+    });
+
+    it("keeps the file URL when the name breaks the Markdown of the path", () => {
+      for (const name of ["a`b.png", "a\nb.png"]) {
+        const broken = { id: "z", name, parentId: "att", modifiedTime: t };
+        expect(portableImageMarkdown(image("z", name), { ...index, images: [broken] })).toContain(
+          "](/api/files/z/blob)",
+        );
+      }
     });
 
     it("keeps the file URL when the path is unknown or leads to another image", () => {
