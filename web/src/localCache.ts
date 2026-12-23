@@ -303,6 +303,8 @@ class MarkyardDB extends Dexie {
           }
         });
     });
+    // `updatedAt` is indexed so the stamps can be read without the notes' text.
+    this.version(5).stores({ files: "fileId, updatedAt" });
   }
 }
 
@@ -491,8 +493,8 @@ export function removeCachedVaultIndexImage(id: string): Promise<void> {
 export function readCachedFileStamps(): Promise<Map<string, number>> {
   return safe(async (db) => {
     const stamps = new Map<string, number>();
-    await db.files.each((row) => {
-      stamps.set(row.fileId, row.updatedAt);
+    await db.files.orderBy("updatedAt").eachKey((updatedAt, { primaryKey }) => {
+      stamps.set(primaryKey, updatedAt as number);
     });
     return stamps;
   }, new Map());
@@ -574,6 +576,14 @@ export function writeCachedRoot(root: DriveNode): Promise<void> {
 
 export function readAllCachedFolders(): Promise<CachedFolder[]> {
   return safe((db) => db.folders.toArray(), []);
+}
+
+export function readCachedFolder(folderId: string): Promise<CachedFolder | undefined> {
+  return safe((db) => db.folders.get(folderId), undefined);
+}
+
+export function readCachedFolderIds(): Promise<string[]> {
+  return safe((db) => db.folders.toCollection().primaryKeys(), []);
 }
 
 export function readAllCachedFiles(): Promise<CachedFile[]> {

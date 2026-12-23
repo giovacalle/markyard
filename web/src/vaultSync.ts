@@ -12,9 +12,9 @@ import {
 } from "./api";
 import {
   CACHE_STALE_TIMESTAMP,
-  readAllCachedFolders,
   readAllPendingWrites,
   readCachedFileStamps,
+  readCachedFolderIds,
   readVaultState,
   writeCachedFolders,
   writeCachedRemoteFile,
@@ -399,7 +399,7 @@ export class VaultSync {
   /** Seeds listings not loaded yet, marked stale so an opened folder still revalidates. */
   private async seedFolders(index: VaultIndex): Promise<void> {
     const listings = listingsFromIndex(index);
-    const stored = new Set((await readAllCachedFolders()).map((folder) => folder.folderId));
+    const stored = new Set(await readCachedFolderIds());
     const toStore: { folderId: string; nodes: DriveNode[] }[] = [];
     for (const [folderId, rawNodes] of listings) {
       if (this.opsHooks?.isPendingDeleted?.(folderId) === true) {
