@@ -274,14 +274,14 @@ export const getRevisionMeta = (
   );
 
 /** Pages of `revisions.list` followed at most, so a runaway history cannot pin the Worker. */
-export const MAX_REVISION_PAGES = 20;
+export const MAX_REVISION_PAGES = 5;
 
 const REVISION_FIELDS =
   "nextPageToken,revisions(id,modifiedTime,size,lastModifyingUser(displayName,emailAddress),keepForever)";
 
 /**
  * v3 `revisions.list` of a file, following `nextPageToken` for up to `MAX_REVISION_PAGES` pages
- * of 50 (Drive lists oldest first, so the newest revisions are on the last pages).
+ * of 1,000, the API maximum (Drive lists oldest first, so the newest revisions are on the last pages).
  */
 export const listRevisions = (
   accessToken: string,
@@ -294,7 +294,7 @@ export const listRevisions = (
     for (let page = 0; page < MAX_REVISION_PAGES; page++) {
       const fields: Array<[string, string]> = [
         ["fields", REVISION_FIELDS],
-        ["pageSize", "50"],
+        ["pageSize", "1000"],
       ];
       if (pageToken !== undefined) fields.push(["pageToken", pageToken]);
       const query = new URLSearchParams(fields).toString();
@@ -566,7 +566,7 @@ export const listChanges = (
       ["pageToken", pageToken],
       ["includeRemoved", "true"],
       ["spaces", "drive"],
-      ["pageSize", "100"],
+      ["pageSize", "1000"],
       [
         "fields",
         "nextPageToken,newStartPageToken,changes(fileId,removed,time,file(id,name,mimeType,modifiedTime,trashed,parents))",

@@ -148,7 +148,7 @@ describe("GET /api/changes", () => {
     expect(url.searchParams.get("pageToken")).toBe("100");
     expect(url.searchParams.get("includeRemoved")).toBe("true");
     expect(url.searchParams.get("spaces")).toBe("drive");
-    expect(url.searchParams.get("pageSize")).toBe("100");
+    expect(url.searchParams.get("pageSize")).toBe("1000");
     expect(url.searchParams.get("fields")).toBe(
       "nextPageToken,newStartPageToken,changes(fileId,removed,time,file(id,name,mimeType,modifiedTime,trashed,parents))",
     );
