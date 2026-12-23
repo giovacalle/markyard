@@ -1794,33 +1794,16 @@ describe("Settings backend-aware wording", () => {
 });
 
 describe("export attachment tags (#119)", () => {
-  it("shows the export action when backend is drive or omitted and hides it on s3", () => {
-    for (const backend of [undefined, "drive"] as const) {
-      const { unmount } = render(
-        <SettingsDialog
-          open
-          onClose={vi.fn()}
-          vaultName="Notes"
-          onChangeVault={vi.fn()}
-          theme="system"
-          onThemeChange={vi.fn()}
-          cloudSync={false}
-          vaultPinned={false}
-          onPinVaultChange={vi.fn()}
-          pendingSyncCount={0}
-          onClearCache={vi.fn(async () => {})}
-          backend={backend}
-        />,
-      );
-      const dialog = screen.getByRole("dialog", { name: "Settings" });
-      showSection(dialog, "Vault");
-      expect(within(dialog).getByRole("button", { name: "Export tags" })).toBeInTheDocument();
-      unmount();
-    }
-
-    const s3Dialog = renderSettings({ backend: "s3" });
-    showSection(s3Dialog, "Vault");
-    expect(within(s3Dialog).queryByRole("button", { name: "Export tags" })).toBeNull();
+  it.each([
+    [undefined, true],
+    ["drive", true],
+    ["s3", false],
+  ] as const)("on backend %s, shows the export action: %s", (backend, shown) => {
+    const dialog = renderSettings({ backend });
+    showSection(dialog, "Vault");
+    expect(within(dialog).queryAllByRole("button", { name: "Export tags" })).toHaveLength(
+      shown ? 1 : 0,
+    );
   });
 
   it("POSTs to /api/attachments/export-tags with the configured folder and reports the result", async () => {

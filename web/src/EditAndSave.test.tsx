@@ -6,7 +6,6 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { clearLocalCache } from "./localCache";
 import { setNoteLocked } from "./lockedNotes";
 import { resetViewPrefs, VIEW_PREFS_STORAGE_KEY } from "./viewPrefs";
 import {
@@ -432,62 +431,56 @@ describe("edit and save", () => {
     expect(tags).toEqual(['"etag-1"', '"etag-2"']);
   });
 
-  it("preserves CRLF on inserted newlines, round-trips LF, and normalizes mixed endings to the first separator", async () => {
-    const cases = [
-      {
-        id: "crlf-doc",
-        initial: "first\r\nsecond\r\n",
-        action: (view: EditorView) => {
-          view.dispatch({ selection: { anchor: "first".length } });
-          insertNewline(view);
-        },
-        expected: "first\r\n\r\nsecond\r\n",
+  it.each([
+    {
+      id: "crlf-doc",
+      initial: "first\r\nsecond\r\n",
+      action: (view: EditorView) => {
+        view.dispatch({ selection: { anchor: "first".length } });
+        insertNewline(view);
       },
-      {
-        id: "lf-doc",
-        initial: "first\nsecond\n",
-        action: (view: EditorView) => {
-          view.dispatch({ selection: { anchor: "first".length } });
-          insertNewline(view);
-        },
-        expected: "first\n\nsecond\n",
+      expected: "first\r\n\r\nsecond\r\n",
+    },
+    {
+      id: "lf-doc",
+      initial: "first\nsecond\n",
+      action: (view: EditorView) => {
+        view.dispatch({ selection: { anchor: "first".length } });
+        insertNewline(view);
       },
-      {
-        id: "mixed-doc",
-        initial: "a\r\nb\nc\r\n",
-        action: (view: EditorView) => {
-          const from = view.state.doc.toString().indexOf("c");
-          view.dispatch({ changes: { from, to: from + 1, insert: "d" } });
-        },
-        expected: "a\r\nb\r\nd\r\n",
+      expected: "first\n\nsecond\n",
+    },
+    {
+      id: "mixed-doc",
+      initial: "a\r\nb\nc\r\n",
+      action: (view: EditorView) => {
+        const from = view.state.doc.toString().indexOf("c");
+        view.dispatch({ changes: { from, to: from + 1, insert: "d" } });
       },
-    ];
+      expected: "a\r\nb\r\nd\r\n",
+    },
+  ])("saves the line endings of $id", async (c) => {
+    history.replaceState(null, "", `/?file=${c.id}`);
+    signedInWithRoot([node(c.id, `${c.id}.md`, "markdown")]);
+    const bodies: number[][] = [];
+    server.use(
+      http.get("/api/files/:id/content", () => contentResponse(c.initial, '"etag-1"')),
+      http.put("/api/files/:id/content", async ({ request }) => {
+        bodies.push(Array.from(new Uint8Array(await request.arrayBuffer())));
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
 
-    for (const c of cases) {
-      history.replaceState(null, "", `/?file=${c.id}`);
-      signedInWithRoot([node(c.id, `${c.id}.md`, "markdown")]);
-      const bodies: number[][] = [];
-      server.use(
-        http.get("/api/files/:id/content", () => contentResponse(c.initial, '"etag-1"')),
-        http.put("/api/files/:id/content", async ({ request }) => {
-          bodies.push(Array.from(new Uint8Array(await request.arrayBuffer())));
-          return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
-        }),
-      );
+    render(<App />);
+    const editor = await enterEditor();
+    const view = await waitForNoteView(editor);
 
-      const { unmount } = render(<App />);
-      const editor = await enterEditor();
-      const view = await waitForNoteView(editor);
-
-      act(() => {
-        c.action(view);
-      });
-      pressSave();
-      expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-      expect(bodies).toEqual([utf8Bytes(c.expected)]);
-      unmount();
-      server.resetHandlers();
-    }
+    act(() => {
+      c.action(view);
+    });
+    pressSave();
+    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
+    expect(bodies).toEqual([utf8Bytes(c.expected)]);
   });
 
   it("a refused save (412) shows the conflict notice; Reload asks first, then replaces the editor text and tag", async () => {
@@ -729,118 +722,102 @@ describe("edit and save", () => {
     }
   });
 
-  it("keeps editor text and allows retry on network, rate limit, and backend save errors", async () => {
-    const cases = [
-      {
-        label: "network",
-        fail: () => HttpResponse.error(),
-        message:
-          "Unable to reach the server. Your changes are saved locally and will sync when online.",
-      },
-      {
-        label: "rate limit",
-        fail: () =>
-          HttpResponse.json(
-            { code: "rate_limited", message: "Busy" },
-            { status: 429, headers: { "Retry-After": "5" } },
-          ),
-        message: "Google Drive is busy. Your changes are saved locally and will sync when retried.",
-      },
-      {
-        label: "backend",
-        fail: () => HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 502 }),
-        message: "Unable to sync to Drive. Your changes are saved locally.",
-      },
-    ];
+  it.each([
+    {
+      label: "network",
+      fail: () => HttpResponse.error(),
+      message:
+        "Unable to reach the server. Your changes are saved locally and will sync when online.",
+    },
+    {
+      label: "rate limit",
+      fail: () =>
+        HttpResponse.json(
+          { code: "rate_limited", message: "Busy" },
+          { status: 429, headers: { "Retry-After": "5" } },
+        ),
+      message: "Google Drive is busy. Your changes are saved locally and will sync when retried.",
+    },
+    {
+      label: "backend",
+      fail: () => HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 502 }),
+      message: "Unable to sync to Drive. Your changes are saved locally.",
+    },
+  ])("keeps editor text and allows retry on a $label save error", async (c) => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+    let putCalls = 0;
+    server.use(
+      http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
+      http.put("/api/files/:id/content", () => {
+        putCalls += 1;
+        return putCalls === 1
+          ? c.fail()
+          : new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
+    );
 
-    for (const c of cases) {
-      history.replaceState(null, "", "/?file=doc-id");
-      signedInWithRoot();
-      let putCalls = 0;
-      server.use(
-        http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
-        http.put("/api/files/:id/content", () => {
-          putCalls += 1;
-          return putCalls === 1
-            ? c.fail()
-            : new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
-        }),
-      );
+    render(<App />);
+    const editor = await enterEditor();
+    await vi.waitFor(async () => {
+      expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
+    });
+    const view = await waitForNoteView(editor);
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: "start".length, insert: `edited-${c.label}` } });
+    });
 
-      const { unmount } = render(<App />);
-      const editor = await enterEditor();
-      await vi.waitFor(async () => {
-        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
-      });
-      const view = await waitForNoteView(editor);
-      act(() => {
-        view.dispatch({ changes: { from: 0, to: "start".length, insert: `edited-${c.label}` } });
-      });
+    pressSave();
+    expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
+    expect(view.state.doc.toString()).toBe(`edited-${c.label}`);
 
-      pressSave();
-      expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
-      expect(view.state.doc.toString()).toBe(`edited-${c.label}`);
+    const retry = within(editor).getByRole("button", { name: "Retry" });
+    retry.focus();
+    fireEvent.click(retry);
 
-      const retry = within(editor).getByRole("button", { name: "Retry" });
-      retry.focus();
-      fireEvent.click(retry);
-
-      expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-      expect(screen.getByRole("region", { name: "Editor" })).toBeInTheDocument();
-      expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
-      expect(document.activeElement).not.toBe(document.body);
-      expect(putCalls).toBe(2);
-
-      unmount();
-      await clearLocalCache();
-      server.resetHandlers();
-    }
+    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Editor" })).toBeInTheDocument();
+    expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(putCalls).toBe(2);
   });
 
-  it("shows non-retryable save errors for 404 and 413 while keeping editor text", async () => {
-    const cases = [
-      {
-        status: 404,
-        code: "not_found",
-        message:
-          "This note could not be found. It may have been deleted. Your changes are not saved.",
-      },
-      {
-        status: 413,
-        code: "too_large",
-        message: "This note is larger than 10 MB and cannot be saved.",
-      },
-    ];
+  it.each([
+    {
+      status: 404,
+      code: "not_found",
+      message:
+        "This note could not be found. It may have been deleted. Your changes are not saved.",
+    },
+    {
+      status: 413,
+      code: "too_large",
+      message: "This note is larger than 10 MB and cannot be saved.",
+    },
+  ])("shows a $status save error without a retry and keeps the editor text", async (c) => {
+    history.replaceState(null, "", "/?file=doc-id");
+    signedInWithRoot();
+    server.use(
+      http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
+      http.put("/api/files/:id/content", () =>
+        HttpResponse.json({ code: c.code, message: "err" }, { status: c.status }),
+      ),
+    );
 
-    for (const c of cases) {
-      history.replaceState(null, "", "/?file=doc-id");
-      signedInWithRoot();
-      server.use(
-        http.get("/api/files/:id/content", () => contentResponse("start", '"etag-1"')),
-        http.put("/api/files/:id/content", () =>
-          HttpResponse.json({ code: c.code, message: "err" }, { status: c.status }),
-        ),
-      );
+    render(<App />);
+    const editor = await enterEditor();
+    await vi.waitFor(async () => {
+      expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
+    });
+    const view = await waitForNoteView(editor);
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: "start".length, insert: "kept text" } });
+    });
 
-      const { unmount } = render(<App />);
-      const editor = await enterEditor();
-      await vi.waitFor(async () => {
-        expect((await waitForNoteView(editor)).state.doc.toString()).toBe("start");
-      });
-      const view = await waitForNoteView(editor);
-      act(() => {
-        view.dispatch({ changes: { from: 0, to: "start".length, insert: "kept text" } });
-      });
-
-      pressSave();
-      expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
-      expect(within(editor).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-      expect(view.state.doc.toString()).toBe("kept text");
-
-      unmount();
-      await clearLocalCache();
-      server.resetHandlers();
-    }
+    pressSave();
+    expect(await within(editor).findByRole("alert")).toHaveTextContent(c.message);
+    expect(within(editor).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(view.state.doc.toString()).toBe("kept text");
   });
 
   it("allows editing and saving again after a 413 too_large error once the draft is shortened", async () => {
