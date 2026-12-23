@@ -199,7 +199,7 @@ describe("AttachmentsPanel", () => {
     expect(within(info).getByRole("heading", { name: "diagram.png" })).toBeInTheDocument();
     expect(within(info).getByRole("img", { name: "diagram.png" })).toHaveAttribute(
       "src",
-      "/api/files/img-a/thumb?size=800",
+      "/api/files/img-a/thumb?size=640",
     );
     expect(within(info).getByRole("link")).toHaveAttribute("href", "/api/files/img-a/blob");
     expect(within(info).getByText("2.0 KB")).toBeInTheDocument();

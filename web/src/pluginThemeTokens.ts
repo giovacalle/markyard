@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { subscribeCustomCss } from "./customCss";
 import {
   MAX_THEME_TOKEN_VALUE_LENGTH,
@@ -161,32 +161,53 @@ export function pluginThemesEqual(a: PluginTheme, b: PluginTheme): boolean {
   return true;
 }
 
-/** Reactively tracks the active plugin theme mode and custom-property values. */
-export function usePluginTheme(): PluginTheme {
-  const [theme, setTheme] = useState<PluginTheme>(() => readPluginTheme());
+// One observer and one CSS subscription for every plugin block, only while a block is mounted.
+const themeListeners = new Set<() => void>();
+let currentTheme: PluginTheme | null = null;
+let stopWatchingTheme: (() => void) | null = null;
 
-  useEffect(() => {
-    if (typeof document === "undefined") {
-      return;
+function syncTheme(): void {
+  const next = readPluginTheme();
+  if (currentTheme === null || !pluginThemesEqual(currentTheme, next)) {
+    currentTheme = next;
+    for (const listener of themeListeners) {
+      listener();
     }
-    const sync = () => {
-      const next = readPluginTheme(document);
-      setTheme((prev) => (pluginThemesEqual(prev, next) ? prev : next));
-    };
-    sync();
+  }
+}
 
-    const observer = new MutationObserver(sync);
+function subscribeTheme(listener: () => void): () => void {
+  themeListeners.add(listener);
+  if (stopWatchingTheme === null) {
+    const observer = new MutationObserver(syncTheme);
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["class", "style"],
     });
-    const unsubscribeCss = subscribeCustomCss(sync);
-
-    return () => {
+    const unsubscribeCss = subscribeCustomCss(syncTheme);
+    stopWatchingTheme = () => {
       observer.disconnect();
       unsubscribeCss();
     };
-  }, []);
+    // The theme may have changed between the first render and this subscription.
+    syncTheme();
+  }
+  return () => {
+    themeListeners.delete(listener);
+    if (themeListeners.size === 0) {
+      stopWatchingTheme?.();
+      stopWatchingTheme = null;
+      currentTheme = null;
+    }
+  };
+}
 
-  return theme;
+function getTheme(): PluginTheme {
+  currentTheme ??= readPluginTheme();
+  return currentTheme;
+}
+
+/** Reactively tracks the active plugin theme mode and custom-property values. */
+export function usePluginTheme(): PluginTheme {
+  return useSyncExternalStore(subscribeTheme, getTheme);
 }

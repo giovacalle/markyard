@@ -53,8 +53,6 @@ export function FileActionsPopover({
   file,
   controller,
   finalFocus,
-  open: controlledOpen,
-  onOpenChange,
   onMove,
   onDelete,
   getPath,
@@ -65,8 +63,6 @@ export function FileActionsPopover({
   controller?: MenuController<HTMLElement>;
   /** Where focus goes on close; the ⋯ button by default. */
   finalFocus?: MenuFinalFocus;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
   onMove?: (file: DriveNode) => void;
   onDelete?: (file: DriveNode) => void;
   /** Root-relative path for "Copy path"; the row is hidden without it. */
@@ -74,9 +70,7 @@ export function FileActionsPopover({
   /** Pointer handlers that show the ⋯ button's hover hint, such as the file tree's shared tooltip. */
   triggerHint?: TriggerHint;
 }) {
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const setOpen = onOpenChange ?? setUncontrolledOpen;
+  const [open, setOpen] = useState(false);
 
   return (
     <Menu controller={controller} open={open} onOpenChange={(next) => setOpen(next)}>

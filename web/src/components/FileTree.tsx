@@ -12,9 +12,12 @@ import { createMenuController, type MenuController } from "@ui-sdk/react/menu";
 import { createTooltipController, Tooltip, TooltipContent } from "@ui-sdk/react/tooltip";
 import {
   createContext,
+  memo,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -23,6 +26,7 @@ import { readAllCachedFolders, writeCachedFolder } from "../localCache";
 import { isLocalId } from "../localIds";
 import { type OpsQueue, useOptionalOpsQueue } from "../opsQueue";
 import { useSettings } from "../settings";
+import { useStableCallback } from "../useStableCallback";
 import { useViewPrefs } from "../viewPrefs";
 import {
   ancestorIdsFromPath,
@@ -53,8 +57,25 @@ export function sortNodes(nodes: DriveNode[], descending = false): DriveNode[] {
   return [...nodes].sort((a, b) => direction * byName.compare(a.name, b.name));
 }
 
-function visibleNodes(nodes: DriveNode[]): DriveNode[] {
-  return nodes.filter((node) => node.kind !== "other");
+/** The attachments folder when it is hidden, as far as the loaded folders tell. */
+function useHiddenFolderId(rootFolderId: string): string | null {
+  const queryClient = useQueryClient();
+  const { attachmentsFolder, showAttachmentsFolder } = useSettings();
+  return showAttachmentsFolder
+    ? null
+    : resolveAttachmentsFolderId(queryClient, rootFolderId, attachmentsFolder);
+}
+
+/** The rows of a listing: no files the tree cannot open, nor a hidden attachments folder. */
+function useVisibleNodes(
+  nodes: DriveNode[] | undefined,
+  rootFolderId: string,
+): DriveNode[] | undefined {
+  const hiddenId = useHiddenFolderId(rootFolderId);
+  return useMemo(
+    () => nodes?.filter((node) => node.kind !== "other" && node.id !== hiddenId),
+    [nodes, hiddenId],
+  );
 }
 
 function duplicateNames(nodes: DriveNode[]): Set<string> {
@@ -110,17 +131,17 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+/** What every row reads. It never changes with the pointer, so rows do not render for it. */
 interface TreeContextValue {
   rootFolderId: string;
-  opened: Set<string>;
+  /** Here so that open folders render again when it changes, as after a rename above it. */
+  hiddenFolderId: string | null;
   controller: TreeController;
   /** Shows a row's full name in the tree's one tooltip, after a hover delay, when the name is cut off. */
   showNameTip: (name: HTMLElement, text: string) => void;
   /** Shows a hint for a row's badge or menu button in the tree's one tooltip, after a hover delay. */
   showRowHint: (anchor: HTMLElement, text: string) => void;
   hideNameTip: () => void;
-  openMenuId: string | null;
-  setOpenMenuId: (id: string | null) => void;
   onCreateInFolder?: (folder: DriveNode) => void;
   onCreateSubfolder?: (folder: DriveNode) => void;
   onRenameFolder?: (folder: DriveNode) => void;
@@ -128,24 +149,47 @@ interface TreeContextValue {
   onDeleteFile?: (file: DriveNode) => void;
   onMove?: (node: DriveNode) => void;
   drag: TreeDrag | null;
-  /** The row briefly highlighted after an explicit reveal. */
-  flashId: string | null;
+  /** The menu last opened with a right-click, closed when another one opens. */
+  contextMenu: RefObject<MenuController<HTMLElement> | null>;
 }
 
 /** Drag-and-drop moves inside the tree. */
 interface TreeDrag {
-  /** The row being dragged, with the folder it sits in. */
-  dragging: { node: DriveNode; parentId: string } | null;
-  dropTargetId: string | null;
   start: (node: DriveNode, parentId: string) => void;
-  /** Whether the dragged row may land in `folderId`. */
-  canDrop: (folderId: string) => boolean;
-  setDropTarget: (folderId: string | null) => void;
-  drop: (folderId: string) => void;
+  /** Whether a row is being dragged. */
+  active: () => boolean;
+  /** Marks `folderId` as the drop target and returns true when the dragged row may land there. */
+  over: (folderId: string) => boolean;
+  leave: (folderId: string) => void;
+  /** Moves the dragged row into `folderId`, or returns false when it may not land there. */
+  drop: (folderId: string) => boolean;
   end: () => void;
 }
 
+/** What marks single rows. Only `Nodes` reads it, and hands each row its own flags. */
+interface TreeMarks {
+  opened: ReadonlySet<string>;
+  draggingId: string | null;
+  dropTargetId: string | null;
+  /** The row briefly highlighted after an explicit reveal. */
+  flashId: string | null;
+}
+
 const TreeContext = createContext<TreeContextValue | null>(null);
+const TreeMarksContext = createContext<TreeMarks>({
+  opened: new Set(),
+  draggingId: null,
+  dropTargetId: null,
+  flashId: null,
+});
+
+/** `useStableCallback` for a callback that may be missing. */
+function useOptionalCallback<Args extends unknown[]>(
+  callback: ((...args: Args) => void) | undefined,
+): ((...args: Args) => void) | undefined {
+  const stable = useStableCallback((...args: Args) => callback?.(...args));
+  return callback === undefined ? undefined : stable;
+}
 
 function useTreeContext(): TreeContextValue {
   const value = useContext(TreeContext);
@@ -251,11 +295,10 @@ function RootFolderContent({
   revealPath?: readonly string[];
   revealRequest?: number;
 }) {
-  const queryClient = useQueryClient();
-  const { attachmentsFolder, showAttachmentsFolder } = useSettings();
   const { data, error, refetch } = useChildren(folderId);
+  const visible = useVisibleNodes(data, folderId);
 
-  if (data === undefined) {
+  if (visible === undefined) {
     if (error) {
       return (
         <div className="px-2 py-1.5 text-sm">
@@ -279,13 +322,6 @@ function RootFolderContent({
     );
   }
 
-  const hiddenAttachmentsFolderId = showAttachmentsFolder
-    ? null
-    : resolveAttachmentsFolderId(queryClient, folderId, attachmentsFolder);
-  const visible =
-    hiddenAttachmentsFolderId === null
-      ? visibleNodes(data)
-      : visibleNodes(data).filter((node) => node.id !== hiddenAttachmentsFolderId);
   if (visible.length === 0) {
     return (
       <p className="px-2 py-1.5 text-sm text-neutral-500 dark:text-neutral-400">
@@ -351,69 +387,92 @@ function RootTree({
   const opsQueue = useOptionalOpsQueue();
   const [expanded, setExpanded] = useState<string[]>(() => readExpandedFolders(rootFolderId));
   const [opened, setOpened] = useState<Set<string>>(() => new Set(expanded));
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [controller] = useState(() => createTreeController());
   // One visual-only tooltip for the whole tree: rows already carry their
   // names, and their badges and menu buttons their own text or `aria-label`,
   // so none of them are tooltip triggers and rows get no ARIA from it.
   const [nameTip] = useState(() => createTooltipController<string>());
   const nameTipTimer = useRef<number | undefined>(undefined);
-  const hideNameTip = () => {
+  const hideNameTip = useStableCallback(() => {
     window.clearTimeout(nameTipTimer.current);
     nameTip.close();
-  };
-  const showRowHint = (anchor: HTMLElement, text: string) => {
+  });
+  const showRowHint = useStableCallback((anchor: HTMLElement, text: string) => {
     window.clearTimeout(nameTipTimer.current);
     // Moving along the rows with the tooltip open retargets it at once.
     nameTipTimer.current = window.setTimeout(
       () => void nameTip.open({ payload: text, anchor }),
       nameTip.isOpen() ? 0 : NAME_TIP_DELAY_MS,
     );
-  };
-  const showNameTip = (name: HTMLElement, text: string) => {
+  });
+  const showNameTip = useStableCallback((name: HTMLElement, text: string) => {
     if (name.scrollWidth <= name.clientWidth) {
       hideNameTip();
       return;
     }
     showRowHint(name, text);
-  };
+  });
   useEffect(() => () => window.clearTimeout(nameTipTimer.current), []);
-  const [dragging, setDragging] = useState<{ node: DriveNode; parentId: string } | null>(null);
+  const contextMenu = useRef<MenuController<HTMLElement> | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
-  const drag: TreeDrag | null =
-    onDropMove === undefined
-      ? null
-      : {
-          dragging,
-          dropTargetId,
-          start: (node, parentId) => setDragging({ node, parentId }),
-          canDrop: (folderId) =>
-            dragging !== null &&
-            canMoveInto(
-              knownFolders(queryClient),
-              rootFolderId,
-              {
-                id: dragging.node.id,
-                kind: dragging.node.kind,
-                parentId: dragging.parentId,
-              },
-              folderId,
-            ),
-          setDropTarget: (folderId) =>
-            setDropTargetId((prev) => (prev === folderId ? prev : folderId)),
-          drop: (folderId) => {
-            const item = dragging;
-            setDragging(null);
-            setDropTargetId(null);
-            if (item !== null) {
-              onDropMove(item.node, folderId);
-            }
-          },
-          end: () => {
-            setDragging(null);
-            setDropTargetId(null);
-          },
-        };
+  // The dragged row, with the folder it sits in and the folders known when the drag started.
+  const dragged = useRef<{
+    node: DriveNode;
+    parentId: string;
+    folders: ReturnType<typeof knownFolders>;
+  } | null>(null);
+  const dropMove = useOptionalCallback(onDropMove);
+  const drag = useMemo((): TreeDrag | null => {
+    if (dropMove === undefined) {
+      return null;
+    }
+    const canDrop = (folderId: string) => {
+      const item = dragged.current;
+      return (
+        item !== null &&
+        canMoveInto(
+          item.folders,
+          rootFolderId,
+          { id: item.node.id, kind: item.node.kind, parentId: item.parentId },
+          folderId,
+        )
+      );
+    };
+    const end = () => {
+      dragged.current = null;
+      setDraggingId(null);
+      setDropTargetId(null);
+    };
+    return {
+      start: (node, parentId) => {
+        dragged.current = { node, parentId, folders: knownFolders(queryClient) };
+        setDraggingId(node.id);
+      },
+      active: () => dragged.current !== null,
+      over: (folderId) => {
+        const allowed = canDrop(folderId);
+        setDropTargetId(allowed ? folderId : null);
+        return allowed;
+      },
+      leave: (folderId) => setDropTargetId((current) => (current === folderId ? null : current)),
+      drop: (folderId) => {
+        const item = dragged.current;
+        if (item === null) {
+          return false;
+        }
+        // Folders may have changed since the drag started.
+        item.folders = knownFolders(queryClient);
+        if (!canDrop(folderId)) {
+          return false;
+        }
+        end();
+        dropMove(item.node, folderId);
+        return true;
+      },
+      end,
+    };
+  }, [dropMove, queryClient, rootFolderId]);
 
   const expandedRef = useRef(expanded);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -593,23 +652,29 @@ function RootTree({
     return () => window.clearTimeout(timer);
   }, [flashId]);
 
-  const handleCreateInFolder = onCreateInFolder
-    ? (folder: DriveNode) => {
-        if (!expanded.includes(folder.id)) {
-          handleExpandedChange([...expanded, folder.id]);
-        }
+  const expandFolder = (folder: DriveNode) => {
+    if (!expanded.includes(folder.id)) {
+      handleExpandedChange([...expanded, folder.id]);
+    }
+  };
+  const createInFolder = useOptionalCallback(
+    onCreateInFolder &&
+      ((folder: DriveNode) => {
+        expandFolder(folder);
         onCreateInFolder(folder);
-      }
-    : undefined;
-
-  const handleCreateSubfolder = onCreateSubfolder
-    ? (folder: DriveNode) => {
-        if (!expanded.includes(folder.id)) {
-          handleExpandedChange([...expanded, folder.id]);
-        }
+      }),
+  );
+  const createSubfolder = useOptionalCallback(
+    onCreateSubfolder &&
+      ((folder: DriveNode) => {
+        expandFolder(folder);
         onCreateSubfolder(folder);
-      }
-    : undefined;
+      }),
+  );
+  const renameFolder = useOptionalCallback(onRenameFolder);
+  const deleteFolder = useOptionalCallback(onDeleteFolder);
+  const deleteFile = useOptionalCallback(onDeleteFile);
+  const move = useOptionalCallback(onMove);
 
   const handleAction = (value: string) => {
     for (const [, list] of queryClient.getQueriesData<DriveNode[]>({ queryKey: ["folders"] })) {
@@ -624,49 +689,64 @@ function RootTree({
     }
   };
 
+  const hiddenFolderId = useHiddenFolderId(rootFolderId);
+  const context = useMemo(
+    (): TreeContextValue => ({
+      rootFolderId,
+      hiddenFolderId,
+      controller,
+      showNameTip,
+      showRowHint,
+      hideNameTip,
+      onCreateInFolder: createInFolder,
+      onCreateSubfolder: createSubfolder,
+      onRenameFolder: renameFolder,
+      onDeleteFolder: deleteFolder,
+      onDeleteFile: deleteFile,
+      onMove: move,
+      drag,
+      contextMenu,
+    }),
+    [
+      rootFolderId,
+      hiddenFolderId,
+      controller,
+      showNameTip,
+      showRowHint,
+      hideNameTip,
+      createInFolder,
+      createSubfolder,
+      renameFolder,
+      deleteFolder,
+      deleteFile,
+      move,
+      drag,
+    ],
+  );
+  const marks = useMemo(
+    (): TreeMarks => ({ opened, draggingId, dropTargetId, flashId }),
+    [opened, draggingId, dropTargetId, flashId],
+  );
+
   return (
-    <TreeContext
-      value={{
-        rootFolderId,
-        opened,
-        controller,
-        showNameTip,
-        showRowHint,
-        hideNameTip,
-        openMenuId,
-        setOpenMenuId,
-        onCreateInFolder: handleCreateInFolder,
-        onCreateSubfolder: handleCreateSubfolder,
-        onRenameFolder,
-        onDeleteFolder,
-        onDeleteFile,
-        onMove,
-        drag,
-        flashId,
-      }}
-    >
+    <TreeContext value={context}>
       <div
         ref={containerRef}
-        data-drop-target={drag?.dropTargetId === rootFolderId ? "true" : undefined}
+        data-drop-target={dropTargetId === rootFolderId ? "true" : undefined}
         onDragOver={(event) => {
-          if (drag?.dragging && drag.canDrop(rootFolderId)) {
+          if (drag?.active() && drag.over(rootFolderId)) {
             event.preventDefault();
             event.dataTransfer.dropEffect = "move";
-            drag.setDropTarget(rootFolderId);
           }
         }}
         onDragLeave={(event) => {
-          if (
-            drag?.dropTargetId === rootFolderId &&
-            !event.currentTarget.contains(event.relatedTarget as Node | null)
-          ) {
-            drag.setDropTarget(null);
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            drag?.leave(rootFolderId);
           }
         }}
         onDrop={(event) => {
-          if (drag?.dragging && drag.canDrop(rootFolderId)) {
+          if (drag?.drop(rootFolderId)) {
             event.preventDefault();
-            drag.drop(rootFolderId);
           }
         }}
         className="rounded-md data-[drop-target]:bg-blue-50 data-[drop-target]:outline-2 data-[drop-target]:outline-blue-400 dark:data-[drop-target]:bg-blue-950/40"
@@ -680,7 +760,9 @@ function RootTree({
           onAction={handleAction}
           className="space-y-0.5 text-sm"
         >
-          <Nodes nodes={nodes} parentId={rootFolderId} />
+          <TreeMarksContext value={marks}>
+            <Nodes nodes={nodes} parentId={rootFolderId} />
+          </TreeMarksContext>
         </Tree>
         <Tooltip controller={nameTip}>
           <TooltipContent<string> side="right" className={TOOLTIP_CONTENT_CLASS}>
@@ -693,15 +775,54 @@ function RootTree({
 }
 
 function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
+  const { opened, draggingId, dropTargetId, flashId } = useContext(TreeMarksContext);
+  const { treeSortDesc } = useViewPrefs();
+  const sorted = useMemo(() => sortNodes(nodes, treeSortDesc), [nodes, treeSortDesc]);
+  const duplicates = useMemo(() => duplicateNames(nodes), [nodes]);
+  return (
+    <>
+      {sorted.map((node) => (
+        <Row
+          key={node.id}
+          node={node}
+          parentId={parentId}
+          duplicateName={duplicates.has(node.name)}
+          opened={opened.has(node.id)}
+          dragging={draggingId === node.id}
+          dropTarget={dropTargetId === node.id}
+          flash={flashId === node.id}
+        />
+      ))}
+    </>
+  );
+}
+
+/** One row and, once its folder was opened, the rows below it. */
+const Row = memo(function Row({
+  node,
+  parentId,
+  duplicateName,
+  opened,
+  dragging,
+  dropTarget,
+  flash,
+}: {
+  node: DriveNode;
+  parentId: string;
+  /** Another row of the same folder has this name. */
+  duplicateName: boolean;
+  /** Whether this folder was ever expanded, so its rows stay mounted. */
+  opened: boolean;
+  dragging: boolean;
+  dropTarget: boolean;
+  flash: boolean;
+}) {
   const queryClient = useQueryClient();
   const {
     rootFolderId,
-    opened,
     showNameTip,
     showRowHint,
     hideNameTip,
-    openMenuId,
-    setOpenMenuId,
     onCreateInFolder,
     onCreateSubfolder,
     onRenameFolder,
@@ -709,10 +830,12 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
     onDeleteFile,
     onMove,
     drag,
-    flashId,
+    contextMenu,
   } = useTreeContext();
-  const { treeSortDesc } = useViewPrefs();
-  const duplicates = duplicateNames(nodes);
+  // A right-click can open the row's menu with focus on the first item, as the ⋯ button does. Its
+  // payload is the row it opened from, where focus returns on close; the ⋯ button opens it without
+  // one.
+  const [menu] = useState(() => createMenuController<HTMLElement>());
   /** Pointer handlers that show `text` in the tree's tooltip while the mouse rests on an element. */
   const rowHint = (text: string) => ({
     onPointerEnter: (event: ReactPointerEvent<HTMLElement>) => {
@@ -723,192 +846,166 @@ function Nodes({ nodes, parentId }: { nodes: DriveNode[]; parentId: string }) {
     onPointerLeave: hideNameTip,
     onPointerDown: hideNameTip,
   });
-  // One controller per row menu, so a right-click can open it with focus on
-  // the first item, as the ⋯ button does. Its payload is the row it opened
-  // from, where focus returns on close; the ⋯ button opens it without one.
-  const menus = useRef(new Map<string, MenuController<HTMLElement>>());
-  const menuFor = (id: string) => {
-    let menu = menus.current.get(id);
-    if (!menu) {
-      menu = createMenuController<HTMLElement>();
-      menus.current.set(id, menu);
-    }
-    return menu;
-  };
-
+  const isFolder = node.kind === "folder";
+  // Every folder and note has at least "Copy path".
+  const hasPopover = isFolder || node.kind === "markdown";
+  const getPath = () => relativePath(queryClient, rootFolderId, node.id);
+  // Dropping onto a note's row means its folder; onto a folder's row, that folder.
+  const dropFolderId = isFolder ? node.id : parentId;
+  const draggable = drag !== null && (isFolder || node.kind === "markdown");
   return (
-    <>
-      {sortNodes(nodes, treeSortDesc).map((node) => {
-        const isFolder = node.kind === "folder";
-        // Every folder and note has at least "Copy path".
-        const hasPopover = isFolder || node.kind === "markdown";
-        const getPath = () => relativePath(queryClient, rootFolderId, node.id);
-        const menuOpen = openMenuId === node.id;
-        // Dropping onto a note's row means its folder; onto a folder's row, that folder.
-        const dropFolderId = isFolder ? node.id : parentId;
-        const draggable = drag !== null && (isFolder || node.kind === "markdown");
-        return (
-          <TreeItem
-            key={node.id}
-            value={node.id}
-            data-node-id={node.id}
-            label={node.name}
-            branch={isFolder}
-            disabled={node.kind === "other"}
-            className="outline-none"
-            onContextMenu={(event) => {
-              // A nested row's event bubbles through its folder's item.
-              event.stopPropagation();
-              if (!hasPopover) {
-                return;
+    <TreeItem
+      value={node.id}
+      data-node-id={node.id}
+      label={node.name}
+      branch={isFolder}
+      disabled={node.kind === "other"}
+      className="outline-none"
+      onContextMenu={(event) => {
+        // A nested row's event bubbles through its folder's item.
+        event.stopPropagation();
+        if (!hasPopover) {
+          return;
+        }
+        event.preventDefault();
+        // Shift+F10 and the context-menu key target the focused row;
+        // a right-click focuses it too, so the tree's tab stop follows.
+        const row = event.currentTarget;
+        row.focus({ preventScroll: true });
+        if (contextMenu.current !== menu) {
+          contextMenu.current?.close();
+          contextMenu.current = menu;
+        }
+        void menu.open({
+          focus: "first",
+          payload: row,
+          event: event.nativeEvent,
+        });
+      }}
+    >
+      <TreeItemLabel
+        draggable={draggable || undefined}
+        data-drop-target={dropTarget ? "true" : undefined}
+        data-dragging={dragging ? "true" : undefined}
+        data-reveal-flash={flash ? "true" : undefined}
+        onDragStart={
+          draggable
+            ? (event) => {
+                event.stopPropagation();
+                event.dataTransfer?.setData("text/plain", node.name);
+                if (event.dataTransfer) {
+                  event.dataTransfer.effectAllowed = "move";
+                }
+                drag?.start(node, parentId);
               }
-              event.preventDefault();
-              // Shift+F10 and the context-menu key target the focused row;
-              // a right-click focuses it too, so the tree's tab stop follows.
-              const row = event.currentTarget;
-              row.focus({ preventScroll: true });
-              void menuFor(node.id).open({
-                focus: "first",
-                payload: row,
-                event: event.nativeEvent,
-              });
-            }}
-          >
-            <TreeItemLabel
-              draggable={draggable || undefined}
-              data-drop-target={drag?.dropTargetId === node.id && isFolder ? "true" : undefined}
-              data-dragging={drag?.dragging?.node.id === node.id ? "true" : undefined}
-              data-reveal-flash={flashId === node.id ? "true" : undefined}
-              onDragStart={
-                draggable
-                  ? (event) => {
-                      event.stopPropagation();
-                      event.dataTransfer?.setData("text/plain", node.name);
-                      if (event.dataTransfer) {
-                        event.dataTransfer.effectAllowed = "move";
-                      }
-                      drag?.start(node, parentId);
-                    }
-                  : undefined
-              }
-              onDragEnd={drag ? () => drag.end() : undefined}
-              onDragOver={
-                drag
-                  ? (event) => {
-                      if (!drag.dragging) {
-                        return;
-                      }
-                      event.stopPropagation();
-                      if (drag.canDrop(dropFolderId)) {
-                        event.preventDefault();
-                        if (event.dataTransfer) {
-                          event.dataTransfer.dropEffect = "move";
-                        }
-                        drag.setDropTarget(dropFolderId);
-                      } else {
-                        drag.setDropTarget(null);
-                      }
-                    }
-                  : undefined
-              }
-              onDrop={
-                drag
-                  ? (event) => {
-                      event.stopPropagation();
-                      if (drag.dragging && drag.canDrop(dropFolderId)) {
-                        event.preventDefault();
-                        drag.drop(dropFolderId);
-                      }
-                    }
-                  : undefined
-              }
-              className="group flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-neutral-700 select-none hover:bg-neutral-200/60 [[role=treeitem]:focus-visible>&]:outline-2 [[role=treeitem]:focus-visible>&]:outline-blue-600 data-[selected]:bg-neutral-200/90 data-[selected]:font-medium data-[selected]:text-neutral-950 data-[disabled]:cursor-not-allowed data-[disabled]:text-neutral-400 data-[disabled]:hover:bg-transparent data-[dragging]:opacity-50 data-[drop-target]:bg-blue-100 data-[drop-target]:outline-2 data-[drop-target]:outline-blue-500 data-[reveal-flash]:motion-safe:animate-reveal-flash dark:text-neutral-300 dark:data-[drop-target]:bg-blue-950/60 dark:hover:bg-neutral-800/70 dark:data-[selected]:bg-neutral-800 dark:data-[selected]:text-neutral-50 dark:data-[disabled]:text-neutral-600"
-            >
-              {isFolder ? (
-                <TreeItemIndicator className="inline-flex size-4 shrink-0 items-center justify-center text-neutral-400 transition-transform data-[expanded]:rotate-90 dark:text-neutral-500">
-                  <ChevronIcon className="size-3.5" />
-                </TreeItemIndicator>
-              ) : (
-                <span aria-hidden="true" className="inline-block size-4 shrink-0" />
-              )}
-              {isFolder ? (
-                <FolderIcon className="size-4 shrink-0 text-neutral-500 dark:text-neutral-400" />
-              ) : (
-                <FileIcon className="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
-              )}
-              <span
-                className="truncate"
-                onPointerEnter={(event) => {
-                  if (event.pointerType === "mouse") {
-                    showNameTip(event.currentTarget, node.name);
+            : undefined
+        }
+        onDragEnd={drag ? () => drag.end() : undefined}
+        onDragOver={
+          drag
+            ? (event) => {
+                if (!drag.active()) {
+                  return;
+                }
+                event.stopPropagation();
+                if (drag.over(dropFolderId)) {
+                  event.preventDefault();
+                  if (event.dataTransfer) {
+                    event.dataTransfer.dropEffect = "move";
                   }
-                }}
-                onPointerLeave={hideNameTip}
-                onPointerDown={hideNameTip}
-              >
-                {node.name}
-              </span>
-              <span className="ml-auto flex shrink-0 items-center gap-1">
-                {duplicates.has(node.name) && (
-                  <span
-                    {...rowHint(
-                      "Another item in this folder has this name. Rename one to tell them apart.",
-                    )}
-                    className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                  >
-                    Duplicate name
-                  </span>
-                )}
-                {isFolder && (
-                  <FolderActionsPopover
-                    folder={node}
-                    triggerHint={rowHint("Folder actions")}
-                    controller={menuFor(node.id)}
-                    finalFocus={() => menuFor(node.id).getPayload() ?? null}
-                    open={menuOpen}
-                    onOpenChange={(next) => setOpenMenuId(next ? node.id : null)}
-                    onCreateNote={onCreateInFolder}
-                    onCreateSubfolder={onCreateSubfolder}
-                    onRename={onRenameFolder}
-                    onMove={onMove}
-                    onDelete={onDeleteFolder}
-                    getPath={getPath}
-                  />
-                )}
-                {node.kind === "markdown" && (
-                  <FileActionsPopover
-                    file={node}
-                    triggerHint={rowHint("More actions")}
-                    controller={menuFor(node.id)}
-                    finalFocus={() => menuFor(node.id).getPayload() ?? null}
-                    open={menuOpen}
-                    onOpenChange={(next) => setOpenMenuId(next ? node.id : null)}
-                    onMove={onMove}
-                    onDelete={onDeleteFile}
-                    getPath={getPath}
-                  />
-                )}
-              </span>
-            </TreeItemLabel>
-            {isFolder && opened.has(node.id) && (
-              <TreeGroup keepMounted className="pl-3">
-                <FolderChildren folderId={node.id} />
-              </TreeGroup>
-            )}
-          </TreeItem>
-        );
-      })}
-    </>
+                }
+              }
+            : undefined
+        }
+        onDrop={
+          drag
+            ? (event) => {
+                event.stopPropagation();
+                if (drag.drop(dropFolderId)) {
+                  event.preventDefault();
+                }
+              }
+            : undefined
+        }
+        className="group flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-neutral-700 select-none hover:bg-neutral-200/60 [[role=treeitem]:focus-visible>&]:outline-2 [[role=treeitem]:focus-visible>&]:outline-blue-600 data-[selected]:bg-neutral-200/90 data-[selected]:font-medium data-[selected]:text-neutral-950 data-[disabled]:cursor-not-allowed data-[disabled]:text-neutral-400 data-[disabled]:hover:bg-transparent data-[dragging]:opacity-50 data-[drop-target]:bg-blue-100 data-[drop-target]:outline-2 data-[drop-target]:outline-blue-500 data-[reveal-flash]:motion-safe:animate-reveal-flash dark:text-neutral-300 dark:data-[drop-target]:bg-blue-950/60 dark:hover:bg-neutral-800/70 dark:data-[selected]:bg-neutral-800 dark:data-[selected]:text-neutral-50 dark:data-[disabled]:text-neutral-600"
+      >
+        {isFolder ? (
+          <TreeItemIndicator className="inline-flex size-4 shrink-0 items-center justify-center text-neutral-400 transition-transform data-[expanded]:rotate-90 dark:text-neutral-500">
+            <ChevronIcon className="size-3.5" />
+          </TreeItemIndicator>
+        ) : (
+          <span aria-hidden="true" className="inline-block size-4 shrink-0" />
+        )}
+        {isFolder ? (
+          <FolderIcon className="size-4 shrink-0 text-neutral-500 dark:text-neutral-400" />
+        ) : (
+          <FileIcon className="size-4 shrink-0 text-neutral-400 dark:text-neutral-500" />
+        )}
+        <span
+          className="truncate"
+          onPointerEnter={(event) => {
+            if (event.pointerType === "mouse") {
+              showNameTip(event.currentTarget, node.name);
+            }
+          }}
+          onPointerLeave={hideNameTip}
+          onPointerDown={hideNameTip}
+        >
+          {node.name}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          {duplicateName && (
+            <span
+              {...rowHint(
+                "Another item in this folder has this name. Rename one to tell them apart.",
+              )}
+              className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+            >
+              Duplicate name
+            </span>
+          )}
+          {isFolder && (
+            <FolderActionsPopover
+              folder={node}
+              triggerHint={rowHint("Folder actions")}
+              controller={menu}
+              finalFocus={() => menu.getPayload() ?? null}
+              onCreateNote={onCreateInFolder}
+              onCreateSubfolder={onCreateSubfolder}
+              onRename={onRenameFolder}
+              onMove={onMove}
+              onDelete={onDeleteFolder}
+              getPath={getPath}
+            />
+          )}
+          {node.kind === "markdown" && (
+            <FileActionsPopover
+              file={node}
+              triggerHint={rowHint("More actions")}
+              controller={menu}
+              finalFocus={() => menu.getPayload() ?? null}
+              onMove={onMove}
+              onDelete={onDeleteFile}
+              getPath={getPath}
+            />
+          )}
+        </span>
+      </TreeItemLabel>
+      {isFolder && opened && (
+        <TreeGroup keepMounted className="pl-3">
+          <FolderChildren folderId={node.id} />
+        </TreeGroup>
+      )}
+    </TreeItem>
   );
-}
+});
 
-function FolderChildren({ folderId }: { folderId: string }) {
-  const queryClient = useQueryClient();
-  const { attachmentsFolder, showAttachmentsFolder } = useSettings();
+const FolderChildren = memo(function FolderChildren({ folderId }: { folderId: string }) {
   const { controller, rootFolderId } = useTreeContext();
   const { data, error, refetch } = useChildren(folderId);
+  const visible = useVisibleNodes(data, rootFolderId);
 
-  if (data === undefined) {
+  if (visible === undefined) {
     if (error) {
       return (
         <div className="px-2 py-1 text-sm">
@@ -937,13 +1034,6 @@ function FolderChildren({ folderId }: { folderId: string }) {
     );
   }
 
-  const hiddenAttachmentsFolderId = showAttachmentsFolder
-    ? null
-    : resolveAttachmentsFolderId(queryClient, rootFolderId, attachmentsFolder);
-  const visible =
-    hiddenAttachmentsFolderId === null
-      ? visibleNodes(data)
-      : visibleNodes(data).filter((node) => node.id !== hiddenAttachmentsFolderId);
   if (visible.length === 0) {
     return (
       <p className="px-2 py-1 text-xs text-neutral-500 dark:text-neutral-400">
@@ -953,4 +1043,4 @@ function FolderChildren({ folderId }: { folderId: string }) {
   }
 
   return <Nodes nodes={visible} parentId={folderId} />;
-}
+});
