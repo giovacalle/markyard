@@ -91,6 +91,6 @@ jobs:
           done
           docker logs markyard
           exit 1
-      - run: pnpm smoke --target http://localhost:8080
+      - run: pnpm smoke --target http://localhost:8080 --compressed
       - if: always()
         run: docker logs markyard || true; docker stop markyard || true

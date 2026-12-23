@@ -8,6 +8,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -393,6 +394,18 @@ describe("static host with compressed copies", () => {
     const binary = await get("/assets/photo.png", "br");
     assert.equal(binary.headers.get("content-encoding"), null);
     assert.equal(binary.headers.get("vary"), null);
+  });
+
+  it("sends the original when it is newer than its copies", async () => {
+    const path = "/assets/rebuilt-Ab12Cd34.js";
+    writeFileSync(join(dir, path), SOURCE);
+    await precompress(dir);
+    assert.equal((await get(path, "br")).headers.get("content-encoding"), "br");
+    writeFileSync(join(dir, path), "console.log('new');");
+    utimesSync(join(dir, path), new Date(), new Date(Date.now() + 1000));
+    const res = await get(path, "br");
+    assert.equal(res.headers.get("content-encoding"), null);
+    assert.equal(await res.text(), "console.log('new');");
   });
 
   it("never serves a copy, or a hidden file, under its own name", async () => {

@@ -470,15 +470,26 @@ function assertSecurityHeaders(headers, expected = SECURITY_HEADERS) {
 
 /**
  * The signed-out matrix for a real host (the Node host or its container): no fixture vault, so
- * it checks static parity and the BFF answers that need no Google account.
+ * it checks static parity and the BFF answers that need no Google account. `compressed` also checks
+ * the copies the Docker build writes; other hosts do not have them.
  */
 export async function runHostMatrix(
   baseUrl,
-  { out = process.stderr, budgetBytes = INITIAL_GZIP_BUDGET_BYTES } = {},
+  { out = process.stderr, budgetBytes = INITIAL_GZIP_BUDGET_BYTES, compressed = false } = {},
 ) {
   let indexHtml;
   let indexEtag;
   let assetPath;
+
+  const assertCompressedAsset = async () => {
+    for (const encoding of ["br", "gzip"]) {
+      const res = await fetch(`${baseUrl}${assetPath}`, { headers: { "accept-encoding": encoding } });
+      assert.equal(res.headers.get("content-encoding"), encoding, `${assetPath} as ${encoding}`);
+      assert.match(res.headers.get("vary") ?? "", /accept-encoding/i);
+      assertSecurityHeaders(res.headers);
+      await res.arrayBuffer();
+    }
+  };
 
   const steps = [
     [
@@ -527,20 +538,7 @@ export async function runHostMatrix(
         await res.arrayBuffer();
       },
     ],
-    [
-      "compression",
-      async () => {
-        for (const encoding of ["br", "gzip"]) {
-          const res = await fetch(`${baseUrl}${assetPath}`, {
-            headers: { "accept-encoding": encoding },
-          });
-          assert.equal(res.headers.get("content-encoding"), encoding, `${assetPath} as ${encoding}`);
-          assert.match(res.headers.get("vary") ?? "", /accept-encoding/i);
-          assertSecurityHeaders(res.headers);
-          await res.arrayBuffer();
-        }
-      },
-    ],
+    ...(compressed ? [["compression", assertCompressedAsset]] : []),
     [
       "sandbox",
       async () => {
@@ -689,12 +687,18 @@ export async function runSmoke({
 /** `pnpm smoke` runs the mock matrix; `pnpm smoke --target <url>` checks a running host. */
 export async function main(argv, out = process.stderr) {
   if (argv.length === 0) return (await runSmoke({ out })).exitCode;
-  if (argv.length !== 2 || argv[0] !== "--target" || !/^https?:\/\/[^/]+$/.test(argv[1])) {
-    out.write("usage: smoke.mjs [--target http://host:port]\n");
+  const [option, target, flag, ...rest] = argv;
+  if (
+    option !== "--target" ||
+    !/^https?:\/\/[^/]+$/.test(target ?? "") ||
+    (flag !== undefined && flag !== "--compressed") ||
+    rest.length > 0
+  ) {
+    out.write("usage: smoke.mjs [--target http://host:port [--compressed]]\n");
     return 2;
   }
   try {
-    await runHostMatrix(argv[1], { out });
+    await runHostMatrix(target, { out, compressed: flag !== undefined });
     return 0;
   } catch {
     return 1;

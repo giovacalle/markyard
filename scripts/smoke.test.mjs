@@ -190,19 +190,25 @@ describe("smoke runner", () => {
     writeFileSync(join(hostDist, "assets/app-1.js"), "console.log(1);\n".repeat(200));
     writeFileSync(join(hostDist, "assets/plugin-sandbox-deadbeef.js"), "console.log('sandbox')");
     writeFileSync(join(hostDist, "_headers"), "/*\n  X-Test: 1\n");
-    await precompress(hostDist);
     const server = await startServer({
       source: { ...testEnv(), DIST_DIR: hostDist, PORT: "0", HOST: "127.0.0.1" },
       log: () => {},
     });
     const capture = makeMemoryOut();
     try {
-      await runHostMatrix(server.url.replace(/\/$/, ""), { out: capture.out });
+      const url = server.url.replace(/\/$/, "");
+      await assert.rejects(runHostMatrix(url, { out: makeMemoryOut().out, compressed: true }));
+      await runHostMatrix(url, { out: capture.out });
       assert.match(capture.text(), /ok payload-budget/);
-      assert.match(capture.text(), /ok compression/);
+      assert.doesNotMatch(capture.text(), /compression/);
       assert.match(capture.text(), /ok sandbox/);
       assert.match(capture.text(), /ok traversal/);
       assert.doesNotMatch(capture.text(), /FAIL/);
+
+      await precompress(hostDist);
+      const compressed = makeMemoryOut();
+      await runHostMatrix(url, { out: compressed.out, compressed: true });
+      assert.match(compressed.text(), /ok compression/);
     } finally {
       await server.close(true);
     }
