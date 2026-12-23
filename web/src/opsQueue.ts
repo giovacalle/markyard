@@ -733,18 +733,22 @@ export class OpsQueue {
   private async showRename(node: DriveNode): Promise<void> {
     renameChild(this.queryClient, node.id, node);
     renameInVaultIndex(this.queryClient, node.id, node.name, node.modifiedTime);
-    await renameCachedChild(node.id, node);
-    await updateCachedVaultIndex((index) =>
-      renamedInIndex(index, node.id, node.name, node.modifiedTime),
-    );
+    await Promise.all([
+      renameCachedChild(node.id, node),
+      updateCachedVaultIndex((index) =>
+        renamedInIndex(index, node.id, node.name, node.modifiedTime),
+      ),
+    ]);
   }
 
   /** Shows a move in the loaded tree at once, then in the stored one. */
   private async showMove(node: DriveNode, toParentId: string): Promise<void> {
     moveChild(this.queryClient, node, toParentId);
     moveInVaultIndex(this.queryClient, node.id, toParentId);
-    await moveCachedChild(node, toParentId);
-    await updateCachedVaultIndex((index) => movedInIndex(index, node.id, toParentId));
+    await Promise.all([
+      moveCachedChild(node, toParentId),
+      updateCachedVaultIndex((index) => movedInIndex(index, node.id, toParentId)),
+    ]);
   }
 
   /**

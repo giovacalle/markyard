@@ -153,6 +153,20 @@ describe("extractCssBlocks and compileCustomCssWithNotes", () => {
     ]);
   });
 
+  it("reads fences indented by up to three spaces, and a last one left open", () => {
+    const md = [
+      "   ```css",
+      ".a { color: red; }",
+      "   ```",
+      "    ```css",
+      ".indented-code { color: green; }",
+      "    ```",
+      "```css",
+      ".b { color: blue; }",
+    ].join("\n");
+    expect(extractCssBlocks(md)).toEqual([".a { color: red; }", ".b { color: blue; }"]);
+  });
+
   it("concatenates notes in localeCompare name order and blocks in document order", () => {
     const { css } = compileCustomCssWithNotes([
       { name: "z.md", text: "```css\n.z { opacity: 0.5; }\n```" },
