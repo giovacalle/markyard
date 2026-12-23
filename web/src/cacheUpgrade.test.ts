@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 import {
   readAllPendingOps,
   readCachedFile,
+  readCachedFileStamps,
   readPendingWrite,
   readSyncedFile,
   restoreDeletedFileInDb,
@@ -47,6 +48,7 @@ it("no longer trusts the revisions stored by an earlier version", async () => {
   // `localCache` upgrades the database when it first opens it.
   expect(await readCachedFile("a")).toEqual({ text: "old text", revision: "" });
   expect((await readSyncedFile("a"))?.revision).toBe("");
+  expect(await readCachedFileStamps()).toEqual(new Map([["a", updatedAt]]));
   expect(await readPendingWrite("b")).toMatchObject({ baseRevision: "", baseText: "old" });
   expect(await readPendingWrite("c")).toMatchObject({ baseRevision: '"r2"' });
 

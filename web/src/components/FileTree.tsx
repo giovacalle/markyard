@@ -19,7 +19,7 @@ import {
   useState,
 } from "react";
 import { fetchChildren, type DriveNode } from "../api";
-import { readAllCachedFolders, writeCachedFolder } from "../localCache";
+import { readCachedFolder, writeCachedFolder } from "../localCache";
 import { isLocalId } from "../localIds";
 import { type OpsQueue, useOptionalOpsQueue } from "../opsQueue";
 import { useSettings } from "../settings";
@@ -80,8 +80,7 @@ function childrenQuery(folderId: string, queryClient: QueryClient, opsQueue: Ops
         if (cached !== undefined) {
           return cached;
         }
-        const all = await readAllCachedFolders();
-        return all.find((folder) => folder.folderId === folderId)?.nodes ?? [];
+        return (await readCachedFolder(folderId))?.nodes ?? [];
       }
       const raw = await fetchChildren(folderId, signal);
       const nodes = opsQueue !== null ? opsQueue.overlayListing(folderId, raw) : raw;
