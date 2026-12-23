@@ -205,7 +205,7 @@ export async function rewriteAttachmentRefsAfterMove(
     return finalRewrite.count;
   }
 
-  syncQueue.enqueueSave(noteId, rewritten.text, baseRevision, baseText);
+  syncQueue.enqueueSave(noteId, rewritten.text, baseRevision, baseText, { knownText: text });
   return rewritten.count;
 }
 

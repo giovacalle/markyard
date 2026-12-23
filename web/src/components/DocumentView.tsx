@@ -41,6 +41,7 @@ import {
 import {
   CACHE_STALE_TIMESTAMP,
   deleteCachedRemoteFile,
+  ownPendingVersion,
   readCachedFile,
   readSyncedFile,
   remapItemIdInDb,
@@ -52,6 +53,7 @@ import {
 import { isLocalId } from "../localIds";
 import { remapLockedNote, setNoteLocked, useNoteLocked } from "../lockedNotes";
 import { registerOpenDocument, remapOpenFileId } from "../openDocument";
+import { useOtherTabEdit } from "../useOtherTabEdit";
 import { useVaultDocuments } from "../useVaultDocuments";
 import { useOptionalOpsQueue, usePendingOps } from "../opsQueue";
 import { useExternalChange, useOptionalDriveChanges } from "../driveChanges";
@@ -339,20 +341,29 @@ function DocumentContent({
         return (await readCachedFile(fileId)) ?? { text: "", revision: "" };
       }
       const generation = syncQueue.writeGeneration(fileId);
+      const readShown = () =>
+        queryClient.getQueryData<{ text: string; revision: string }>(["files", fileId, "content"]);
+      // A local edit was queued or discarded, or an upload landed, while this read was in flight:
+      // Drive's answer may predate it, so keep what is saved locally instead of reverting to it.
+      const readNewer = () =>
+        syncQueue.writeGeneration(fileId) === generation ? undefined : readShown();
       try {
         const known = driveChanges?.takeReportedContent(fileId) ?? (await readSyncedFile(fileId));
         const fresh = await fetchContent(fileId, signal, known);
-        const current = queryClient.getQueryData<{ text: string; revision: string }>([
-          "files",
-          fileId,
-          "content",
-        ]);
-        // A local edit was queued or an upload landed while this read was in flight: Drive's
-        // answer may predate it, so keep what is saved locally instead of reverting to it.
-        if (current !== undefined && syncQueue.writeGeneration(fileId) !== generation) {
-          return current;
+        const newer = readNewer();
+        if (newer !== undefined) {
+          return newer;
         }
-        const pending = await writeCachedRemoteFile(fileId, fresh.text, fresh.revision);
+        const pending = await writeCachedRemoteFile(
+          fileId,
+          fresh.text,
+          fresh.revision,
+          readShown()?.text,
+        );
+        const newerStill = readNewer();
+        if (newerStill !== undefined) {
+          return newerStill;
+        }
         if (pending !== undefined) {
           return { text: pending.text, revision: pending.baseRevision };
         }
@@ -360,15 +371,12 @@ function DocumentContent({
         return fresh;
       } catch (err) {
         if (isNotFound(err)) {
-          const current = queryClient.getQueryData<{ text: string; revision: string }>([
-            "files",
-            fileId,
-            "content",
-          ]);
-          if (current !== undefined && syncQueue.writeGeneration(fileId) !== generation) {
-            return current;
+          const newer = readNewer();
+          if (newer !== undefined) {
+            return newer;
           }
-          const pending = await deleteCachedRemoteFile(fileId);
+          const shown = readShown();
+          const pending = ownPendingVersion(await deleteCachedRemoteFile(fileId), shown?.text);
           if (pending !== undefined) {
             return { text: pending.text, revision: pending.baseRevision };
           }
@@ -796,7 +804,11 @@ function DocumentSession({
   const [localSavedText, setLocalSavedText] = useState(remote.text);
   const [draft, setDraft] = useState(remote.text);
   const [editorGeneration, setEditorGeneration] = useState(0);
-  const [mergeRemote, setMergeRemote] = useState<{ text: string; revision: string } | null>(null);
+  /** What is being merged into the draft: the server's version, or another tab's unsent edit. */
+  const [mergeRemote, setMergeRemote] = useState<
+    { text: string; revision: string } | { text: string; fromOtherTab: true } | null
+  >(null);
+  const otherTabText = useOtherTabEdit(fileId, localSavedText);
   const [rawYamlMode, setRawYamlMode] = useState(false);
   // Tag suggestions need every note's text, so it is read only once a tag is about to be typed.
   const [suggestTags, setSuggestTags] = useState(false);
@@ -931,7 +943,7 @@ function DocumentSession({
   const reloadMutation = useMutation({
     mutationFn: () => fetchContent(fileId),
     onSuccess: (fresh) => {
-      void syncQueue.discardFile(fileId, fresh.revision, fresh.text);
+      void syncQueue.discardFile(fileId, fresh.revision, fresh.text, localSavedTextRef.current);
       setBase(fresh);
       setLocalSavedText(fresh.text);
       draftRef.current = fresh.text;
@@ -948,21 +960,34 @@ function DocumentSession({
     onSuccess: setMergeRemote,
   });
 
-  // The merged text replaces the draft and syncs against the Drive tag just fetched.
+  // The merged text replaces the draft. It syncs against the Drive tag just fetched, or takes the
+  // place of both tabs' edits.
   const handleSaveMerged = (merged: string) => {
     if (mergeRemote === null) {
       return;
     }
     setMergeRemote(null);
-    void syncQueue.discardFile(fileId, mergeRemote.revision, mergeRemote.text);
-    setBase(mergeRemote);
+    const fromOtherTab = "fromOtherTab" in mergeRemote;
+    const mergedBase = fromOtherTab ? base : mergeRemote;
+    const options = fromOtherTab
+      ? { knownText: localSavedTextRef.current, mergedText: mergeRemote.text }
+      : { knownText: mergeRemote.text };
+    if (!fromOtherTab) {
+      void syncQueue.discardFile(
+        fileId,
+        mergeRemote.revision,
+        mergeRemote.text,
+        localSavedTextRef.current,
+      );
+      setBase(mergeRemote);
+    }
     localSavedTextRef.current = merged;
     draftRef.current = merged;
     frontmatterRawRef.current = splitFrontmatter(merged).frontmatterRaw;
     setLocalSavedText(merged);
     setDraft(merged);
     setEditorGeneration((n) => n + 1);
-    syncQueue.enqueueSave(fileId, merged, mergeRemote.revision, mergeRemote.text);
+    syncQueue.enqueueSave(fileId, merged, mergedBase.revision, mergedBase.text, options);
   };
 
   const fileIdRef = useRef(fileId);
@@ -995,8 +1020,12 @@ function DocumentSession({
     if (currentDraft === localSavedTextRef.current) {
       return;
     }
+    const knownText = localSavedTextRef.current;
     localSavedTextRef.current = currentDraft;
-    syncQueue.enqueueSave(activeId, currentDraft, baseRevisionRef.current, baseTextRef.current);
+    setLocalSavedText(currentDraft);
+    syncQueue.enqueueSave(activeId, currentDraft, baseRevisionRef.current, baseTextRef.current, {
+      knownText,
+    });
   }, [syncQueue]);
 
   // Flush any pending draft locally and queue background sync when switching files, hiding, or leaving.
@@ -1025,9 +1054,10 @@ function DocumentSession({
     if (!canSave) {
       return;
     }
+    const knownText = localSavedTextRef.current;
     localSavedTextRef.current = draft;
     setLocalSavedText(draft);
-    syncQueue.enqueueSave(fileId, draft, base.revision, base.text);
+    syncQueue.enqueueSave(fileId, draft, base.revision, base.text, { knownText });
   }, [canSave, draft, syncQueue, fileId, base.revision, base.text]);
 
   // Local-first autosave: flushes edits into IndexedDB and starts background Drive sync after a pause.
@@ -1068,10 +1098,10 @@ function DocumentSession({
       draftRef.current = nextDraft;
       setDraft(nextDraft);
       if (nextDraft === base.text && saveError !== null) {
+        void syncQueue.discardFile(fileId, base.revision, base.text, localSavedTextRef.current);
         localSavedTextRef.current = base.text;
         setLocalSavedText(base.text);
         queryClient.setQueryData(["files", fileId, "content"], base);
-        void syncQueue.discardFile(fileId, base.revision, base.text);
       }
     },
     [base, saveError, queryClient, syncQueue, fileId],
@@ -1115,9 +1145,12 @@ function DocumentSession({
       if (blocksNewSaveRef.current || reloadingRef.current) {
         return;
       }
+      const knownText = localSavedTextRef.current;
       localSavedTextRef.current = nextText;
       setLocalSavedText(nextText);
-      syncQueue.enqueueSave(fileId, nextText, baseRevisionRef.current, baseTextRef.current);
+      syncQueue.enqueueSave(fileId, nextText, baseRevisionRef.current, baseTextRef.current, {
+        knownText,
+      });
     },
     [fileId, syncQueue],
   );
@@ -1502,6 +1535,26 @@ function DocumentSession({
                 </div>
               </div>
             )}
+            {otherTabText !== undefined && mergeRemote === null && !isConflict(saveError) && (
+              <div
+                className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-sm dark:border-amber-800/70 dark:bg-amber-950/50"
+                role="alert"
+              >
+                <p className="font-medium text-amber-900 dark:text-amber-200">
+                  This note was also edited in another tab
+                </p>
+                <p className="text-amber-800 dark:text-amber-300">
+                  Both versions are kept on this device. Compare and merge them into one.
+                </p>
+                <button
+                  className={CONFLICT_BUTTON_CLASS}
+                  type="button"
+                  onClick={() => setMergeRemote({ text: otherTabText, fromOtherTab: true })}
+                >
+                  Compare & merge
+                </button>
+              </div>
+            )}
             {saveError !== null && (
               <SaveError
                 error={saveError}
@@ -1527,6 +1580,7 @@ function DocumentSession({
                 <ConflictMerge
                   mine={draft}
                   remote={mergeRemote.text}
+                  fromOtherTab={"fromOtherTab" in mergeRemote}
                   onSave={handleSaveMerged}
                   onCancel={() => setMergeRemote(null)}
                 />
