@@ -155,7 +155,7 @@ describe("PKM in the app", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await screen.findByText(
-      "[[Links]] cannot contain #, |, [ or ]: links in 1 note keep the old name",
+      "[[Links]] cannot contain #, |, [ or ]: wikilinks in 1 note keep the old name",
     );
     expect(puts).toEqual([]);
   });

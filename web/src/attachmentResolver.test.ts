@@ -445,6 +445,8 @@ describe("formatImageReference and relativeReference", () => {
     expect(relativeReference(["Notes"], ["Notes", "pic.png"])).toBe("pic.png");
     expect(relativeReference(null, ["_attachments", "x.png"])).toBe("/_attachments/x.png");
     expect(relativeReference(null, ["a#", "b?%.png"])).toBe("/a%23/b%3F%25.png");
+    expect(relativeReference(["Notes"], ["Notes", "Re: pic.png"])).toBe("Re%3A pic.png");
+    expect(relativeReference(["Notes"], ["Notes", "2026 10:30.png"])).toBe("2026 10:30.png");
   });
 
   it("wraps paths containing spaces or parentheses in angle brackets", () => {

@@ -1305,7 +1305,7 @@ function SessionContent({
             const notes = (count: number) => `${count} ${count === 1 ? "note" : "notes"}`;
             if (unnameable > 0) {
               setLinkNotice(
-                `[[Links]] cannot contain #, |, [ or ]: links in ${notes(unnameable)} keep the old name`,
+                `[[Links]] cannot contain #, |, [ or ]: wikilinks in ${notes(unnameable)} keep the old name`,
               );
             } else if (changed > 0) {
               setLinkNotice(`Updated links in ${notes(changed)}`);
