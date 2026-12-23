@@ -123,6 +123,28 @@ describe("SigV4 signing (AC9)", () => {
     }
   });
 
+  it("answers_304_without_getting_the_object_when_the_caller_holds_the_current_etag", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(`vaults/${EMAIL}/note.md`, "# hi");
+    const cookie = await oidcCookieHeader({ email: EMAIL, rootFolderId: "root", iat: NOW, ep: 0 });
+    const read = (headers: Record<string, string>) =>
+      send(get(`/api/files/${pathId("note.md")}/content`, { cookie, headers }), {
+        env: s3Env(),
+        upstream: s3,
+      });
+    const etag = (await read({})).headers.get("etag")!;
+
+    s3.calls.length = 0;
+    const same = await read({ "if-none-match": etag });
+    expect(same.status).toBe(304);
+    expect(same.headers.get("etag")).toBe(etag);
+    expect(s3.calls.map((call) => call.method)).toEqual(["HEAD"]);
+
+    const stale = await read({ "if-none-match": '"older"' });
+    expect(stale.status).toBe(200);
+    expect(await stale.text()).toBe("# hi");
+  });
+
   it("includes_user_metadata_and_conditional_headers_in_sigv4_signed_headers", async () => {
     const signed = await Effect.runPromise(
       signS3Request(awsConfig, {

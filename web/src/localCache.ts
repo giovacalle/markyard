@@ -634,6 +634,21 @@ export function readCachedFile(
   }, undefined);
 }
 
+/** The stored copy of a note as the server has it: none while a local edit waits for upload. */
+export function readSyncedFile(
+  fileId: string,
+): Promise<{ text: string; revision: string } | undefined> {
+  return safe(async (db) => {
+    return await db.transaction("r", [db.files, db.outbox], async () => {
+      if ((await db.outbox.get(fileId)) !== undefined) {
+        return undefined;
+      }
+      const row = await db.files.get(fileId);
+      return row === undefined ? undefined : { text: row.text, revision: row.revision };
+    });
+  }, undefined);
+}
+
 export function writeCachedFile(fileId: string, text: string, revision: string): Promise<void> {
   return safe(async (db) => {
     await db.files.put({ fileId, text, revision, updatedAt: Date.now() });

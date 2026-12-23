@@ -43,6 +43,7 @@ import {
   deleteCachedRemoteFile,
   readAllCachedFiles,
   readCachedFile,
+  readSyncedFile,
   remapItemIdInDb,
   renameCachedChild,
   updateCachedVaultIndex,
@@ -325,6 +326,7 @@ function DocumentContent({
 }) {
   const queryClient = useQueryClient();
   const syncQueue = useSyncQueue();
+  const driveChanges = useOptionalDriveChanges();
   const containerRef = useRef<HTMLElement>(null);
   const activeSessionKey = sessionKey ?? fileId;
   const [renamed, setRenamed] = useState<{ fileId: string; name: string } | null>(null);
@@ -337,7 +339,8 @@ function DocumentContent({
       }
       const generation = syncQueue.writeGeneration(fileId);
       try {
-        const fresh = await fetchContent(fileId, signal);
+        const known = driveChanges?.takeReportedContent(fileId) ?? (await readSyncedFile(fileId));
+        const fresh = await fetchContent(fileId, signal, known);
         const current = queryClient.getQueryData<{ text: string; revision: string }>([
           "files",
           fileId,

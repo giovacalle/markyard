@@ -40,13 +40,23 @@ import { ResponseSink, VaultStore, type StoreFailure } from "./ports.ts";
 /** What `GET /api/files/{id}/content` answers: the raw body stream and revision etag. */
 export interface FileContent {
   readonly etag: string;
+  /** The caller already holds this revision, so the file was not opened. */
+  readonly notModified: boolean;
   /** Raw media body, unread (ADR 0003 constraint 1). */
   readonly body: ReadableStream<Uint8Array> | null;
 }
 
-/** `GET /api/files/{id}/content`: metadata first (type, size cap, etag), then the media stream. */
+/** Whether `If-None-Match` lists `etag`, comparing weakly as RFC 9110 asks. */
+const listsEtag = (header: string | null, etag: string): boolean =>
+  header !== null && header.split(",").some((tag) => rustTrim(tag).replace(/^W\//, "") === etag);
+
+/**
+ * `GET /api/files/{id}/content`: metadata first (type, size cap, etag), then the media stream,
+ * unless the caller already holds the current revision.
+ */
 export const readContent = (
   id: string,
+  ifNoneMatchHeader: string | null,
 ): Effect.Effect<FileContent, StoreFailure | NotFound | TooLarge, VaultStore> =>
   Effect.gen(function* () {
     if (!isValidId(id)) return yield* Effect.fail(notFound());
@@ -57,8 +67,10 @@ export const readContent = (
     if (size === undefined) return yield* Effect.fail(driveUnreachable());
     if (size > BigInt(MAX_FILE_BYTES)) return yield* Effect.fail(tooLarge());
     if (!isHeaderValue(rev.etag)) return yield* Effect.fail(driveUnreachable());
+    if (listsEtag(ifNoneMatchHeader, rev.etag))
+      return { etag: rev.etag, notModified: true, body: null };
     const body = yield* store.openFile(id);
-    return { etag: rev.etag, body };
+    return { etag: rev.etag, notModified: false, body };
   });
 
 /** The body of a save: a raw stream with its declared `Content-Length`, or a stream without one. */

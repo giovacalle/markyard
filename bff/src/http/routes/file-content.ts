@@ -22,7 +22,13 @@ export const FileContentLive = HttpRouter.addAll([
     handleErrors(
       Effect.gen(function* () {
         const session = yield* signedInSession;
-        const content = yield* readContent(yield* pathId(PREFIX, SUFFIX)).pipe(withVault(session));
+        const request = yield* webRequest;
+        const content = yield* readContent(
+          yield* pathId(PREFIX, SUFFIX),
+          request.headers.get("if-none-match"),
+        ).pipe(withVault(session));
+        if (content.notModified)
+          return new Response(null, { status: 304, headers: { etag: content.etag } });
         return new Response(content.body, {
           status: 200,
           headers: { etag: content.etag, "content-type": "application/octet-stream" },
