@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -121,17 +121,19 @@ async function assertNoOrphanPlaywrightProcesses() {
   assert.fail(`Orphaned ms-playwright process(es) still running:\n${lastOutput}`);
 }
 
+/** Shared by every test; each one gets its own context, so no storage or service worker leaks. */
+let browser;
+
 async function withMockBrowser(run, { extraFiles } = {}) {
   const server = await startMockServer({ extraFiles });
-  let browser;
+  let context;
   try {
-    browser = await chromium.launch({ headless: true });
-    const context = await browser.newContext();
+    context = await browser.newContext();
     const page = await context.newPage();
     return await run({ server, page });
   } finally {
     try {
-      await browser?.close();
+      await context?.close();
     } finally {
       await server.close();
     }
@@ -167,7 +169,12 @@ function describeAxeResults(results) {
 }
 
 describe("CSP end-to-end check against the built app", () => {
+  before(async () => {
+    browser = await chromium.launch({ headless: true });
+  });
+
   after(async () => {
+    await browser?.close();
     await assertNoOrphanPlaywrightProcesses();
   });
 
