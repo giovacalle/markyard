@@ -3,12 +3,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { type DriveNode, fetchContent } from "./api";
 import {
-  type CachedFile,
-  type PendingWrite,
-  readAllCachedFiles,
-  readAllPendingWrites,
   readCachedFilesByIds,
   readPendingWritesByIds,
+  readStoredNotes,
+  type StoredNotes,
   writeCachedRemoteFile,
 } from "./localCache";
 import { isLocalId } from "./localIds";
@@ -117,28 +115,11 @@ export function freshNote(queryClient: QueryClient | undefined, doc: VaultDocume
     : { ...doc, text: live.text, revision: live.revision, baseText: live.text };
 }
 
-/** Notes and pending edits stored on this device, by note id. */
-export interface StoredNotes {
-  files: Map<string, CachedFile>;
-  pending: Map<string, PendingWrite>;
-}
-
-/** Reads the stored notes `ids`, or all of them. */
-export async function readStoredNotes(ids?: readonly string[]): Promise<StoredNotes> {
-  const [files, pending] = await Promise.all(
-    ids === undefined
-      ? [readAllCachedFiles(), readAllPendingWrites()]
-      : [readCachedFilesByIds(ids), readPendingWritesByIds(ids)],
-  );
-  return {
-    files: new Map(files.map((file) => [file.fileId, file])),
-    pending: new Map(pending.map((write) => [write.fileId, write])),
-  };
-}
+export const noStoredNotes = (): StoredNotes => ({ files: new Map(), pending: new Map() });
 
 /** Every listed note with a local copy, read from the device now. */
 export async function readVaultDocuments(queryClient: QueryClient): Promise<VaultDocument[]> {
-  return buildVaultDocuments(queryClient, await readStoredNotes());
+  return buildVaultDocuments(queryClient, (await readStoredNotes()) ?? noStoredNotes());
 }
 
 /**

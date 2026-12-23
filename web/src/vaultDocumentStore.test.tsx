@@ -3,18 +3,24 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
-import { clearLocalCache, writeCachedFile, writeCachedSession } from "./localCache";
+import {
+  clearLocalCache,
+  deletePendingWrite,
+  upsertPendingWrite,
+  writeCachedFile,
+  writeCachedSession,
+} from "./localCache";
 import { childrenKey } from "./treeCache";
 import { useVaultDocuments } from "./useVaultDocuments";
 import { useVaultNotes } from "./vaultDocuments";
 
-const reads = vi.hoisted(() => vi.fn());
-vi.mock("./vaultDocuments", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./vaultDocuments")>();
+const reads = vi.hoisted(() => vi.fn<(ids: readonly string[] | "all") => void | Promise<void>>());
+vi.mock("./localCache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localCache")>();
   return {
     ...actual,
-    readStoredNotes: (ids?: readonly string[]) => {
-      reads(ids ?? "all");
+    readStoredNotes: async (ids?: readonly string[]) => {
+      await reads(ids ?? "all");
       return actual.readStoredNotes(ids);
     },
   };
@@ -37,7 +43,7 @@ function wrapper({ children }: { children: ReactNode }) {
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 400)));
 
 beforeEach(async () => {
-  reads.mockClear();
+  reads.mockReset();
   queryClient = new QueryClient();
   queryClient.setQueryData(childrenKey("root"), NOTES);
   await writeCachedSession("owner@example.com");
@@ -46,6 +52,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   queryClient.clear();
   await clearLocalCache();
 });
@@ -129,4 +137,152 @@ it("keeps the note list, without a render, when a refetched folder is unchanged"
   });
   expect(result.current.map((note) => note.name)).toEqual(["new.md", "b.md"]);
   expect(before).not.toBe(result.current);
+});
+
+/** Makes the next read of a stored table fail, as a storage error would. */
+function failNextRead(method: "get" | "getAll", table: string) {
+  const original = IDBObjectStore.prototype[method] as (...args: unknown[]) => IDBRequest;
+  let failed = false;
+  vi.spyOn(IDBObjectStore.prototype, method).mockImplementation(function (
+    this: IDBObjectStore,
+    ...args: unknown[]
+  ) {
+    if (!failed && this.name === table) {
+      failed = true;
+      throw new DOMException("Storage error", "UnknownError");
+    }
+    return original.apply(this, args);
+  });
+  return () => failed;
+}
+
+/** Holds the next read until the returned function is called. */
+function holdNextRead() {
+  let release = () => {};
+  reads.mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+  return () => release();
+}
+
+it("follows an edit waiting to sync, and its removal alone", async () => {
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(result.current).toHaveLength(2));
+  await act(() => upsertPendingWrite("a", "a edited", "r1", "a one"));
+  await waitFor(() =>
+    expect(result.current?.[0]).toMatchObject({ text: "a edited", baseText: "a one" }),
+  );
+  // Leaves the stored note as it is: only the pending edits tell.
+  await act(() => deletePendingWrite("a"));
+  await waitFor(() => expect(result.current?.[0].baseText).toBe("a edited"));
+});
+
+it("gives a new list after a text was set, even one equal to the stored note", async () => {
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(result.current).toHaveLength(2));
+  const before = result.current!;
+  act(() => {
+    queryClient.setQueryData(["files", "a", "content"], { text: "a one", revision: "r1" });
+  });
+  await waitFor(() => expect(result.current).not.toBe(before));
+  expect(result.current?.[0]).toBe(before[0]);
+});
+
+it("reads everything again when the page returns from the back/forward cache", async () => {
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(result.current).toHaveLength(2));
+
+  // Another tab's write, which this page did not hear of while frozen.
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open("markyard");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise((resolve) => {
+    const tx = db.transaction("files", "readwrite");
+    tx.objectStore("files").put({ fileId: "a", text: "a two", revision: "r2", updatedAt: 1 });
+    tx.oncomplete = resolve;
+  });
+  db.close();
+  await settle();
+  expect(result.current?.[0].text).toBe("a one");
+
+  act(() => {
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await waitFor(() => expect(result.current?.[0].text).toBe("a two"));
+});
+
+it("reads every note again after the first read failed", async () => {
+  const hasFailed = failNextRead("getAll", "files");
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(result.current).toEqual([]));
+  expect(hasFailed()).toBe(true);
+
+  act(() => {
+    queryClient.setQueryData(childrenKey("root"), [...NOTES]);
+  });
+  await waitFor(() => expect(result.current).toHaveLength(2));
+});
+
+it("keeps a note's last known text while its pending edit cannot be read", async () => {
+  await upsertPendingWrite("a", "a edited", "r1", "a one");
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(result.current?.[0].text).toBe("a edited"));
+
+  const hasFailed = failNextRead("get", "outbox");
+  await act(() => writeCachedFile("a", "a remote", "r2"));
+  await waitFor(() => expect(hasFailed()).toBe(true));
+  await settle();
+  expect(result.current?.map((doc) => doc.text)).toEqual(["a edited", "b one"]);
+
+  await act(() => upsertPendingWrite("b", "b edited", "r1", "b one"));
+  await waitFor(() => expect(result.current?.[1].text).toBe("b edited"));
+  expect(result.current?.[0].text).toBe("a edited");
+  expect(reads.mock.lastCall).toEqual([["a", "b"]]);
+});
+
+it("lets the texts go some time after the last view closed", async () => {
+  const first = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(first.result.current).toHaveLength(2));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  first.unmount();
+  vi.advanceTimersByTime(10_000);
+  vi.useRealTimers();
+
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  expect(result.current).toBeNull();
+  await waitFor(() => expect(result.current).toHaveLength(2));
+});
+
+it("never opens a view on the texts of a vault cleared while no view was open", async () => {
+  const first = renderHook(() => useVaultDocuments(), { wrapper });
+  await waitFor(() => expect(first.result.current).toHaveLength(2));
+  first.unmount();
+  await clearLocalCache();
+
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  expect(result.current).toBeNull();
+  await waitFor(() => expect(result.current).toEqual([]));
+});
+
+it.each([
+  ["a read still running", 1],
+  ["a second read still queued", 2],
+])("ignores %s when its views closed for good", async (_case, views) => {
+  const release = holdNextRead();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  for (let i = 0; i < views; i += 1) {
+    renderHook(() => useVaultDocuments(), { wrapper }).unmount();
+  }
+  await act(async () => {});
+  expect(reads).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(10_000);
+  vi.useRealTimers();
+  release();
+  await settle();
+  // Nothing watches the stored notes now, so nothing would have caught this write.
+  await writeCachedFile("a", "a two", "r2");
+
+  const { result } = renderHook(() => useVaultDocuments(), { wrapper });
+  expect(result.current).toBeNull();
+  await waitFor(() => expect(result.current?.[0].text).toBe("a two"));
 });

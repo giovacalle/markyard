@@ -1,18 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { onStoredNotesChange } from "./localCache";
+import { onStoredNotesChange, readStoredNotes } from "./localCache";
 import { isDataUpdate } from "./treeCache";
-import {
-  buildVaultDocuments,
-  readStoredNotes,
-  type StoredNotes,
-  type VaultDocument,
-} from "./vaultDocuments";
+import { buildVaultDocuments, noStoredNotes, type VaultDocument } from "./vaultDocuments";
 
 const REFRESH_DEBOUNCE_MS = 300;
 /** Switching notes unmounts one view and mounts the next: keep the texts meanwhile. */
 const KEEP_UNUSED_MS = 10_000;
-
-const noNotes = (): StoredNotes => ({ files: new Map(), pending: new Map() });
 
 /**
  * The vault's locally stored notes, shared by every view of one `QueryClient`. The first view reads
@@ -21,7 +14,7 @@ const noNotes = (): StoredNotes => ({ files: new Map(), pending: new Map() });
  */
 class VaultDocumentStore {
   private docs: VaultDocument[] | null = null;
-  private stored = noNotes();
+  private stored = noStoredNotes();
   /** Notes to read again; `null` for all of them. */
   private outdated: Set<string> | null = null;
   private textChanged = false;
@@ -55,6 +48,11 @@ class VaultDocumentStore {
     const stopStored = onStoredNotesChange((ids) => {
       if (ids === null) {
         this.outdated = null;
+        if (this.listeners.size === 0) {
+          // Possibly another vault now: the next view must not start with these texts.
+          clearTimeout(this.dropTimer);
+          this.drop();
+        }
       } else {
         ids.forEach((id) => this.outdated?.add(id));
       }
@@ -90,6 +88,9 @@ class VaultDocumentStore {
   }
 
   private async load() {
+    if (this.stop === null) {
+      return; // Dropped before this load's turn: with no watcher, its rows would go stale.
+    }
     const { outdated, stored } = this;
     this.outdated = new Set();
     if (outdated === null || outdated.size > 0) {
@@ -97,7 +98,13 @@ class VaultDocumentStore {
       if (this.stored !== stored) {
         return; // Dropped meanwhile.
       }
-      if (outdated === null) {
+      if (read === undefined) {
+        // Keep what was read before, and try these again with the next refresh.
+        this.outdated =
+          outdated === null || this.outdated === null
+            ? null
+            : new Set([...outdated, ...this.outdated]);
+      } else if (outdated === null) {
         this.stored = read;
       } else {
         for (const id of outdated) {
@@ -126,7 +133,7 @@ class VaultDocumentStore {
     this.stop?.();
     this.stop = null;
     this.docs = null;
-    this.stored = noNotes();
+    this.stored = noStoredNotes();
     this.outdated = null;
   };
 }

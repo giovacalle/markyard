@@ -12,13 +12,17 @@ import { findNoteHeading, findNoteView, waitForNoteView } from "./test-editor";
 import { resetViewPrefs } from "./viewPrefs";
 
 const vaultReads = vi.hoisted(() => vi.fn());
-vi.mock("./vaultDocuments", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./vaultDocuments")>();
+vi.mock("./localCache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localCache")>();
   return {
     ...actual,
     readStoredNotes: (ids?: readonly string[]) => {
       vaultReads();
       return actual.readStoredNotes(ids);
+    },
+    readAllCachedFiles: () => {
+      vaultReads();
+      return actual.readAllCachedFiles();
     },
   };
 });

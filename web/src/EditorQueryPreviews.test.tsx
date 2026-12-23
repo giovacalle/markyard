@@ -12,8 +12,8 @@ import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 
 const readStoredNotesSpy = vi.hoisted(() => vi.fn());
-vi.mock("./vaultDocuments", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./vaultDocuments")>();
+vi.mock("./localCache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./localCache")>();
   return {
     ...actual,
     readStoredNotes: (...args: Parameters<typeof actual.readStoredNotes>) => {
@@ -216,8 +216,10 @@ describe("Editor inline query previews integration", () => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
     });
 
+    // The editor draws a checkbox for the note's own task too: wait for the query's.
+    const results = () => within(view.dom).getByRole("region", { name: "Query results" });
     await waitFor(() => {
-      expect(within(view.dom).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
+      expect(within(results()).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
     });
 
     // Delete "- [ ] A\n" (8 chars) outside the query block so the widget's cached offsets are stale.
