@@ -1,5 +1,5 @@
 import { QueryClientContext } from "@tanstack/react-query";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { freshNote, liveNote, type VaultDocument } from "./vaultDocuments";
 
 interface TextOverride {
@@ -42,6 +42,8 @@ export function useNoteRewrites(
 
   const docsById = useMemo(() => new Map((docs ?? []).map((doc) => [doc.id, doc])), [docs]);
 
+  // One object per rewritten text, so that rewriting one note leaves the others as they were.
+  const rewritten = useRef(new WeakMap<VaultDocument, VaultDocument>());
   const shownDocs = useMemo((): VaultDocument[] | null => {
     if (docs === null) {
       return null;
@@ -50,7 +52,15 @@ export function useNoteRewrites(
       const baseText = sourceText(doc, openId, openText);
       const override = overrides.get(doc.id);
       const text = override?.baseText === baseText ? override.text : baseText;
-      return text === doc.text ? doc : { ...doc, text };
+      if (text === doc.text) {
+        return doc;
+      }
+      let shown = rewritten.current.get(doc);
+      if (shown?.text !== text) {
+        shown = { ...doc, text };
+        rewritten.current.set(doc, shown);
+      }
+      return shown;
     });
   }, [docs, overrides, openId, openText]);
 

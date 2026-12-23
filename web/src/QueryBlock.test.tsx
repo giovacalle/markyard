@@ -1087,6 +1087,31 @@ describe("Query board in the note", () => {
       expect(within(board).queryByRole("region", { name: "No status" })).toBeNull();
     });
 
+    it("refuses a drop when the note changed column during the drag", async () => {
+      const { enqueueSave, queryClient, note } = await renderBoard(QUERY, {
+        onRewriteNote: vi.fn(),
+      });
+      const board = await note.findByRole("region", { name: "Query board" });
+      const column = (name: string) => within(board).getByRole("region", { name });
+      const card = within(column("doing")).getByRole("link", { name: "Ship" });
+      fireEvent.pointerDown(card, { ...MOUSE, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(column("todo"), { ...MOUSE, clientX: 60, clientY: 90 });
+
+      act(() => {
+        queryClient.setQueryData(["files", "Ship", "content"], {
+          text: "---\nstatus: review\n---\n\n# Ship\n",
+          revision: "rev-Ship-2",
+        });
+      });
+      await within(column("review")).findByRole("link", { name: "Ship" });
+      fireEvent.pointerUp(column("todo"), { ...MOUSE, clientX: 60, clientY: 90 });
+
+      expect(enqueueSave).not.toHaveBeenCalled();
+      expect(within(board).getByRole("status")).toHaveTextContent(
+        "This note changed before your edit. Try again.",
+      );
+    });
+
     it("writes nothing for a card whose field changed since render, refreshes the board and says so", async () => {
       const { enqueueSave, queryClient, note } = await renderBoard(QUERY, {
         onRewriteNote: vi.fn(),

@@ -5,6 +5,7 @@ import { MoreHorizontalIcon } from "./components/icons";
 import { InlineMarkdown } from "./components/InlineMarkdown";
 import { QueryBlock } from "./components/QueryBlock";
 import { TasksPanel } from "./components/TasksView";
+import { type PkmApi, PkmContext } from "./pkm";
 import { canMoveBoardCard } from "./queryBoardMove";
 import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import type { VaultDocument } from "./vaultDocuments";
@@ -47,11 +48,13 @@ beforeEach(() => {
 
 function renderTasks(docs: VaultDocument[]) {
   const queryClient = new QueryClient();
-  render(
+  const panel = (shown: VaultDocument[]) => (
     <QueryClientProvider client={queryClient}>
-      <TasksPanel docs={docs} vaultPinned onToggle={() => {}} onOpenNote={() => {}} />
-    </QueryClientProvider>,
+      <TasksPanel docs={shown} vaultPinned onToggle={() => {}} onOpenNote={() => {}} />
+    </QueryClientProvider>
   );
+  const { rerender } = render(panel(docs));
+  return (next: VaultDocument[]) => rerender(panel(next));
 }
 
 const TASK_NOTES = [
@@ -72,6 +75,12 @@ it("parses only the note whose task is checked off, and renders only its tasks",
     new Set(["- [ ] beta one\n", "- [x] beta one\n"]),
   );
   expect(new Set(renderedTasks())).toEqual(new Set(["beta one"]));
+
+  // The note checked off before is not read again either.
+  vi.clearAllMocks();
+  fireEvent.click(screen.getByRole("checkbox", { name: "gamma one" }));
+  expect(new Set(renderedTasks())).toEqual(new Set(["gamma one"]));
+  expect(vi.mocked(sourceLines).mock.calls.map(([text]) => text)).not.toContain("- [x] beta one\n");
 });
 
 it("renders only the notes whose visible tasks a search changes", () => {
@@ -86,6 +95,18 @@ it("renders only the notes whose visible tasks a search changes", () => {
   expect(screen.queryByRole("checkbox", { name: "alpha two" })).toBeNull();
   expect(screen.getAllByRole("checkbox")).toHaveLength(3);
   expect(new Set(renderedTasks())).toEqual(new Set(["alpha one"]));
+
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search tasks" }), {
+    target: { value: "" },
+  });
+  expect(screen.getByRole("checkbox", { name: "alpha two" })).toBeInTheDocument();
+});
+
+it("shows a note's new name although its tasks are the same", () => {
+  const show = renderTasks(TASK_NOTES);
+  show(TASK_NOTES.map((note) => (note.id === "t1" ? { ...note, name: "Renamed.md" } : note)));
+  expect(screen.getByRole("group", { name: "Renamed" })).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "t1" })).toBeNull();
 });
 
 it("reads no board note and renders no card again when only the callbacks change", () => {
@@ -111,4 +132,32 @@ it("reads no board note and renders no card again when only the callbacks change
 
   expect(canMoveBoardCard).not.toHaveBeenCalled();
   expect(MoreHorizontalIcon).not.toHaveBeenCalled();
+});
+
+it("opens a board card's note with the app's current handler", () => {
+  vault.docs = [doc("todo", "---\nstatus: todo\n---\n")];
+  const queryClient = new QueryClient();
+  const board = (openNote: PkmApi["openNote"]) => (
+    <QueryClientProvider client={queryClient}>
+      <PkmContext.Provider
+        value={{
+          notes: [],
+          currentFileId: null,
+          vaultPinned: true,
+          openNote,
+          createNote: () => {},
+          loadTemplates: () => Promise.resolve([]),
+        }}
+      >
+        <QueryBlock source="view: board(status)" />
+      </PkmContext.Provider>
+    </QueryClientProvider>
+  );
+  const before = vi.fn();
+  const now = vi.fn();
+  const { rerender } = render(board(before));
+  rerender(board(now));
+  fireEvent.click(screen.getByRole("link", { name: "todo" }));
+  expect(now).toHaveBeenCalledWith("todo");
+  expect(before).not.toHaveBeenCalled();
 });
