@@ -1447,6 +1447,88 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     syncQueue.dispose();
   });
 
+  it("saves an edit typed during an upload under the new path when the note is renamed", async () => {
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    queryClient.setQueryData(childrenKey("root"), [makeNode("s3:a.md", "a.md", "markdown")]);
+    const firstPut = deferred<void>();
+    const puts: Array<{ id: string; text: string; ifMatch: string | null }> = [];
+    server.use(
+      http.put("/api/files/:id/content", async ({ params, request }) => {
+        const id = String(params.id);
+        puts.push({ id, text: await request.text(), ifMatch: request.headers.get("If-Match") });
+        if (puts.length === 1) {
+          await firstPut.promise;
+        } else if (id === "s3:a.md") {
+          return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+        }
+        return new HttpResponse(null, { status: 204, headers: { ETag: `"put-${puts.length}"` } });
+      }),
+      http.patch("/api/files/:id", () =>
+        HttpResponse.json(makeNode("s3:b.md", "b.md", "markdown"), {
+          headers: { ETag: '"put-1"' },
+        }),
+      ),
+    );
+
+    syncQueue.enqueueSave("s3:a.md", "one", '"etag-1"', "zero");
+    await vi.waitFor(() => expect(puts).toHaveLength(1));
+    syncQueue.enqueueSave("s3:a.md", "two", '"etag-1"', "zero");
+    await vi.waitFor(async () => {
+      expect((await readPendingWrite("s3:a.md"))?.text).toBe("two");
+    });
+    const renamed = opsQueue.renameFile("s3:a.md", "b.md", "a.md");
+    firstPut.resolve();
+    await renamed;
+
+    await vi.waitFor(() => expect(syncQueue.getFileState("s3:b.md").status).toBe("synced"));
+    expect(syncQueue.getFileState("s3:a.md").status).toBe("idle");
+    expect(puts.slice(1)).toEqual([{ id: "s3:b.md", text: "two", ifMatch: '"put-1"' }]);
+    expect(await readPendingWrite("s3:a.md")).toBeUndefined();
+    expect(await readPendingWrite("s3:b.md")).toBeUndefined();
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it.each(["create", "queued create", "rename"])(
+    "saves edits to a note that takes a deleted note's path by a %s",
+    async (how) => {
+      const { queryClient, syncQueue, opsQueue } = makeHarness();
+      const deleted = makeNode("s3:x.md", "x.md", "markdown");
+      const other = makeNode("s3:y.md", "y.md", "markdown");
+      queryClient.setQueryData(childrenKey("root"), [deleted, other]);
+      const puts: Array<{ id: string; text: string }> = [];
+      server.use(
+        http.delete("/api/files/:id", () => new HttpResponse(null, { status: 204 })),
+        http.post("/api/folders/root/files", () =>
+          HttpResponse.json(deleted, { status: 201, headers: { ETag: '"new-1"' } }),
+        ),
+        http.patch("/api/files/:id", () =>
+          HttpResponse.json(deleted, { headers: { ETag: '"new-1"' } }),
+        ),
+        http.put("/api/files/:id/content", async ({ params, request }) => {
+          puts.push({ id: String(params.id), text: await request.text() });
+          return new HttpResponse(null, { status: 204, headers: { ETag: '"new-2"' } });
+        }),
+      );
+
+      await opsQueue.deleteFile(deleted.id, "root", deleted);
+      await opsQueue.flushAll();
+      if (how === "rename") {
+        await opsQueue.renameFile(other.id, "x.md", "y.md");
+      } else {
+        setOnline(how === "create");
+        await opsQueue.createFile({ parentId: "root", name: "x.md", initialContent: "" });
+        setOnline(true);
+        await opsQueue.flushAll();
+      }
+      syncQueue.enqueueSave(deleted.id, "typed", '"new-1"', "");
+
+      await vi.waitFor(() => expect(puts).toEqual([{ id: "s3:x.md", text: "typed" }]));
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  );
+
   it("clears locked notes when a file or folder is deleted", async () => {
     const { queryClient, syncQueue, opsQueue } = makeHarness();
     const keep = makeNode("s3:keep.md", "keep.md", "markdown");

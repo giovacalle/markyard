@@ -685,6 +685,7 @@ export class OpsQueue {
           upsertVaultIndexNode(this.queryClient, parentId, created.node);
           void addCachedChild(parentId, created.node);
           void writeCachedFile(created.node.id, initialContent, created.revision);
+          this.syncQueue.unmarkDeletedFile(created.node.id);
           this.syncQueue.observeRemoteRevision(created.node.id, created.revision, initialContent);
           this.queryClient.setQueryData(["files", created.node.id, "content"], {
             text: initialContent,
@@ -756,6 +757,7 @@ export class OpsQueue {
           upsertVaultIndexNode(this.queryClient, parentId, created.node);
           void addCachedChild(parentId, created.node);
           void writeCachedFile(created.node.id, initialContent, created.revision);
+          this.syncQueue.unmarkDeletedFile(created.node.id);
           this.syncQueue.observeRemoteRevision(created.node.id, created.revision, initialContent);
           this.queryClient.setQueryData(["files", created.node.id, "content"], {
             text: initialContent,
@@ -797,6 +799,7 @@ export class OpsQueue {
         upsertVaultIndexNode(this.queryClient, parentId, created.node);
         void addCachedChild(parentId, created.node);
         void writeCachedFile(created.node.id, initialContent, created.revision);
+        this.syncQueue.unmarkDeletedFile(created.node.id);
         this.syncQueue.observeRemoteRevision(created.node.id, created.revision, initialContent);
         this.queryClient.setQueryData(["files", created.node.id, "content"], {
           text: initialContent,

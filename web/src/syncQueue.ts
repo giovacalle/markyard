@@ -879,7 +879,10 @@ export class SyncQueue {
     return this.chainWrite(fileId, () => deletePendingWrite(fileId));
   }
 
-  /** Re-allows local saves for a file whose queued deletion was discarded (rolled back). */
+  /**
+   * Re-allows local saves for a file whose queued deletion was discarded (rolled back), or for a
+   * new file that got a deleted one's id: on S3 the id is the path.
+   */
   unmarkDeletedFile(fileId: string): void {
     this.deletedFiles.delete(fileId);
   }
@@ -906,6 +909,7 @@ export class SyncQueue {
     const nextGen = Math.max(this.writeGeneration(localId), this.writeGeneration(realId)) + 1;
     this.generations.delete(localId);
     this.generations.set(realId, nextGen);
+    this.unmarkDeletedFile(realId);
 
     const discardVer = this.discardVersions.get(localId);
     if (discardVer !== undefined) {
@@ -941,9 +945,9 @@ export class SyncQueue {
     if (this.disposed || oldId === newId) {
       return;
     }
+    // The epoch stays: starting over from zero would let a save still waiting go on under `oldId`.
     this.bumpFileEpoch(oldId);
     this.cancelRetry(oldId);
-    this.fileEpochs.delete(oldId);
 
     if (this.generations.has(oldId)) {
       const nextGen = Math.max(this.writeGeneration(oldId), this.writeGeneration(newId)) + 1;
@@ -965,6 +969,8 @@ export class SyncQueue {
 
     if (this.deletedFiles.delete(oldId)) {
       this.deletedFiles.add(newId);
+    } else {
+      this.deletedFiles.delete(newId);
     }
 
     const syncedRev = this.syncedRevisions.get(oldId);
