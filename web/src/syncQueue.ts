@@ -388,10 +388,9 @@ export class SyncQueue {
     return next;
   }
 
-  /** Settles once the edits of `fileIds` now being stored are; `undefined` when there are none. */
-  unfinishedWrites(fileIds: Iterable<string>): Promise<unknown> | undefined {
-    const writes = Array.from(fileIds).flatMap((id) => this.writeChains.get(id) ?? []);
-    return writes.length === 0 ? undefined : Promise.allSettled(writes);
+  /** Settles once the edits of `fileIds` that are now being stored are. */
+  async settleWrites(fileIds: readonly string[]): Promise<void> {
+    await Promise.allSettled(fileIds.flatMap((id) => this.writeChains.get(id) ?? []));
   }
 
   /**

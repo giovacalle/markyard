@@ -218,6 +218,119 @@ it.each([
   },
 );
 
+it("sends an edit made while an earlier late one is moved", async () => {
+  const { queryClient, syncQueue } = await setUp(1, 1);
+  const oldId = "s3:old/0/0.md";
+  const saved: string[] = [];
+  server.use(
+    http.put("/api/files/:id/content", async ({ params, request }) => {
+      if (params.id === oldId) {
+        return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+      }
+      saved.push(await request.text());
+      return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
+    }),
+  );
+  // Saved from outside the transaction that takes the first edit away from the old path.
+  const taken = deferred<void>();
+  const savedLater = taken.promise.then(() =>
+    syncQueue.enqueueSave(oldId, "typed last", '"r1"', "base"),
+  );
+  const deleteRow = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "delete")!.value as (
+    key: IDBValidKey | IDBKeyRange,
+  ) => IDBRequest<undefined>;
+  vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (
+    this: IDBObjectStore,
+    key,
+  ) {
+    if (this.name === "outbox" && key === oldId) {
+      taken.resolve();
+    }
+    return deleteRow.call(this, key);
+  });
+  let moves = 0;
+
+  await remapFolderSubtreeIds({
+    queryClient,
+    syncQueue,
+    oldFolderId: "s3:old",
+    updatedFolder: makeNode("s3:new", "new", "folder"),
+    runSerialized: (fn) => {
+      moves += 1;
+      const moving = fn();
+      if (moves === 2) {
+        syncQueue.enqueueSave(oldId, "typed", '"r1"', "base");
+      }
+      return moving;
+    },
+  });
+
+  await vi.waitFor(() => expect(syncQueue.getFileState("s3:new/0/0.md").status).toBe("synced"));
+  await savedLater;
+  expect(saved).toEqual(["typed last"]);
+  expect(await readPendingWrite(oldId)).toBeUndefined();
+  syncQueue.dispose();
+});
+
+it("keeps an edit made while the answer to an earlier upload comes in during the move", async () => {
+  const { queryClient, syncQueue } = await setUp(1, 1);
+  const oldId = "s3:old/0/0.md";
+  const uploading = deferred<void>();
+  const answer = deferred<void>();
+  let remote = { text: "base", revision: '"r1"' };
+  server.use(
+    http.put("/api/files/:id/content", async ({ params, request }) => {
+      const text = await request.text();
+      if (params.id === oldId && text !== "first") {
+        return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+      }
+      if (request.headers.get("If-Match") !== remote.revision) {
+        return HttpResponse.json({ code: "conflict", message: "Changed" }, { status: 412 });
+      }
+      const revision = text === "first" ? '"r2"' : '"r3"';
+      remote = { text, revision };
+      if (text === "first") {
+        uploading.resolve();
+        await answer.promise;
+      }
+      return new HttpResponse(null, { status: 204, headers: { ETag: revision } });
+    }),
+    http.get("/api/files/:id/content", () =>
+      HttpResponse.text(remote.text, { headers: { ETag: remote.revision } }),
+    ),
+  );
+  syncQueue.enqueueSave(oldId, "first", '"r1"', "base");
+  await uploading.promise;
+  let moves = 0;
+
+  await remapFolderSubtreeIds({
+    queryClient,
+    syncQueue,
+    oldFolderId: "s3:old",
+    updatedFolder: makeNode("s3:new", "new", "folder"),
+    runSerialized: async (fn) => {
+      moves += 1;
+      const moving = fn();
+      if (moves === 2) {
+        syncQueue.enqueueSave(oldId, "typed last", '"r1"', "base");
+        answer.resolve();
+        await vi.waitFor(() =>
+          expect(queryClient.getQueryData(["files", oldId, "content"])).toMatchObject({
+            revision: '"r2"',
+          }),
+        );
+      }
+      return moving;
+    },
+  });
+
+  await vi.waitFor(() => expect(syncQueue.getFileState("s3:new/0/0.md").status).toBe("synced"));
+  expect(remote).toEqual({ text: "typed last", revision: '"r3"' });
+  expect((await readCachedFile("s3:new/0/0.md"))?.text).toBe("typed last");
+  expect(await readPendingWrite(oldId)).toBeUndefined();
+  syncQueue.dispose();
+});
+
 it("shows a queued rename in a subfolder already listed under its new path", async () => {
   const { queryClient, syncQueue, renamed } = await setUp(1, 1);
   const listed = renamed.listings.get("s3:new/0")!;

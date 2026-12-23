@@ -308,15 +308,18 @@ export async function remapFolderSubtreeIds(
     options.onOpsRewritten?.(rewrittenOps);
 
     // Edits made during the transaction above are stored right after it, under the old ids. The
-    // transfer below drops the ones still waiting, so they all have to be stored and moved first.
-    // Nothing may wait between the last check and the transfer.
+    // transfer below drops the ones still waiting, so they all have to be stored and moved first:
+    // until no edit was made during a whole pass. Nothing may wait between that and the transfer.
     const unsent = new Set(Array.from(withOutbox, (oldId) => nodes.get(oldId)!.id));
-    let writes = syncQueue?.unfinishedWrites(nodes.keys());
+    const oldIds = Array.from(nodes.keys());
+    const countEdits = () =>
+      oldIds.reduce((sum, id) => sum + (syncQueue?.writeGeneration(id) ?? 0), 0);
+    let editsBefore: number;
     do {
-      await writes;
+      editsBefore = countEdits();
+      await syncQueue?.settleWrites(oldIds);
       (await moveLatePendingWrites(nodes)).forEach((id) => unsent.add(id));
-      writes = syncQueue?.unfinishedWrites(nodes.keys());
-    } while (writes !== undefined);
+    } while (countEdits() !== editsBefore);
 
     remapListings(
       queryClient,

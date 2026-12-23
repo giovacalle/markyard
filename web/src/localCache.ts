@@ -1075,7 +1075,8 @@ export function completePendingWrite(
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const current = await db.outbox.get(fileId);
       const now = Date.now();
-      if (current === undefined || current.seq === syncedSeq) {
+      // `seq` starts over once a row is moved to a new id, so a newer edit can have the same one.
+      if (current === undefined || (current.seq === syncedSeq && current.text === syncedText)) {
         await db.outbox.delete(fileId);
         await db.files.put({ fileId, text: syncedText, revision: newRevision, updatedAt: now });
         return null;
@@ -2680,7 +2681,7 @@ export async function remapItemIdInDb(
 /**
  * Moves the edits that were stored under an old id (the keys of `nodes`) while
  * `remapItemIdsInDb` was running to the new ids, and answers those. Each replaces the earlier edit
- * moved by it, and keeps that one's base.
+ * moved by it, and keeps that one's base unless the earlier edit was uploaded meanwhile.
  */
 export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Promise<string[]> {
   return keep(async (db) => {
@@ -2693,8 +2694,11 @@ export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Pr
         const fileId = nodes.get(late.fileId)!.id;
         await db.outbox.delete(late.fileId);
         await db.files.delete(late.fileId);
-        const { baseRevision, baseText, seq } = (await db.outbox.get(fileId)) ?? late;
+        const earlier = await db.outbox.get(fileId);
         const { text, updatedAt } = late;
+        const { baseRevision, baseText } =
+          earlier === undefined || late.baseText === earlier.text ? late : earlier;
+        const seq = earlier?.seq ?? late.seq;
         // Another tab may be sending the earlier edit: the new `seq` keeps this one queued.
         await db.outbox.put({ fileId, text, baseRevision, baseText, seq: seq + 1, updatedAt });
         await db.files.put({ fileId, text, revision: baseRevision, updatedAt });
