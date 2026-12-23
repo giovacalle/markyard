@@ -15,12 +15,13 @@ import {
   type InvalidRequest,
   type NameExists,
 } from "../domain/errors.ts";
-import { decodeFolderNameBody, folderNameProblem, rustTrim } from "../domain/folders.ts";
+import { decodeFolderNameBody, folderNameProblem } from "../domain/folders.ts";
 import { decodePatchBody } from "../domain/move.ts";
 import { isValidIdempotencyKey } from "../domain/vault-paths.ts";
 import { isLiveFolderItem, nodeOf, parentOf } from "../domain/vault.ts";
 import { badMoveBody, checkDestinationId, CYCLE, pathToRoot, planMove, ROOT_MOVE } from "./move.ts";
 import { VaultStore, type FolderStep, type StoreFailure, type VaultStoreService } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 type FolderEffect<A, E = StoreFailure> = Effect.Effect<A, E, VaultStore>;
 type WriteFailure = StoreFailure | InvalidRequest | NameExists | Conflict;

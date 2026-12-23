@@ -10,7 +10,6 @@ import {
   NameExists,
   NotFound,
   NotImplemented,
-  PreconditionRequired,
   RateLimited,
   TokenExpired,
   TooLarge,
@@ -26,12 +25,11 @@ export const NameExists409 = HttpApiSchema.status(409)(NameExists);
 export const Conflict412 = HttpApiSchema.status(412)(Conflict);
 export const TokenExpired410 = HttpApiSchema.status(410)(TokenExpired);
 export const TooLarge413 = HttpApiSchema.status(413)(TooLarge);
-export const PreconditionRequired428 = HttpApiSchema.status(428)(PreconditionRequired);
 export const RateLimited429 = HttpApiSchema.status(429)(RateLimited);
 export const NotImplemented501 = HttpApiSchema.status(501)(NotImplemented);
 export const UpstreamError502 = HttpApiSchema.status(502)(UpstreamError);
 
-/** What any route behind `signedIn` and Drive can fail with. */
+/** What any route behind `signedInSession` and Drive can fail with. */
 export const DriveErrors = [
   Unauthenticated401,
   NotFound404,

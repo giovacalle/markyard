@@ -8,7 +8,7 @@
 import * as Effect from "effect/Effect";
 
 import { asciiLower } from "../domain/drive.ts";
-import { base64UrlNoPad, hex, utf8 } from "../domain/encoding.ts";
+import { base64UrlNoPad, hex } from "../domain/encoding.ts";
 import {
   notImplemented,
   notSignedIn,
@@ -47,6 +47,14 @@ import {
   type Upstream,
 } from "./ports.ts";
 import { formPost, sendBuffered } from "./upstream.ts";
+import {
+  type CallbackOutcome,
+  GOOGLE_FAILED,
+  INVALID_REQUEST,
+  type LoginRedirect,
+  nonceOf,
+  sha256,
+} from "./signIn.ts";
 
 const OIDC_SCOPE = "openid email profile";
 /** Renew a sliding OIDC session once it is at least one day old. */
@@ -55,13 +63,6 @@ export const SESSION_RENEW_AFTER = 86_400;
 export const EPOCH_CACHE_SECONDS = 300;
 /** Tolerate up to one minute of clock skew before rejecting a future `iat`. */
 export const FUTURE_IAT_SKEW_SECONDS = 60;
-
-const nonceOf = (random: Uint8Array): Uint8Array => random.slice(48, 60);
-
-const sha256 = (text: string): Effect.Effect<Uint8Array> =>
-  Effect.promise(() => crypto.subtle.digest("SHA-256", utf8(text) as BufferSource)).pipe(
-    Effect.map((digest) => new Uint8Array(digest)),
-  );
 
 /** Creates an isolated per-`makeFetch` cache for JWKS keys and per-email session epochs. */
 export const makeOidcCache = (): OidcCacheService => {
@@ -79,28 +80,6 @@ export const makeOidcCache = (): OidcCacheService => {
   };
 };
 
-export interface OidcLoginRedirect {
-  readonly location: string;
-  readonly stateCookie: string;
-}
-
-export type OidcCallbackOutcome =
-  | { readonly _tag: "SignedIn"; readonly sessionCookie: string }
-  | { readonly _tag: "Failed"; readonly status: 400 | 502; readonly message: string }
-  | { readonly _tag: "NotAllowed" };
-
-const INVALID_REQUEST = {
-  _tag: "Failed",
-  status: 400,
-  message: "The sign-in request was not valid. Try again.",
-} as const;
-
-const GOOGLE_FAILED = {
-  _tag: "Failed",
-  status: 502,
-  message: "Google did not complete the sign-in. Try again.",
-} as const;
-
 const decodeIdTokenField = (json: unknown): string | undefined => {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return undefined;
   const idToken = (json as Record<string, unknown>)["id_token"];
@@ -108,40 +87,37 @@ const decodeIdTokenField = (json: unknown): string | undefined => {
 };
 
 /** `GET /api/auth/login` in OIDC mode: `openid email profile`, PKCE S256, and `nonce = state`. */
-export const oidcLogin: Effect.Effect<
-  OidcLoginRedirect,
-  never,
-  AppConfig | Entropy | CookieSealer
-> = Effect.gen(function* () {
-  const config = yield* AppConfig;
-  const random = yield* (yield* Entropy).random64;
-  const state = hex(random.slice(0, 16));
-  const verifier = base64UrlNoPad(random.slice(16, 48));
-  const challenge = base64UrlNoPad(yield* sha256(verifier));
-  const query = new URLSearchParams([
-    ["response_type", "code"],
-    ["client_id", config.clientId],
-    ["redirect_uri", `${config.publicOrigin}/api/auth/callback`],
-    ["scope", OIDC_SCOPE],
-    ["state", state],
-    ["nonce", state],
-    ["code_challenge", challenge],
-    ["code_challenge_method", "S256"],
-  ]).toString();
-  const sealer = yield* CookieSealer;
-  const sealed = yield* sealer.seal(encodeSignInState({ state, verifier }), nonceOf(random));
-  return {
-    location: `${config.google.auth}?${query}`,
-    stateCookie: `${STATE_COOKIE}=${sealed}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
-  };
-});
+export const oidcLogin: Effect.Effect<LoginRedirect, never, AppConfig | Entropy | CookieSealer> =
+  Effect.gen(function* () {
+    const config = yield* AppConfig;
+    const random = yield* (yield* Entropy).random64;
+    const state = hex(random.slice(0, 16));
+    const verifier = base64UrlNoPad(random.slice(16, 48));
+    const challenge = base64UrlNoPad(yield* sha256(verifier));
+    const query = new URLSearchParams([
+      ["response_type", "code"],
+      ["client_id", config.clientId],
+      ["redirect_uri", `${config.publicOrigin}/api/auth/callback`],
+      ["scope", OIDC_SCOPE],
+      ["state", state],
+      ["nonce", state],
+      ["code_challenge", challenge],
+      ["code_challenge_method", "S256"],
+    ]).toString();
+    const sealer = yield* CookieSealer;
+    const sealed = yield* sealer.seal(encodeSignInState({ state, verifier }), nonceOf(random));
+    return {
+      location: `${config.google.auth}?${query}`,
+      stateCookie: `${STATE_COOKIE}=${sealed}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
+    };
+  });
 
 /** `GET /api/auth/callback` in OIDC mode: exchange code, verify ID token, seal epoch-bound cookie. */
 export const oidcCallback = (
   url: URL,
   cookieHeader: string | null,
 ): Effect.Effect<
-  OidcCallbackOutcome,
+  CallbackOutcome,
   never,
   AppConfig | Entropy | CookieSealer | Upstream | StateStore | OidcCache
 > =>

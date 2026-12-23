@@ -3,19 +3,10 @@
 
 import { asciiLower } from "./drive.ts";
 import { utf8 } from "./encoding.ts";
+import { isRustString, rustTrim } from "./text.ts";
 
 /** Longest file name, in UTF-8 bytes. */
 export const MAX_NAME_BYTES = 255;
-
-/** Rust `char::is_whitespace` (Unicode `White_Space`); unlike JS `trim` it has U+0085, not U+FEFF. */
-const WS =
-  "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
-const LEADING_WS = new RegExp(`^[${WS}]+`);
-const TRAILING_WS = new RegExp(`[${WS}]+$`);
-
-/** Rust `str::trim`. */
-export const rustTrim = (text: string): string =>
-  text.replace(LEADING_WS, "").replace(TRAILING_WS, "");
 
 /** Rust `create::name_problem`: why `name` (already trimmed) cannot be a Markdown file name. */
 export const nameProblem = (name: string): string | undefined => {
@@ -26,9 +17,6 @@ export const nameProblem = (name: string): string | undefined => {
   if (utf8(name).length > MAX_NAME_BYTES) return "A file name can be at most 255 bytes long.";
   return undefined;
 };
-
-/** A UTF-16 string with an unpaired surrogate, which serde_json refuses to decode. */
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 /**
  * The `name` of a rename body, decoded the way serde decodes Rust `RenameBody { name: String }`:
@@ -49,7 +37,7 @@ export const decodeRenameBody = (bytes: Uint8Array): string | undefined => {
   } else if (typeof json === "object" && json !== null) {
     name = (json as Record<string, unknown>)["name"];
   }
-  return typeof name === "string" && !LONE_SURROGATE.test(name) ? name : undefined;
+  return isRustString(name) ? name : undefined;
 };
 
 const U64_MAX = 0xffff_ffff_ffff_ffffn;

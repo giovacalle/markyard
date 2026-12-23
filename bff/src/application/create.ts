@@ -4,7 +4,8 @@
 
 import * as Effect from "effect/Effect";
 
-import { decodeCreateBody, nameProblem, rustTrim } from "../domain/create.ts";
+import { decodeCreateBody } from "../domain/create.ts";
+import { nameProblem } from "../domain/files.ts";
 import { isValidId, MAX_FILE_BYTES, type Node } from "../domain/drive.ts";
 import { utf8 } from "../domain/encoding.ts";
 import {
@@ -19,6 +20,7 @@ import {
 } from "../domain/errors.ts";
 import { isLiveFolderItem } from "../domain/vault.ts";
 import { ResponseSink, VaultStore, type StoreFailure } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 export type CreateFailure = StoreFailure | InvalidRequest | NameExists | TooLarge;
 

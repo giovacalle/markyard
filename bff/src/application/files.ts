@@ -1,5 +1,5 @@
 // File use cases (port of Rust `core/src/files.rs`): read and save a file's bytes, rename a
-// Markdown file, move a file to the trash. Each one runs after `signedIn` gave the access token.
+// Markdown file, move a file to the trash. Each one runs for a signed-in session.
 
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -27,7 +27,7 @@ import {
   type PreconditionRequired,
   type TooLarge,
 } from "../domain/errors.ts";
-import { decodeRenameBody, nameProblem, parseU64, rustTrim } from "../domain/files.ts";
+import { decodeRenameBody, nameProblem, parseU64 } from "../domain/files.ts";
 import { decodePatchBody } from "../domain/move.ts";
 import {
   isLiveFileItem,
@@ -38,6 +38,7 @@ import {
 } from "../domain/vault.ts";
 import { badMoveBody, checkDestinationId, planMove } from "./move.ts";
 import { ResponseSink, VaultStore, type StoreFailure } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 /** What `GET /api/files/{id}/content` answers: the raw body stream and revision etag. */
 export interface FileContent {
