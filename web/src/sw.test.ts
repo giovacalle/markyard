@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import lazyViewsSource from "./components/lazyViews.ts?raw";
 import {
   buildServiceWorkerSource,
   collectPrecacheUrls,
   collectServiceWorkerHashInputs,
+  OFFLINE_LAZY_MODULES,
   PLUGIN_SANDBOX_URL,
   SHELL_CACHE_PREFIX,
   STATIC_SHELL_URLS,
@@ -193,6 +195,14 @@ describe("collectPrecacheUrls", () => {
       `${SRC}/components/Editor.tsx`,
     ),
     "assets/codemirror-h.js": chunk(false),
+    // The panels and dialogs of `lazyViews.ts`, sharing a chunk of their own.
+    ...Object.fromEntries(
+      OFFLINE_LAZY_MODULES.filter((path) => !path.endsWith("/Editor.tsx")).map((path, index) => [
+        `assets/view-${index}.js`,
+        chunk(false, ["assets/shared-v.js"], [], [], `${SRC}${path}`),
+      ]),
+    ),
+    "assets/shared-v.js": chunk(false),
     // Reached only through import() from that chunk: cached by the fetch handler on first use.
     "assets/ConflictMerge-e.js": chunk(
       false,
@@ -229,7 +239,9 @@ describe("collectPrecacheUrls", () => {
         "/assets/index-a.js",
         "/assets/logo-c.svg",
         "/assets/plugin-sandbox-a1b2c3d4.js",
+        "/assets/shared-v.js",
         "/assets/vendor-b.js",
+        ...[0, 1, 2, 3, 4].map((index) => `/assets/view-${index}.js`),
       ].sort(),
     );
   });
@@ -237,6 +249,14 @@ describe("collectPrecacheUrls", () => {
   it("leaves Mermaid, KaTeX, the merge view and rich copy out of the precache", () => {
     const urls = collectPrecacheUrls(bundle).join("\n");
     expect(urls).not.toMatch(/mermaid|editorKatex|KaTeX|ConflictMerge|richHtml/);
+  });
+
+  it("lists every view of lazyViews.ts, so each one opens offline", () => {
+    const views = Array.from(lazyViewsSource.matchAll(/import\("\.(\/\w+)"\)/g), (m) => m[1]);
+    expect(views.length).toBeGreaterThan(0);
+    for (const view of views) {
+      expect(OFFLINE_LAZY_MODULES).toContain(`/components${view}.tsx`);
+    }
   });
 
   it("fails the build when the Editor or sandbox runtime asset cannot be found", () => {

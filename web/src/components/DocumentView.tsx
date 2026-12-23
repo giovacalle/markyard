@@ -28,6 +28,7 @@ import {
   type DriveNode,
   type Revision,
 } from "../api";
+import { hasUploadPlaceholder } from "../attachmentResolver";
 import { collectKnownTags } from "../attachmentTags";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { normalizeFileName, stripMarkdownExtension } from "../fileName";
@@ -37,7 +38,6 @@ import {
   parseFrontmatterEditable,
   splitFrontmatter,
 } from "../frontmatter";
-import { hasUploadPlaceholder } from "../imageUploads";
 import {
   CACHE_STALE_TIMESTAMP,
   deleteCachedRemoteFile,

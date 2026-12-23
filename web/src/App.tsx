@@ -66,19 +66,23 @@ import { PluginSandboxWarmup } from "./components/PluginSandboxWarmup";
 import { IconTooltip } from "./components/IconTooltip";
 import { MoveDialog } from "./components/MoveDialog";
 import {
+  AttachmentsView,
   NewFromTemplateDialog,
-  type NewFromTemplateRequest,
-} from "./components/NewFromTemplateDialog";
+  preloadViews,
+  SettingsDialog,
+  TasksView,
+  VaultOnboarding,
+  VaultPickerDialog,
+} from "./components/lazyViews";
+import type { NewFromTemplateRequest } from "./components/NewFromTemplateDialog";
 import {
   AttachmentsMoveNotices,
   dismissAttachmentsMoveNotices,
   showAttachmentsFolderKept,
 } from "./components/MoveAttachmentsDialog";
-import { SettingsDialog, type SettingsSection } from "./components/SettingsDialog";
-import { VaultOnboarding, VaultPickerDialog } from "./components/VaultPickerDialog";
+import type { SettingsSection } from "./components/SettingsDialog";
 import { SyncInspector } from "./components/SyncInspector";
-import { TasksView } from "./components/TasksView";
-import { AttachmentsView, type FocusAttachmentRequest } from "./components/AttachmentsView";
+import type { FocusAttachmentRequest } from "./components/AttachmentsView";
 import { useOnlineStatus } from "./useOnlineStatus";
 import {
   DeleteFolderDialog,
@@ -800,7 +804,9 @@ function SessionContent({
 
   useEffect(() => {
     if (rootEnabled) {
-      void preloadEditor().catch(() => undefined);
+      void preloadEditor()
+        .catch(() => undefined)
+        .then(preloadViews);
     }
   }, [rootEnabled]);
 
@@ -1897,17 +1903,19 @@ function SessionContent({
                 onNotice={setMoveError}
               />
 
-              <NewFromTemplateDialog
-                open={newFromTemplateOpen}
-                rootFolder={rootQuery.data}
-                defaultFolderId={
-                  openFileId !== null
-                    ? (knownParentId(queryClient, openFileId) ?? rootQuery.data?.id)
-                    : rootQuery.data?.id
-                }
-                onClose={() => setNewFromTemplateOpen(false)}
-                onCreate={handleCreateFromTemplate}
-              />
+              {newFromTemplateOpen && (
+                <NewFromTemplateDialog
+                  open
+                  rootFolder={rootQuery.data}
+                  defaultFolderId={
+                    openFileId !== null
+                      ? (knownParentId(queryClient, openFileId) ?? rootQuery.data?.id)
+                      : rootQuery.data?.id
+                  }
+                  onClose={() => setNewFromTemplateOpen(false)}
+                  onCreate={handleCreateFromTemplate}
+                />
+              )}
 
               <DeleteFolderDialog
                 folder={deleteFolderTarget}
@@ -1915,39 +1923,43 @@ function SessionContent({
                 onDeleted={handleFolderDeleted}
               />
 
-              <SettingsDialog
-                open={settingsOpen}
-                initialSection={settingsSection}
-                onClose={() => {
-                  setSettingsOpen(false);
-                  setSettingsSection(undefined);
-                }}
-                backend={session.backend}
-                vaultName={rootQuery.data?.name}
-                onChangeVault={() => {
-                  setSettingsOpen(false);
-                  setSettingsSection(undefined);
-                  setVaultPickerOpen(true);
-                }}
-                theme={theme}
-                onThemeChange={onThemeChange}
-                cloudSync={session.cloudSync}
-                vaultPinned={vaultPinned}
-                onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
-                pendingSyncCount={pendingSyncCount}
-                onClearCache={() => resetVault()}
-              />
+              {settingsOpen && (
+                <SettingsDialog
+                  open
+                  initialSection={settingsSection}
+                  onClose={() => {
+                    setSettingsOpen(false);
+                    setSettingsSection(undefined);
+                  }}
+                  backend={session.backend}
+                  vaultName={rootQuery.data?.name}
+                  onChangeVault={() => {
+                    setSettingsOpen(false);
+                    setSettingsSection(undefined);
+                    setVaultPickerOpen(true);
+                  }}
+                  theme={theme}
+                  onThemeChange={onThemeChange}
+                  cloudSync={session.cloudSync}
+                  vaultPinned={vaultPinned}
+                  onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
+                  pendingSyncCount={pendingSyncCount}
+                  onClearCache={() => resetVault()}
+                />
+              )}
               <AttachmentsMoveNotices />
               <FolderOperationProgress />
               <PluginSandboxWarmup />
 
-              <VaultPickerDialog
-                open={vaultPickerOpen}
-                backend={session.backend}
-                currentRootId={rootQuery.data?.id}
-                onClose={() => setVaultPickerOpen(false)}
-                onPicked={handleVaultPicked}
-              />
+              {vaultPickerOpen && (
+                <VaultPickerDialog
+                  open
+                  backend={session.backend}
+                  currentRootId={rootQuery.data?.id}
+                  onClose={() => setVaultPickerOpen(false)}
+                  onPicked={handleVaultPicked}
+                />
+              )}
             </div>
           </PkmContext.Provider>
         </CapabilitiesContext.Provider>

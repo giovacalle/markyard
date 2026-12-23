@@ -1172,3 +1172,10 @@ export function unresolvedReasonLabel(reason: AttachmentUnresolvedReason): strin
       return "Image index unavailable";
   }
 }
+
+const UPLOAD_PLACEHOLDER_PATTERN = /!\[Uploading [^\]]*…\]\(\)/;
+
+/** Whether `text` currently contains an image upload placeholder (`![Uploading …]()`). */
+export function hasUploadPlaceholder(text: string): boolean {
+  return UPLOAD_PLACEHOLDER_PATTERN.test(text);
+}
