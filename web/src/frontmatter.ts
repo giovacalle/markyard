@@ -167,19 +167,16 @@ function scalarOrList(key: string, raw: string): string | string[] {
 
 /** Parses simple `key: value` frontmatter (scalars, `[a, b]` and `- item` lists), or `null`. */
 export function parseFrontmatter(text: string): Frontmatter | null {
-  const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
-  if (lines[0]?.trimEnd() !== "---") {
+  const block = scanFrontmatter(text);
+  if (block === null) {
     return null;
   }
-  const close = lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line));
-  if (close === -1) {
-    return null;
-  }
+  const { lines, close } = block;
 
   const properties: FrontmatterProperty[] = [];
   // Keys written with no inline value (`key:`), the only ones that can own `- item` lines.
   const listKeys = new Set<FrontmatterProperty>();
-  for (const line of lines.slice(1, close)) {
+  for (const { text: line } of lines.slice(1, close)) {
     // Items may sit at the key's own indent (`key:\n- a`, PyYAML's default style).
     const item = /^\s*-\s+(.*)$/.exec(line);
     const last = properties.at(-1);
@@ -211,13 +208,7 @@ export function parseFrontmatter(text: string): Frontmatter | null {
     }
   }
 
-  const lineBreaks = text.match(/\r\n|\r|\n/g) ?? [];
-  let end = text.startsWith("\uFEFF") ? 1 : 0;
-  for (let i = 0; i < close; i += 1) {
-    end += lines[i].length + (lineBreaks[i]?.length ?? 0);
-  }
-  end += lines[close].length;
-  return { end, endLine: close + 1, properties };
+  return { end: lines[close].end, endLine: close + 1, properties };
 }
 
 /** Unique non-empty tag values from parsed frontmatter (order preserved, deduped case-insensitively). */
@@ -272,10 +263,19 @@ function detectEol(text: string): "\r\n" | "\n" | "\r" {
   return "\n";
 }
 
-function scanLines(text: string, startOffset: number): ScannedLine[] {
+/**
+ * The lines of the leading frontmatter, or `null` without a closed block: the opening fence, up to
+ * the closing one at index `close`, then the first line of the body if there is one. The rest of
+ * the note is not read: this runs on every keystroke, and for every note of the vault in queries.
+ */
+function scanFrontmatter(text: string): { lines: ScannedLine[]; close: number } | null {
+  let pos = text.startsWith("\uFEFF") ? 1 : 0;
+  if (!text.startsWith("---", pos)) {
+    return null;
+  }
   const lines: ScannedLine[] = [];
-  let pos = startOffset;
-  while (pos < text.length) {
+  let close = -1;
+  while (pos < text.length && (close === -1 || lines.length === close + 1)) {
     let end = pos;
     while (end < text.length && text[end] !== "\n" && text[end] !== "\r") {
       end += 1;
@@ -289,10 +289,18 @@ function scanLines(text: string, startOffset: number): ScannedLine[] {
       eol = "\r";
     }
     const next = end + eol.length;
-    lines.push({ text: text.slice(pos, end), start: pos, end, eol, next });
+    const line = text.slice(pos, end);
+    if (lines.length === 0) {
+      if (line.trimEnd() !== "---") {
+        return null;
+      }
+    } else if (close === -1 && /^(---|\.\.\.)\s*$/.test(line)) {
+      close = lines.length;
+    }
+    lines.push({ text: line, start: pos, end, eol, next });
     pos = next;
   }
-  return lines;
+  return close === -1 ? null : { lines, close };
 }
 
 /**
@@ -469,15 +477,12 @@ function formatFlowList(items: readonly string[]): string {
  * surgical round-trip editing. Returns `null` when the note has no closed frontmatter block.
  */
 export function parseFrontmatterEditable(text: string): EditableFrontmatter | null {
+  const block = scanFrontmatter(text);
+  if (block === null) {
+    return null;
+  }
+  const { lines, close } = block;
   const bom = text.startsWith("\uFEFF");
-  const lines = scanLines(text, bom ? 1 : 0);
-  if (lines.length === 0 || lines[0].text.trimEnd() !== "---") {
-    return null;
-  }
-  const close = lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(line.text));
-  if (close === -1) {
-    return null;
-  }
 
   const eol = lines[0].eol || detectEol(text);
   const openEnd = lines[0].next;
@@ -794,10 +799,13 @@ export function parseFrontmatterEditable(text: string): EditableFrontmatter | nu
 
 /**
  * Splits a note into its leading frontmatter prefix (including closing fence and at most one blank
- * separator line) and its editable body, guaranteeing `frontmatterRaw + body === text`.
+ * separator line) and its editable body, guaranteeing `frontmatterRaw + body === text`. Pass `fm`
+ * when `text` is already parsed.
  */
-export function splitFrontmatter(text: string): SplitFrontmatterResult {
-  const fm = parseFrontmatterEditable(text);
+export function splitFrontmatter(
+  text: string,
+  fm: EditableFrontmatter | null = parseFrontmatterEditable(text),
+): SplitFrontmatterResult {
   if (fm === null) {
     return { frontmatterRaw: "", body: text, bodyStart: 0, frontmatterLineCount: 0 };
   }

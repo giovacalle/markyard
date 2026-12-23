@@ -23,6 +23,19 @@ vi.mock("./localCache", async (importOriginal) => {
   };
 });
 
+/** Called by each render of a query's results. */
+const resultRenders = vi.hoisted(() => vi.fn());
+vi.mock("./queryFormat", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./queryFormat")>();
+  return {
+    ...actual,
+    formatQueryFooter: (...args: Parameters<typeof actual.formatQueryFooter>) => {
+      resultRenders();
+      return actual.formatQueryFooter(...args);
+    },
+  };
+});
+
 function setupEditorVault(notes: { id: string; name: string; text: string }[], currentId: string) {
   const queryClient = new QueryClient();
   const root: DriveNode = {
@@ -216,10 +229,10 @@ describe("Editor inline query previews integration", () => {
       ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
     });
 
-    // The editor draws a checkbox for the note's own task too: wait for the query's.
-    const results = () => within(view.dom).getByRole("region", { name: "Query results" });
+    // The editor shows its own checkbox for B before the query has run.
     await waitFor(() => {
-      expect(within(results()).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
+      const results = within(view.dom).getByRole("region", { name: "Query results" });
+      expect(within(results).getByRole("checkbox", { name: "B" })).toBeInTheDocument();
     });
 
     // Delete "- [ ] A\n" (8 chars) outside the query block so the widget's cached offsets are stale.
@@ -1242,5 +1255,55 @@ describe("Editor inline query previews integration", () => {
       expect(within(view.dom).getByRole("checkbox", { name: "Typed" })).toBeInTheDocument();
     });
     expect(within(view.dom).getByRole("alert")).toBe(alertBefore);
+  });
+
+  it("leaves a query's results alone while the text around it is typed", async () => {
+    const text = "- [ ] Ty\n\n```query\ntype: tasks\n```\n";
+    const { queryClient, pkm, syncQueue } = setupEditorVault(
+      [
+        { id: "n-self", name: "Self.md", text },
+        { id: "n-other", name: "Other.md", text: "- [ ] Other task\n" },
+      ],
+      "n-self",
+    );
+    let live = text;
+    const onChange = (next: string) => {
+      live = next;
+    };
+    const onToggleTask = vi.fn();
+    const getFullText = () => live;
+    const element = () => (
+      <QueryClientProvider client={queryClient}>
+        <SyncQueueContext.Provider value={syncQueue}>
+          <PkmContext.Provider value={pkm}>
+            <Editor
+              initialText={text}
+              text={live}
+              onChange={onChange}
+              onToggleTask={onToggleTask}
+              getFullText={getFullText}
+            />
+          </PkmContext.Provider>
+        </SyncQueueContext.Provider>
+      </QueryClientProvider>
+    );
+    const { getByTestId, rerender } = render(element());
+    const { view } = getShadowView(getByTestId("editor-host"));
+    act(() => {
+      ensureSyntaxTree(view.state, view.state.doc.length, 5_000);
+    });
+    await within(view.dom).findByRole("checkbox", { name: "Other task" });
+    // Past the first settling renders, such as the live draft's.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+
+    resultRenders.mockClear();
+    for (const char of "ped") {
+      act(() => view.dispatch({ changes: { from: live.indexOf("\n"), insert: char } }));
+      rerender(element());
+    }
+    expect(resultRenders).not.toHaveBeenCalled();
+    // Once the typing pauses, the results follow it.
+    const results = within(view.dom).getByRole("region", { name: "Query results" });
+    expect(await within(results).findByRole("checkbox", { name: "Typed" })).toBeInTheDocument();
   });
 });

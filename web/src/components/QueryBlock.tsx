@@ -2,8 +2,10 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import {
   createContext,
+  memo,
   type ReactNode,
   useContext,
+  useDeferredValue,
   useEffect,
   useId,
   useMemo,
@@ -562,8 +564,11 @@ function VaultQueryBlock({
   );
 }
 
-/** Renders a declarative ` ```query ` fenced code block live against locally cached notes. */
-export function QueryBlock({
+/**
+ * Renders a declarative ` ```query ` fenced code block live against locally cached notes. Memoized:
+ * the editor around it renders on every keystroke.
+ */
+export const QueryBlock = memo(function QueryBlock({
   source,
   ordinal,
   currentNoteText,
@@ -584,6 +589,14 @@ export function QueryBlock({
   onToggleTask?: (nextText: string) => void;
   onContentChange?: () => void;
 }) {
+  // Typing in the fence stays urgent; the query runs over the vault once it can.
+  const deferredSource = useDeferredValue(source);
+  // An edit undone before the deferred render changes no result, but the widget reserved its height.
+  useEffect(() => {
+    if (source === deferredSource) {
+      onContentChange?.();
+    }
+  }, [source, deferredSource, onContentChange]);
   const queryClient = useContext(QueryClientContext);
   const sharedDocs = useContext(SharedVaultDocsContext);
   const pkm = usePkm();
@@ -592,7 +605,7 @@ export function QueryBlock({
   if (sharedDocs !== undefined) {
     return (
       <QueryBlockContent
-        source={source}
+        source={deferredSource}
         ordinal={ordinal}
         docs={sharedDocs}
         pkm={pkm}
@@ -609,7 +622,7 @@ export function QueryBlock({
   if (!queryClient) {
     return (
       <QueryBlockContent
-        source={source}
+        source={deferredSource}
         ordinal={ordinal}
         docs={[]}
         pkm={pkm}
@@ -625,7 +638,7 @@ export function QueryBlock({
   }
   return (
     <VaultQueryBlock
-      source={source}
+      source={deferredSource}
       ordinal={ordinal}
       pkm={pkm}
       syncQueue={syncQueue}
@@ -637,4 +650,4 @@ export function QueryBlock({
       onContentChange={onContentChange}
     />
   );
-}
+});
