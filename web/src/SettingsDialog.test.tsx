@@ -2,7 +2,7 @@ import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import type { ComponentProps } from "react";
+import type { ComponentProps, JSXElementConstructor, ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { todayNoteName } from "./commandSearch";
@@ -10,6 +10,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { getCustomCssSheet, resetCustomCssForTests } from "./customCss";
 import { isNoteLocked, setNoteLocked } from "./lockedNotes";
 import { getSettings, resetSettings, updateSettings } from "./settings";
+import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { resetUserPluginsForTests } from "./userPlugins";
 import { getViewPrefs } from "./viewPrefs";
 import { findNoteHeading } from "./test-editor";
@@ -64,7 +65,10 @@ function showSection(dialog: HTMLElement, name: string) {
   fireEvent.click(within(dialog).getByRole("tab", { name }));
 }
 
-function renderSettings(overrides: Partial<ComponentProps<typeof SettingsDialog>> = {}) {
+function renderSettings(
+  overrides: Partial<ComponentProps<typeof SettingsDialog>> = {},
+  wrapper?: JSXElementConstructor<{ children: ReactNode }>,
+) {
   render(
     <SettingsDialog
       open
@@ -80,17 +84,27 @@ function renderSettings(overrides: Partial<ComponentProps<typeof SettingsDialog>
       onClearCache={vi.fn(async () => {})}
       {...overrides}
     />,
+    { wrapper },
   );
   return screen.getByRole("dialog", { name: "Settings" });
 }
 
 /** The dialog moves focus into itself after opening; wait for that before steering focus. */
-async function renderSettledSettings(
-  overrides: Partial<ComponentProps<typeof SettingsDialog>> = {},
-) {
-  const dialog = renderSettings(overrides);
+async function renderSettledSettings(...args: Parameters<typeof renderSettings>) {
+  const dialog = renderSettings(...args);
   await vi.waitFor(() => expect(document.activeElement).not.toBe(document.body));
   return dialog;
+}
+
+/** The settled dialog with the query client and save queue the app gives it, to read the vault. */
+function renderVaultSettings() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const syncQueue = new SyncQueue(queryClient);
+  return renderSettledSettings({}, ({ children }) => (
+    <QueryClientProvider client={queryClient}>
+      <SyncQueueContext value={syncQueue}>{children}</SyncQueueContext>
+    </QueryClientProvider>
+  ));
 }
 
 const SECTIONS = ["Appearance", "Editor", "Vault", "Plugins", "Sync & Storage"];
@@ -322,10 +336,7 @@ describe("Settings dialog", () => {
   });
 
   it("edits folder settings, rejects invalid names and resets a customized folder", async () => {
-    vault();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const dialog = renderSettings();
     showSection(dialog, "Vault");
 
     const attachments = within(dialog).getByLabelText("Attachments folder");
@@ -369,10 +380,7 @@ describe("Settings dialog", () => {
   });
 
   it("validates and normalizes vault-relative paths for Attachments, Templates and Daily notes folders", async () => {
-    vault();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const dialog = renderSettings();
     showSection(dialog, "Vault");
 
     const attachments = within(dialog).getByLabelText("Attachments folder");
@@ -437,14 +445,12 @@ describe("Settings dialog", () => {
   });
 
   it("toggles theme, link previews and view modes, with no default mode setting", async () => {
-    vault();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const onThemeChange = vi.fn();
+    const dialog = renderSettings({ onThemeChange });
 
     const theme = within(dialog).getByRole("radiogroup", { name: "Theme" });
     fireEvent.click(within(theme).getByRole("radio", { name: "Dark" }));
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(onThemeChange).toHaveBeenCalledWith("dark");
 
     const layout = within(dialog).getByRole("radiogroup", { name: "Layout" });
     expect(within(layout).getByRole("radio", { name: "Default" })).toHaveAttribute(
@@ -499,10 +505,7 @@ describe("Settings dialog", () => {
   });
 
   it("shows the cloud sync status as local only when cloud sync is off", async () => {
-    vault({ cloudSync: false });
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const dialog = renderSettings({ cloudSync: false });
     showSection(dialog, "Sync & Storage");
     expect(within(dialog).getByTestId("settings-cloud-sync")).toHaveTextContent(/^Local only$/);
   });
@@ -718,12 +721,9 @@ describe("Settings dialog", () => {
   });
 
   it("reports custom CSS disabled by ?nocss=1", async () => {
-    vault();
     history.replaceState(null, "", "/?nocss=1");
     resetCustomCssForTests();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-    const dialog = await openSettingsFromAccount();
+    const dialog = renderSettings();
     expect(within(dialog).getByTestId("settings-custom-css-status")).toHaveTextContent(
       "Disabled for this load by ?nocss=1",
     );
@@ -1001,10 +1001,7 @@ describe("folder picker", () => {
 
   it("lists vault folders by full path from the vault index, filters as you type, and saves a chosen option", async () => {
     vaultWithNestedFolders();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     const templates = within(dialog).getByRole("combobox", { name: "Templates folder" });
@@ -1058,10 +1055,7 @@ describe("folder picker", () => {
 
   it("lists nested vault folders for the Styles folder and saves a nested selection", async () => {
     vaultWithNestedFolders();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     // Appearance tab is active and holds Styles folder, which accepts vault-relative paths.
     const styles = within(dialog).getByRole("combobox", { name: "Styles folder" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Show styles folder options" }));
@@ -1092,10 +1086,7 @@ describe("folder picker", () => {
 
   it("supports keyboard-only navigation, selection, Escape cancellation, and typing a new valid path", async () => {
     vaultWithNestedFolders();
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     const daily = within(dialog).getByRole("combobox", { name: "Daily notes folder" });
@@ -1265,10 +1256,7 @@ describe("folder picker", () => {
     server.use(
       http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
     );
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Convert legacy links" }));
@@ -1293,10 +1281,7 @@ describe("folder picker", () => {
     server.use(
       http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "tok-1" })),
     );
-    render(<App />);
-    await screen.findByRole("treeitem", { name: /a\.md/ });
-
-    const dialog = await openSettingsFromAccount();
+    const dialog = await renderVaultSettings();
     showSection(dialog, "Vault");
 
     // Convert: opening confirm moves focus to Cancel instead of dropping to body.
