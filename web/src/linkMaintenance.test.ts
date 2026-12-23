@@ -436,7 +436,7 @@ describe("linkMaintenance", () => {
       attachmentsFolder: "_attachments",
     });
     expect(convertRes.status).toBe("aborted");
-    expect(convertRes.errorMessage).toMatch(/truncated/i);
+    expect(convertRes.errorMessage).toMatch(/too large/i);
 
     const repairRes = await runRepairLinks({
       queryClient,
@@ -444,7 +444,7 @@ describe("linkMaintenance", () => {
       attachmentsFolder: "_attachments",
     });
     expect(repairRes.status).toBe("aborted");
-    expect(repairRes.errorMessage).toMatch(/truncated/i);
+    expect(repairRes.errorMessage).toMatch(/too large/i);
     expect(puts).toEqual([]);
 
     syncQueue.dispose();

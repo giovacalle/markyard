@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
+import { MAX_WALK_PAGES } from "../src/infrastructure/s3-vault-store.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
 import { EMAIL, get, NOW, oidcCookieHeader, s3Env, send } from "./support/harness.ts";
 
@@ -147,12 +148,12 @@ describe("GET /api/vault/index on S3", () => {
     });
   });
 
-  it("says_truncated_when_the_vault_needs_more_list_calls_than_a_worker_may_make", async () => {
+  it("says_truncated_when_the_vault_needs_more_pages_than_one_walk_reads", async () => {
     const s3 = new FakeS3({ maxKeysCap: 2 });
-    for (let i = 0; i < 100; i++) await s3.seed(`${ROOT}note ${i}.md`, "x");
+    for (let i = 0; i <= 2 * MAX_WALK_PAGES; i++) await s3.seed(`${ROOT}note ${i}.md`, "x");
     const whole = await index(s3);
-    expect(s3.calls).toHaveLength(45);
-    expect(whole.files).toHaveLength(90);
+    expect(s3.calls).toHaveLength(MAX_WALK_PAGES);
+    expect(whole.files).toHaveLength(2 * MAX_WALK_PAGES);
     expect(whole.truncated).toBe(true);
   });
 });

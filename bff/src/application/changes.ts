@@ -13,7 +13,7 @@ import {
 } from "../domain/errors.ts";
 import { VaultStore, type StoreFailure } from "./ports.ts";
 
-/** Change-feed pages (of up to 100 changes) one request follows before answering `hasMore: true`. */
+/** Change-feed pages (of up to 1,000 changes) one request follows before answering `hasMore: true`. */
 export const MAX_CHANGE_PAGES = 5;
 
 export interface ChangesResponse {

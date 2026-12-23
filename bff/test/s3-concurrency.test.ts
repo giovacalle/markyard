@@ -37,7 +37,10 @@ const cookieOf = () =>
   oidcCookieHeader({ email: EMAIL, rootFolderId: pathId("Vault"), iat: NOW, ep: 0 });
 
 describe("S3 concurrent requests", () => {
-  it("moves_the_files_of_a_batch_together_within_44_calls_and_resumes_after_a_failure", async () => {
+  it.each([
+    ["DELETE", "Old/note 4.md"],
+    ["PUT", "New/note 4.md"],
+  ])("moves_a_batch_together_and_loses_nothing_when_a_%s_fails", async (method, key) => {
     // Without list ETags each key costs one call more: the worst case.
     const s3 = new FakeS3({ omitListEtag: true });
     await s3.seed(ROOT, "");
@@ -60,7 +63,7 @@ describe("S3 concurrent requests", () => {
       );
     const { cursor } = (await (await rename()).json()) as { cursor: string };
 
-    s3.failOnceOn = { method: "DELETE", key: `${ROOT}Old/note 4.md`, status: 500 };
+    s3.failOnceOn = { method, key: `${ROOT}${key}`, status: 500 };
     expect((await rename(cursor)).status).toBe(502);
     for (let i = 0; i < 10; i++) {
       const kept = [`${ROOT}Old/note ${i}.md`, `${ROOT}New/note ${i}.md`].some((key) =>
@@ -81,6 +84,32 @@ describe("S3 concurrent requests", () => {
         ...Array.from({ length: 10 }, (_, i) => [`${ROOT}New/note ${i}.md`, `body ${i}`] as const),
       ]),
     );
+  });
+
+  it("moves_the_last_file_when_a_folder_without_a_marker_holds_one_more_than_a_batch", async () => {
+    const s3 = new FakeS3();
+    await s3.seed(ROOT, "");
+    for (let i = 0; i < 11; i++) await s3.seed(`${ROOT}Old/note ${i}.md`, `body ${i}`);
+    const cookie = await cookieOf();
+    let query = "";
+    let status = 202;
+    for (let i = 0; status === 202 && i < 5; i++) {
+      const res = await send(
+        request("PATCH", `/api/folders/${pathId("Vault/Old")}${query}`, {
+          cookie,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "New" }),
+        }),
+        { env: s3Env(), upstream: s3 },
+      );
+      status = res.status;
+      const { cursor } = (await res.json()) as { cursor?: string };
+      query = `?cursor=${encodeURIComponent(cursor ?? "")}`;
+    }
+    expect(status).toBe(200);
+    const keys = [...s3.objects.keys()];
+    expect(keys.filter((key) => key.startsWith(`${ROOT}Old/`))).toEqual([]);
+    expect(keys.filter((key) => key.startsWith(`${ROOT}New/note`))).toHaveLength(11);
   });
 
   it("spends_at_most_44_calls_on_a_full_batch", async () => {
@@ -134,17 +163,24 @@ describe("S3 concurrent requests", () => {
     );
     const cookie = await cookieOf();
     const upstream = delayed(s3);
-    const read = (name: string) =>
+    const read = (name: string, from: Pick<typeof upstream, "fetch">) =>
       send(get(`/api/attachments/${pathId(`Vault/${name}`)}`, { cookie }), {
         env: s3Env(),
-        upstream,
+        upstream: from,
       });
-    const found = await read("shot.png");
+    const found = await read("shot.png", upstream);
     expect(found.status).toBe(200);
     expect(await found.json()).toMatchObject({ name: "shot.png", tags: ["hero"] });
     expect(upstream.overlapped("HEAD shot.png", "GET .markyard-attachments.json")).toBe(true);
 
     s3.failOnceOn = { method: "GET", key: `${ROOT}.markyard-attachments.json`, status: 500 };
-    expect((await read("gone.png")).status).toBe(404);
+    // The tags fail before the file turns out to be missing.
+    const lateHead = {
+      fetch: async (req: Request): Promise<Response> => {
+        if (req.method === "HEAD") await new Promise((resolve) => setTimeout(resolve, 20));
+        return s3.fetch(req);
+      },
+    };
+    expect((await read("gone.png", lateHead)).status).toBe(404);
   });
 });

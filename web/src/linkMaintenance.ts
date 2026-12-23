@@ -260,7 +260,7 @@ async function loadFreshIndexAndNotes(
       result: makeEmptyResult(kind, {
         status: "aborted",
         errorMessage:
-          "Vault index is truncated (over 10,000 entries). Link maintenance requires the complete vault index.",
+          "This vault is too large to index completely. Link maintenance requires the complete vault index.",
       }),
     };
   }

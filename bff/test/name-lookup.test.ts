@@ -49,6 +49,8 @@ const drive = async (): Promise<Backend> => {
   add("small", "small.md", "text/markdown", "Small");
   add("clash", "note 7.md", "text/markdown", "Small");
   add("sub", "Sub", FOLDER_MIME, "Big");
+  add("bare", "Bare", FOLDER_MIME, "Big");
+  add("quote", "it's taken.md", "text/markdown", "Big");
 
   let listings = 0;
   const answer = (item: DriveItem | undefined) =>
@@ -115,6 +117,9 @@ const s3 = async (): Promise<Backend> => {
     await store.seed(`${prefix}Big/note ${i}.md`, "x");
     await store.seed(`${prefix}_attachments/shot ${i}.png`, "x", { contentType: "image/png" });
   }
+  // A folder without a marker object exists only through its files.
+  await store.seed(`${prefix}Big/Bare/note.md`, "x");
+  await store.seed(`${prefix}Big/it's taken.md`, "x");
   const id = (path: string) => base64UrlNoPad(utf8(path === "" ? "Vault" : `Vault/${path}`));
   return {
     send: (req) => send(req, { env: s3Env(), upstream: store }),
@@ -163,9 +168,9 @@ describe.each([
       ["PATCH", `/api/files/${b.id("Small/small.md")}`, (name) => ({ name, parentId: big })],
     ];
     for (const [method, path, payload] of checks) {
-      for (const taken of ["note 7.md", "Sub"]) {
+      for (const taken of ["note 7.md", "it's taken.md", "Sub", "Bare"]) {
         // A note cannot take a folder-like name: only the other routes check it.
-        if (taken === "Sub" && !path.endsWith("folders")) continue;
+        if (!taken.endsWith(".md") && !path.endsWith("folders")) continue;
         const refused = await call(b, method, path, payload(taken));
         expect([path, refused.status, refused.body.code]).toEqual([path, 409, "name_exists"]);
       }

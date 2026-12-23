@@ -83,8 +83,11 @@ const NON_NATIVE_FILE_MIME = "application/octet-stream";
 const MARKDOWN_MIME = "text/markdown; charset=utf-8";
 const JSON_MIME = "application/json; charset=utf-8";
 const MAX_SIDECAR_ATTEMPTS = 3;
-/** Pages of 1,000 keys read by one folder walk: stays under the Workers Free 50-subrequest limit. */
-const MAX_WALK_PAGES = 45;
+/**
+ * Pages of 1,000 keys read by one folder walk. It bounds the memory and time of a request, not its
+ * subrequests: Workers Paid allows 10,000 (ADR 0001) and the Node host has no limit.
+ */
+export const MAX_WALK_PAGES = 100;
 /** Sorts after every key of a folder when appended to its prefix. */
 const LAST_KEY = "\u{10ffff}";
 /**
