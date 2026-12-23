@@ -104,6 +104,7 @@ import {
   DriveChangesContext,
   useDriveChanges,
   useDriveChangesPolling,
+  useFocusRefetch,
   useRecentDriveChanges,
 } from "./driveChanges";
 import { findHeading, updateLinksAfterRename } from "./linkIndex";
@@ -323,9 +324,11 @@ function RootFolderContent({
   revealPath?: readonly string[];
   revealRequest?: number;
 }) {
+  const refetchOnWindowFocus = useFocusRefetch();
   const { data, error, refetch } = useQuery({
     queryKey: ["root"],
     queryFn: ({ signal }) => fetchAndCacheRoot(signal),
+    refetchOnWindowFocus,
   });
 
   if (data !== undefined) {
@@ -788,9 +791,11 @@ function SessionContent({
     }
   }, [rootEnabled]);
 
+  const refetchOnWindowFocus = useFocusRefetch();
   const rootQuery = useQuery({
     queryKey: ["root"],
     queryFn: ({ signal }) => fetchAndCacheRoot(signal),
+    refetchOnWindowFocus,
     enabled: rootEnabled,
   });
   const { treeSortDesc } = useViewPrefs();
@@ -1003,9 +1008,7 @@ function SessionContent({
           await opsQueue.flushAll();
           await syncQueue.flushAll();
         })();
-        if (vaultSync !== null && vaultSync.getSnapshot().pinned) {
-          void vaultSync.run();
-        }
+        vaultSync?.runIfDue();
       }
     }
   }, [data, dataUpdatedAt, error, isSignedOut, opsQueue, syncQueue, driveChanges, vaultSync]);
@@ -2064,11 +2067,16 @@ export function App() {
       overlayVaultIndex: opsQueue.overlayVaultIndex,
       isPendingDeleted: opsQueue.isPendingDeleted,
     });
+    driveChanges.setHooks({
+      overlayVaultIndex: opsQueue.overlayVaultIndex,
+      onVaultChange: (index) => vaultSync.runAfterChange(index),
+    });
     return () => {
       syncQueue.setOnLocalFileFlush(undefined);
       vaultSync.setOpsHooks(undefined);
+      driveChanges.setHooks(undefined);
     };
-  }, [opsQueue, syncQueue, vaultSync]);
+  }, [opsQueue, syncQueue, vaultSync, driveChanges]);
 
   useEffect(() => {
     const handleOnline = () => setNetworkOffline(false);

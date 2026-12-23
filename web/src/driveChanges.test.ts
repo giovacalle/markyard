@@ -19,6 +19,7 @@ import {
   upsertPendingWrite,
   writeCachedSession,
 } from "./localCache";
+import * as localCache from "./localCache";
 import { clearSelfWrites, markSelfWrite } from "./selfWrites";
 import { childrenKey } from "./treeCache";
 
@@ -128,6 +129,62 @@ describe("DriveChanges", () => {
     await changes.poll();
     expect((await readChangesState())?.startPageToken).toBe("t1");
     expect(changesCalls).toBe(0);
+  });
+
+  it("writes nothing to storage when the feed has nothing new", async () => {
+    await updateChangesState({ startPageToken: "t1" });
+    let next = "t1";
+    server.use(
+      http.get("/api/changes", () =>
+        HttpResponse.json({ nextPageToken: next, hasMore: false, changes: [] }),
+      ),
+    );
+    const changes = new DriveChanges(seededClient());
+    const write = vi.spyOn(localCache, "updateChangesState");
+    await changes.poll();
+    expect(write).not.toHaveBeenCalled();
+    next = "t2";
+    await changes.poll();
+    expect((await readChangesState())?.startPageToken).toBe("t2");
+  });
+
+  it("refreshes the root folder when it changes elsewhere", async () => {
+    await updateChangesState({ startPageToken: "t1" });
+    server.use(
+      http.get("/api/changes", () =>
+        HttpResponse.json({
+          nextPageToken: "t2",
+          hasMore: false,
+          changes: [change("root", ["outside"], { node: node("root", "Renamed", "folder") })],
+        }),
+      ),
+    );
+    const client = seededClient();
+    await new DriveChanges(client).poll();
+    expect(client.getQueryState(["root"])?.isInvalidated).toBe(true);
+  });
+
+  it("reports changes by others to the offline vault, but not our own writes", async () => {
+    await updateChangesState({ startPageToken: "t1" });
+    let fileId = "a";
+    server.use(
+      http.get("/api/changes", () =>
+        HttpResponse.json({
+          nextPageToken: `after-${fileId}`,
+          hasMore: false,
+          changes: [change(fileId, ["root"])],
+        }),
+      ),
+    );
+    const changes = new DriveChanges(seededClient());
+    const onVaultChange = vi.fn();
+    changes.setHooks({ onVaultChange });
+    markSelfWrite("a");
+    await changes.poll();
+    expect(onVaultChange).not.toHaveBeenCalled();
+    fileId = "b";
+    await changes.poll();
+    expect(onVaultChange).toHaveBeenCalledTimes(1);
   });
 
   it("invalidates only the folders a change touches and records the note as recent", async () => {

@@ -33,6 +33,7 @@ import {
   knownFolders,
   relativePath,
 } from "../treeCache";
+import { useFocusRefetch } from "../driveChanges";
 import { vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { resolveAttachmentsFolderId } from "../vaultFolders";
 import {
@@ -94,7 +95,8 @@ function childrenQuery(folderId: string, queryClient: QueryClient, opsQueue: Ops
 function useChildren(folderId: string) {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
-  return useQuery(childrenQuery(folderId, queryClient, opsQueue));
+  const refetchOnWindowFocus = useFocusRefetch();
+  return useQuery({ ...childrenQuery(folderId, queryClient, opsQueue), refetchOnWindowFocus });
 }
 
 /** How long the pointer rests on a row's name or control before its tooltip shows, as ui-sdk's Tooltip default. */
