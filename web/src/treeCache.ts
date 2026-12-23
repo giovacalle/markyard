@@ -14,19 +14,23 @@ export function childrenKey(folderId: string) {
   return ["folders", folderId, "children"] as const;
 }
 
-/** `list` with `node` in place of `oldId`, listed once even when `node` was already there. */
-export function replaceNodeInList(
-  list: readonly DriveNode[],
-  oldId: string,
-  node: DriveNode,
+/** `list` with the nodes of `replacements` in place of those old ids, each listed only once. */
+export function replaceNodesInList(
+  list: DriveNode[],
+  replacements: ReadonlyMap<string, DriveNode>,
 ): DriveNode[] {
-  const at = list.findIndex((n) => n.id === oldId || n.id === node.id);
-  return list.flatMap((n, i) => {
-    if (i === at) {
-      return [node];
+  if (!list.some((n) => replacements.has(n.id))) {
+    return list;
+  }
+  const byId = new Map<string, DriveNode>();
+  for (const n of list) {
+    const replacement = replacements.get(n.id);
+    const node = replacement ?? n;
+    if (replacement !== undefined || !byId.has(node.id)) {
+      byId.set(node.id, node);
     }
-    return n.id === oldId || n.id === node.id ? [] : [n];
-  });
+  }
+  return Array.from(byId.values());
 }
 
 /** `list` followed by the nodes of `other` it does not have. */
@@ -203,6 +207,29 @@ export function moveChild(queryClient: QueryClient, node: DriveNode, toFolderId:
   addChild(queryClient, toFolderId, node);
 }
 
+/** Shows `nodes` in place of their old ids (the keys) in every loaded folder listing. */
+export function remapListings(
+  queryClient: QueryClient,
+  nodes: ReadonlyMap<string, DriveNode>,
+): void {
+  // Merged before the ids change, so that a queued rename also shows where both lists have the node.
+  for (const [oldId, { id, kind }] of nodes) {
+    const children = queryClient.getQueryData<DriveNode[]>(childrenKey(oldId));
+    if (kind === "folder" && children !== undefined && id !== oldId) {
+      queryClient.setQueryData<DriveNode[]>(childrenKey(id), (existing) =>
+        mergeNodeLists(existing ?? [], children),
+      );
+      queryClient.removeQueries({ queryKey: childrenKey(oldId), exact: true });
+    }
+  }
+  for (const [folderId, list] of listings(queryClient)) {
+    const next = replaceNodesInList(list, nodes);
+    if (next !== list) {
+      queryClient.setQueryData<DriveNode[]>(childrenKey(folderId), next);
+    }
+  }
+}
+
 /**
  * Remaps a temporary `local:` node id to Drive's real node across all loaded folder listings,
  * the folder's own children cache (when `realNode.kind === "folder"`), and `VAULT_INDEX_KEY`.
@@ -213,34 +240,7 @@ export function remapNodeId(
   realNode: DriveNode,
   options?: { preserveName?: boolean },
 ): void {
-  const preserveName = options?.preserveName === true;
-  for (const [folderId, list] of listings(queryClient)) {
-    if (folderId === localId) {
-      continue;
-    }
-    const existingLocal = list.find((n) => n.id === localId);
-    if (existingLocal === undefined) {
-      continue;
-    }
-    const replacement: DriveNode = preserveName
-      ? { ...realNode, name: existingLocal.name }
-      : realNode;
-    queryClient.setQueryData<DriveNode[]>(
-      childrenKey(folderId),
-      replaceNodeInList(list, localId, replacement),
-    );
-  }
-
-  if (realNode.kind === "folder") {
-    const localChildren = queryClient.getQueryData<DriveNode[]>(childrenKey(localId));
-    if (localChildren !== undefined) {
-      queryClient.setQueryData<DriveNode[]>(childrenKey(realNode.id), (existing) =>
-        mergeNodeLists(existing ?? [], localChildren),
-      );
-      queryClient.removeQueries({ queryKey: childrenKey(localId), exact: true });
-    }
-  }
-
+  remapListings(queryClient, new Map([[localId, realNode]]));
   queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, (index) =>
     index === undefined ? index : remappedInIndex(index, localId, realNode, options),
   );

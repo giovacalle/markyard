@@ -3,7 +3,9 @@ import { fetchVaultIndex, type DriveNode, type VaultIndex } from "./api";
 import { remapRecentFile } from "./commandSearch";
 import {
   readCachedVaultIndex,
+  moveLatePendingWrites,
   remapItemIdInDb,
+  remapItemIdsInDb,
   updateCachedVaultIndex,
   writeCachedVaultIndex,
   type PendingOp,
@@ -15,6 +17,7 @@ import type { SyncQueue } from "./syncQueue";
 import {
   childrenKey,
   collectDescendantIds,
+  remapListings,
   remapNodeId,
   remappedInIndex,
   VAULT_INDEX_KEY,
@@ -288,70 +291,67 @@ export async function remapFolderSubtreeIds(
 
   const freshDescendants = indexDescendantsByRelativePath(freshIndex, updatedFolder.id);
 
-  for (const descFolder of captured.folders) {
-    const matched = freshDescendants.folders.get(descFolder.relPath);
-    if (matched === undefined || matched.id === descFolder.oldId) {
-      continue;
+  const nodes = new Map<string, DriveNode>();
+  const match = (items: CapturedDescendant[], fresh: Map<string, FreshDescendant>) => {
+    for (const { oldId, relPath } of items) {
+      const node = fresh.get(relPath);
+      if (node !== undefined && node.id !== oldId) {
+        nodes.set(oldId, node);
+      }
     }
-    const newNode: DriveNode = {
-      id: matched.id,
-      name: matched.name,
-      kind: "folder",
-      modifiedTime: matched.modifiedTime,
-    };
-    const remap = await run(() => remapItemIdInDb(descFolder.oldId, newNode));
-    options.onOpsRewritten?.(remap.rewrittenOps);
-    remapNodeId(queryClient, descFolder.oldId, remap.displayNode, {
-      preserveName: remap.hasFollowUpRename,
-    });
-    remapExpandedFolder(descFolder.oldId, matched.id);
-    options.onIdRemapped?.({
-      localId: descFolder.oldId,
-      realId: matched.id,
-      node: remap.displayNode,
-      kind: "folder",
-    });
+  };
+  match(captured.folders, freshDescendants.folders);
+  match(captured.files, freshDescendants.files);
+
+  if (nodes.size > 0) {
+    const { items, withOutbox, rewrittenOps } = await run(() => remapItemIdsInDb(nodes));
+    options.onOpsRewritten?.(rewrittenOps);
+
+    // Edits made during the transaction above are stored right after it, under the old ids. The
+    // transfer below drops the ones still waiting, so they all have to be stored and moved first:
+    // until no edit was made during a whole pass. Nothing may wait between that and the transfer.
+    const unsent = new Set(Array.from(withOutbox, (oldId) => nodes.get(oldId)!.id));
+    const oldIds = Array.from(nodes.keys());
+    const countEdits = () =>
+      oldIds.reduce((sum, id) => sum + (syncQueue?.writeGeneration(id) ?? 0), 0);
+    let editsBefore: number;
+    do {
+      editsBefore = countEdits();
+      await syncQueue?.settleWrites(oldIds);
+      (await moveLatePendingWrites(nodes)).forEach((id) => unsent.add(id));
+    } while (countEdits() !== editsBefore);
+
+    remapListings(
+      queryClient,
+      new Map(Array.from(items, ([oldId, { displayNode }]) => [oldId, displayNode])),
+    );
+    queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, freshIndex);
+
+    for (const [oldId, { displayNode: node }] of items) {
+      if (node.kind === "folder") {
+        remapExpandedFolder(oldId, node.id);
+        options.onIdRemapped?.({ localId: oldId, realId: node.id, node, kind: "folder" });
+        continue;
+      }
+      const prevContent = queryClient.getQueryData(["files", oldId, "content"]);
+      if (prevContent !== undefined) {
+        queryClient.setQueryData(["files", node.id, "content"], prevContent);
+        queryClient.removeQueries({ queryKey: ["files", oldId, "content"], exact: true });
+      }
+      syncQueue?.transferFileId(oldId, node.id);
+      options.onIdRemapped?.({ localId: oldId, realId: node.id, node, kind: "file" });
+      remapLockedNote(oldId, node.id);
+      remapOpenFileId(oldId, node.id);
+      remapRecentFile(oldId, node.id);
+    }
+
+    // No save goes on under an old id, so the edits of these notes have to be sent from here.
+    for (const fileId of unsent) {
+      void syncQueue?.flushFile(fileId, { force: true });
+    }
+  } else {
+    queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, freshIndex);
   }
-
-  for (const descFile of captured.files) {
-    const matched = freshDescendants.files.get(descFile.relPath);
-    if (matched === undefined || matched.id === descFile.oldId) {
-      continue;
-    }
-    const newNode: DriveNode = {
-      id: matched.id,
-      name: matched.name,
-      kind: matched.kind,
-      modifiedTime: matched.modifiedTime,
-    };
-    const remap = await run(() => remapItemIdInDb(descFile.oldId, newNode));
-    options.onOpsRewritten?.(remap.rewrittenOps);
-    remapNodeId(queryClient, descFile.oldId, remap.displayNode, {
-      preserveName: remap.hasFollowUpRename,
-    });
-
-    const prevContent = queryClient.getQueryData<{ text: string; revision: string }>([
-      "files",
-      descFile.oldId,
-      "content",
-    ]);
-    if (prevContent !== undefined) {
-      queryClient.setQueryData(["files", matched.id, "content"], prevContent);
-      queryClient.removeQueries({ queryKey: ["files", descFile.oldId, "content"], exact: true });
-    }
-    syncQueue?.transferFileId(descFile.oldId, matched.id);
-    options.onIdRemapped?.({
-      localId: descFile.oldId,
-      realId: matched.id,
-      node: remap.displayNode,
-      kind: "file",
-    });
-    remapLockedNote(descFile.oldId, matched.id);
-    remapOpenFileId(descFile.oldId, matched.id);
-    remapRecentFile(descFile.oldId, matched.id);
-  }
-
-  queryClient.setQueryData<VaultIndex>(VAULT_INDEX_KEY, freshIndex);
   await writeCachedVaultIndex(freshIndex);
 
   return rootRemap;

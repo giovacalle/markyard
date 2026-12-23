@@ -388,6 +388,11 @@ export class SyncQueue {
     return next;
   }
 
+  /** Settles once the edits of `fileIds` that are now being stored are. */
+  async settleWrites(fileIds: readonly string[]): Promise<void> {
+    await Promise.allSettled(fileIds.flatMap((id) => this.writeChains.get(id) ?? []));
+  }
+
   /**
    * Loads any edits persisted in IndexedDB's outbox from a previous session and triggers a
    * background sync if online.
