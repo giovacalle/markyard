@@ -528,7 +528,7 @@ export function formatImageReference(alt: string, path: string): string {
 
 /**
  * Computes the link path from `noteDir` to `targetSegments`, or a `/`-rooted one if `noteDir` is
- * null, with `%`, `#` and `?` escaped.
+ * null, escaped so that it reads as a path.
  */
 export function relativeReference(
   noteDir: readonly string[] | null,
@@ -877,9 +877,10 @@ export function sameSegments(a: readonly string[], b: readonly string[]): boolea
   return a.length === b.length && a.every((seg, i) => seg === b[i]);
 }
 
-/** Escapes the characters a link destination would read as a query, fragment or escape. */
+/** Escapes the characters a link destination would read as a scheme, query, fragment or escape. */
 function encodePathForRef(path: string): string {
-  return path.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
+  const escaped = path.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F");
+  return URL_SCHEME.test(escaped) ? escaped.replace(":", "%3A") : escaped;
 }
 
 export interface TextReplacement {

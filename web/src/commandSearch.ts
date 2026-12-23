@@ -314,9 +314,13 @@ function unquote(line: string, max: number): { depth: number; text: string } {
   return { depth, text };
 }
 
-/** Text that an underline does not turn into a heading: list items, tables, HTML, definitions. */
-const NOT_UNDERLINED =
-  /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?:\s|$)|<[a-z/!?]|\[[^\]]+\]:|\|?[\s:|-]*-[\s:|-]*$)/i;
+const LIST_HTML_OR_DEFINITION = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])(?:\s|$)|<[a-z/!?]|\[[^\]]+\]:)/i;
+
+/** Whether an underline below `line` makes it a heading: not for lists, HTML, definitions, tables. */
+function canBeUnderlined(line: string): boolean {
+  const isTableDelimiter = line.includes("-") && /^[\s:|-]*$/.test(line);
+  return !isTableDelimiter && !LIST_HTML_OR_DEFINITION.test(line);
+}
 
 /**
  * Extracts Markdown headings, also inside block quotes: `#`..`######`, and text underlined with
@@ -386,7 +390,7 @@ export function extractHeadings(markdown: string): HeadingItem[] {
       line: i + 1,
       text: trimmed.trimEnd(),
       depth,
-      canBeHeading: isIndented || !NOT_UNDERLINED.test(line),
+      canBeHeading: isIndented || canBeUnderlined(line),
     });
   }
 

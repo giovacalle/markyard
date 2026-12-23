@@ -1301,9 +1301,14 @@ function SessionContent({
       const prevName = renamedFrom ?? previousName;
       if (prevName !== undefined && prevName !== updated.name) {
         void updateLinksAfterRename(queryClient, syncQueue, updated.id, prevName, updated.name)
-          .then((count) => {
-            if (count > 0) {
-              setLinkNotice(`Updated links in ${count} ${count === 1 ? "note" : "notes"}`);
+          .then(({ updated: changed, unnameable }) => {
+            const notes = (count: number) => `${count} ${count === 1 ? "note" : "notes"}`;
+            if (unnameable > 0) {
+              setLinkNotice(
+                `[[Links]] cannot contain #, |, [ or ]: links in ${notes(unnameable)} keep the old name`,
+              );
+            } else if (changed > 0) {
+              setLinkNotice(`Updated links in ${notes(changed)}`);
             }
           })
           .catch(() => setLinkNotice("Could not update links to the renamed note"));

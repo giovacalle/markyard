@@ -15,6 +15,7 @@ import {
 import {
   backlinkContexts,
   type BacklinkContext,
+  canNameInWikilink,
   noteStem,
   resolveWikilink,
   rewriteWikilinks,
@@ -83,7 +84,8 @@ export function knownVaultNotes(queryClient: QueryClient, index?: VaultIndex): V
 /**
  * The edits that keep links (wikilinks and relative Markdown note links) pointing at a renamed
  * note: `notesBefore` still holds its old name, so links resolve as they did before. Each document
- * produces at most one edit. The renamed note itself is skipped (it is open).
+ * produces at most one edit. The renamed note itself is skipped (it is open). Wikilinks stay as
+ * they are when they cannot hold the new name.
  */
 export function planLinkRewrites(
   renamedId: string,
@@ -102,7 +104,7 @@ export function planLinkRewrites(
     }
     let text = doc.text;
     let changed = false;
-    if (text.includes("[[")) {
+    if (canNameInWikilink(newStem) && text.includes("[[")) {
       const result = rewriteWikilinks(text, pointsAt(renamedId, doc, notesBefore), newStem);
       if (result.count > 0) {
         text = result.text;
@@ -192,7 +194,8 @@ function applyLinkRewrites(
 
 /**
  * After `renamedId` was renamed from `oldName` (the tree cache already holds the new name),
- * rewrites every cached note's links to it. Answers how many notes changed.
+ * rewrites every cached note's links to it. Answers how many notes changed, and how many hold
+ * wikilinks to it that were left alone because they cannot hold the new name.
  */
 export async function updateLinksAfterRename(
   queryClient: QueryClient,
@@ -200,15 +203,19 @@ export async function updateLinksAfterRename(
   renamedId: string,
   oldName: string,
   newName: string,
-): Promise<number> {
+): Promise<{ updated: number; unnameable: number }> {
   if (oldName === newName) {
-    return 0;
+    return { updated: 0, unnameable: 0 };
   }
   const notesBefore = knownVaultNotes(queryClient).map((note) =>
     note.id === renamedId ? { ...note, name: oldName } : note,
   );
   const docs = await readCurrentDocuments(queryClient);
-  return applyLinkRewrites(syncQueue, planLinkRewrites(renamedId, newName, docs, notesBefore));
+  const unnameable = canNameInWikilink(noteStem(newName))
+    ? []
+    : findBacklinks(renamedId, docs, notesBefore);
+  const edits = planLinkRewrites(renamedId, newName, docs, notesBefore);
+  return { updated: applyLinkRewrites(syncQueue, edits), unnameable: unnameable.length };
 }
 
 /**

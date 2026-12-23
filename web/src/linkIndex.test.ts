@@ -115,13 +115,34 @@ describe("links to names with reserved URL characters (#226)", () => {
     doc("a", "A.md", [], "[x](Work/Old.md#Intro) [y](/Work/Old.md)\n"),
   ];
 
-  it.each(["C# notes.md", "Why?.md", "50%25.md", "a%20b.md", "a#b?c%d<e>.md"])(
+  it.each(["C# notes.md", "Why?.md", "50%25.md", "a%20b.md", "a#b?c%d<e>.md", "Re: plan.md"])(
     "still resolves rewritten links after a rename to %s",
     (name) => {
       const after = before.map((d) => (d.id === "target" ? { ...d, name } : d));
       const [edit] = planLinkRewrites("target", name, before, before);
       expect(linkedNotes(edit.text, after, [])).toEqual(["target", "target"]);
       expect(edit.text).toContain("#Intro");
+    },
+  );
+
+  it("still resolves a link in the same folder after a rename to a name that starts like a URL", () => {
+    const notes = [doc("target", "Old.md", [], ""), doc("a", "A.md", [], "[x](Old.md)\n")];
+    const [edit] = planLinkRewrites("target", "Re: plan.md", notes, notes);
+    const after = notes.map((d) => (d.id === "target" ? { ...d, name: "Re: plan.md" } : d));
+    expect(linkedNotes(edit.text, after, [])).toEqual(["target"]);
+  });
+
+  it.each(["C# notes.md", "a|b.md", "a[b.md", "a]b.md"])(
+    "leaves wikilinks alone after a rename to %s, which they cannot name",
+    (name) => {
+      const notes = [
+        doc("target", "Old.md", [], ""),
+        doc("wiki", "W.md", [], "[[Old]]\n"),
+        doc("both", "B.md", [], "[[Old#Intro]] [x](Old.md)\n"),
+      ];
+      const edits = planLinkRewrites("target", name, notes, notes);
+      expect(edits.map((edit) => edit.doc.id)).toEqual(["both"]);
+      expect(edits[0].text).toMatch(/^\[\[Old#Intro\]\] \[x\]\(/);
     },
   );
 
@@ -358,9 +379,21 @@ describe("links in an open note (#226)", () => {
 
   it("updates links in the unsaved draft after a rename, and keeps the rest of it", async () => {
     const { queryClient, handle, enqueueSave, queue } = openNote("typed [[Old]] more");
-    expect(await updateLinksAfterRename(queryClient, queue, "target", "Old.md", "New.md")).toBe(1);
+    expect(await updateLinksAfterRename(queryClient, queue, "target", "Old.md", "New.md")).toEqual({
+      updated: 1,
+      unnameable: 0,
+    });
     expect(handle.text).toBe("typed [[New]] more");
     expect(enqueueSave).not.toHaveBeenCalled();
+  });
+
+  it("counts the notes whose wikilinks cannot name the renamed note", async () => {
+    const { queryClient, handle, queue } = openNote("[[Old]]");
+    expect(await updateLinksAfterRename(queryClient, queue, "target", "Old.md", "C#.md")).toEqual({
+      updated: 0,
+      unnameable: 1,
+    });
+    expect(handle.text).toBe("[[Old]]");
   });
 
   it("updates a link that only the draft has after a move", async () => {
