@@ -286,7 +286,7 @@ To check the signed-in UI without Google OAuth, run `pnpm build && pnpm preview:
 | `pnpm -s hash-access-code` | Read an access code (12+ chars) from stdin and print `ACCESS_CODE_HASH` for `AUTH_MODE=code` |
 | `pnpm smoke` | Build, serve `web/dist` with the fixture `/api` on a free port, and run the request and CSP-report smoke matrix |
 | `pnpm smoke:csp` | Run the headless Chromium CSP end-to-end check against the built `web/dist` (requires `pnpm build` first) |
-| `pnpm smoke --target <url>` | Run the host smoke matrix against a running host, such as the Docker container (`http://localhost:8080`) |
+| `pnpm smoke --target <url>` | Run the host smoke matrix against a running host, such as the Docker container (`http://localhost:8080`); add `--compressed` for the container, to check its compressed files too |
 | `pnpm test:scripts` | Run local script and Node host tests (`scripts/`, `host-node/`) |
 | `pnpm build` | Build production web bundle (`web/dist`) and verify BFF types/lint |
 | `pnpm check:web` | Format, lint, and typecheck `web/` |

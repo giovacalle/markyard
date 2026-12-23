@@ -201,7 +201,9 @@ export const createStaticHandler = ({ distDir }) => {
       const path = `${file.path}${suffix}`;
       try {
         const stats = await lstat(path);
-        if (stats.isFile()) return { path, stats, encoding: name };
+        // A copy older than its original comes from an earlier build.
+        const current = stats.isFile() && stats.mtimeMs >= file.stats.mtimeMs;
+        if (current) return { path, stats, encoding: name };
       } catch {
         // No copy in this encoding.
       }
