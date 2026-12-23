@@ -2,13 +2,11 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
 import { MAX_WALK_PAGES } from "../src/infrastructure/s3-vault-store.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
-import { EMAIL, get, NOW, oidcCookieHeader, s3Env, send } from "./support/harness.ts";
+import { EMAIL, get, NOW, oidcCookieHeader, pathId, s3Env, send } from "./support/harness.ts";
 
 const ROOT = `vaults/${EMAIL}/Vault/`;
-const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 
 interface Entry {
   readonly id: string;

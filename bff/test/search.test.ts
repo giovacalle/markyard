@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   AT,
   FakeGoogle,
+  FOLDER_MIME,
   get,
   json,
   NOW,
@@ -19,7 +20,6 @@ import {
 } from "./support/harness.ts";
 
 const ROOT_ID = "root-folder-1";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const DRIVE = "https://fake.test/drive/v3/files";
 
 const searchUrl = (encodedQ: string): string =>

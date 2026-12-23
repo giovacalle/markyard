@@ -5,27 +5,27 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { ATTACHMENT_SIDECAR_NAME, decodeAttachmentSidecar } from "../src/domain/attachments.ts";
-import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
+import { utf8 } from "../src/domain/encoding.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
 import {
   EMAIL,
-  FakeGoogle,
+  fake,
+  FOLDER_MIME,
   NOW,
   droppedAfter,
   get,
   json,
   oidcCookieHeader,
-  on,
+  pathId,
   request,
   s3Env,
   send,
   signedInCookie,
   text,
+  type FakeRoute as R,
   type Recorded,
-  type Scripted,
 } from "./support/harness.ts";
 
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const V2_INSERT = "https://fake.test/upload/drive/v2/files?uploadType=multipart";
 const V2_MEDIA_UPLOAD = "https://fake.test/upload/drive/v2/files/";
 const V2_REVISION = "https://fake.test/drive/v2/files/";
@@ -33,13 +33,6 @@ const FIND = "orderBy=createdTime";
 const MULTIPART_PREFIX = "multipart/related; boundary=";
 const PREFIX = `vaults/${EMAIL}`;
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
-
-type R = readonly [method: string, fragment: string, answer: Scripted];
-
-const fake = (routes: ReadonlyArray<R> = []): FakeGoogle =>
-  new FakeGoogle(routes.map(([m, f, a]) => on(m, f, a, { contains: true })));
-
-const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 
 const folder = (id: string, name: string, parents: ReadonlyArray<string>) => ({
   id,

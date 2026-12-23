@@ -6,12 +6,13 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   AT,
   CLEAR_SESSION,
+  fake,
   FakeGoogle,
+  FOLDER_MIME,
   get,
   NEW_AT,
   NOW,
   ORIGIN,
-  on,
   request,
   send,
   sessionCookie,
@@ -19,21 +20,15 @@ import {
   storedSession,
   text,
   unreachable,
-  type Route,
   type Scripted,
 } from "./support/harness.ts";
 
 const FILE_URL = "https://fake.test/drive/v3/files/";
 const LIST_URL = "https://fake.test/drive/v3/files?";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 /** Rust `answer` / `answer_with`: a JSON body with only the given headers. */
 const answer = (status: number, body: unknown, headers: Record<string, string> = {}): Scripted =>
   text(status, JSON.stringify(body), headers);
-
-/** Rust `Fake::new`: the first route whose method matches and whose URL contains the fragment. */
-const fake = (routes: ReadonlyArray<readonly [string, string, Scripted]>): FakeGoogle =>
-  new FakeGoogle(routes.map(([m, url, a]): Route => on(m, url, a, { contains: true })));
 
 const silent = (): FakeGoogle => new FakeGoogle();
 

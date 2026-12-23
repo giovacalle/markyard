@@ -4,26 +4,21 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  fake,
   FakeGoogle,
+  FOLDER_MIME,
   json,
-  on,
   request,
   send,
   signedInCookie,
+  type FakeRoute as R,
   type Recorded,
-  type Scripted,
 } from "./support/harness.ts";
 
 const NEW_ETAG = '"MTcwMDAwMDAwMDAwMQ"';
 const V3 = "https://fake.test/drive/v3/files/";
 const V2 = "https://fake.test/drive/v2/files/";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const CYCLE = "Cannot move a folder into itself or one of its subfolders.";
-
-type R = readonly [method: string, fragment: string, answer: Scripted];
-
-const fake = (routes: ReadonlyArray<R> = []): FakeGoogle =>
-  new FakeGoogle(routes.map(([m, f, a]) => on(m, f, a, { contains: true })));
 
 const meta = (id: string, name: string, mimeType: string, parents: ReadonlyArray<string>) => ({
   id,

@@ -5,23 +5,18 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   AT,
+  fake,
   FakeGoogle,
+  FOLDER_MIME,
   get,
   json,
-  on,
   send,
   signedInCookie,
-  type Scripted,
+  type FakeRoute as R,
 } from "./support/harness.ts";
 
 const START_URL = "https://fake.test/drive/v3/changes/startPageToken";
 const CHANGES_URL = "https://fake.test/drive/v3/changes?";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
-
-type R = readonly [method: string, fragment: string, answer: Scripted];
-
-const fake = (routes: ReadonlyArray<R> = []): FakeGoogle =>
-  new FakeGoogle(routes.map(([m, f, a]) => on(m, f, a, { contains: true })));
 
 const getAsSignedIn = async (path: string, google: FakeGoogle): Promise<Response> =>
   send(get(path, { cookie: await signedInCookie() }), { google });

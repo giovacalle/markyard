@@ -18,8 +18,9 @@ import {
   previewImageUrl,
   validatePublicUrl,
 } from "../src/domain/linkPreview.ts";
-import { CSP, NO_STORE_NO_TRANSFORM, NOSNIFF } from "../src/http/app.ts";
+import { NO_STORE_NO_TRANSFORM } from "../src/http/app.ts";
 import {
+  expectSecurityHeaders,
   FakeGoogle,
   get,
   on,
@@ -69,11 +70,6 @@ const image = async (url: string, google: FakeGoogle, cookie?: string | null) =>
 
 const jsonBody = async (res: Response): Promise<Record<string, unknown>> =>
   (await res.clone().json()) as Record<string, unknown>;
-
-const expectSecurityHeaders = (res: Response): void => {
-  expect(res.headers.get("content-security-policy")).toBe(CSP);
-  expect(res.headers.get("x-content-type-options")).toBe(NOSNIFF);
-};
 
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
 

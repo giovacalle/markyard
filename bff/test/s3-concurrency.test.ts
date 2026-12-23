@@ -2,12 +2,19 @@
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
-import { EMAIL, get, NOW, oidcCookieHeader, request, s3Env, send } from "./support/harness.ts";
+import {
+  EMAIL,
+  get,
+  NOW,
+  oidcCookieHeader,
+  pathId,
+  request,
+  s3Env,
+  send,
+} from "./support/harness.ts";
 
 const ROOT = `vaults/${EMAIL}/Vault/`;
-const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 
 /** Answers from `s3` after a short wait, and records which calls were open together. */
 const delayed = (s3: FakeS3) => {

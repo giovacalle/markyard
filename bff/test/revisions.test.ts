@@ -4,33 +4,28 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { newestFirst, type Revision } from "../src/domain/revisions.ts";
-import { CSP, NO_STORE_NO_TRANSFORM, NOSNIFF } from "../src/http/app.ts";
+import { NO_STORE_NO_TRANSFORM } from "../src/http/app.ts";
 import {
   AT,
   CLEAR_SESSION,
+  expectSecurityHeaders,
+  fake,
   FakeGoogle,
+  FOLDER_MIME,
   get,
   json,
-  on,
   send,
   setCookies,
   signedInCookie,
   streamOf,
   unreachable,
+  type FakeRoute as R,
   type Scripted,
 } from "./support/harness.ts";
 
 const V3 = "https://fake.test/drive/v3/files";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const FIELDS =
   "nextPageToken,revisions(id,modifiedTime,size,lastModifyingUser(displayName,emailAddress),keepForever)";
-
-type R = readonly [method: string, fragment: string, answer: Scripted, once?: boolean];
-
-const fake = (routes: ReadonlyArray<R> = []): FakeGoogle =>
-  new FakeGoogle(
-    routes.map(([m, f, a, once]) => on(m, f, a, { contains: true, once: once === true })),
-  );
 
 const fileMeta = (id: string, mimeType = "text/markdown", trashed = false): R => [
   "GET",
@@ -49,11 +44,6 @@ const LIST = "/revisions?";
 
 const jsonBody = async (res: Response): Promise<Record<string, unknown>> =>
   (await res.clone().json()) as Record<string, unknown>;
-
-const expectSecurityHeaders = (res: Response): void => {
-  expect(res.headers.get("content-security-policy")).toBe(CSP);
-  expect(res.headers.get("x-content-type-options")).toBe(NOSNIFF);
-};
 
 const getAsSignedIn = async (path: string, google: FakeGoogle): Promise<Response> =>
   send(get(path, { cookie: await signedInCookie() }), { google });

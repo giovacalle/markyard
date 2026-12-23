@@ -6,10 +6,18 @@ import { ATTACHMENT_SIDECAR_NAME } from "../src/domain/attachments.ts";
 import { base64UrlNoPad, hex, utf8 } from "../src/domain/encoding.ts";
 import { claimedTrashFolderName, isValidTrashFolderName } from "../src/domain/vault-paths.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
-import { EMAIL, get, NOW, oidcCookieHeader, request, s3Env, send } from "./support/harness.ts";
+import {
+  EMAIL,
+  get,
+  NOW,
+  oidcCookieHeader,
+  pathId,
+  request,
+  s3Env,
+  send,
+} from "./support/harness.ts";
 
 const PREFIX = `vaults/${EMAIL}`;
-const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 const claimFor = async (key: string, sourceRel: string): Promise<string> => {
   const digest = await crypto.subtle.digest("SHA-256", utf8(sourceRel) as BufferSource);
   return `${key}.${hex(new Uint8Array(digest, 0, 16))}`;

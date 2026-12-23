@@ -11,11 +11,14 @@ import {
   MAX_STEM_CHARS,
   uniqueAttachmentName,
 } from "../src/domain/attachments.ts";
-import { CSP, NO_STORE_NO_TRANSFORM, NOSNIFF } from "../src/http/app.ts";
+import { NO_STORE_NO_TRANSFORM } from "../src/http/app.ts";
 import {
   AT,
   CLEAR_SESSION,
+  expectSecurityHeaders,
+  fake,
   FakeGoogle,
+  FOLDER_MIME,
   NOW,
   get,
   json,
@@ -29,20 +32,15 @@ import {
   text,
   unreachable,
   type Answer,
+  type FakeRoute as R,
   type Recorded,
   type Scripted,
 } from "./support/harness.ts";
 
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const V3 = "https://fake.test/drive/v3/files";
 const UPLOAD = "https://fake.test/upload/drive/v3/files?uploadType=multipart";
 const FIND = "orderBy=createdTime";
 const MULTIPART_PREFIX = "multipart/related; boundary=";
-
-type R = readonly [method: string, fragment: string, answer: Scripted];
-
-const fake = (routes: ReadonlyArray<R> = []): FakeGoogle =>
-  new FakeGoogle(routes.map(([m, f, a]) => on(m, f, a, { contains: true })));
 
 /** A fake whose `fetch` first runs `before` (to look at the world when Drive is called). */
 const spying = (google: FakeGoogle, before: () => void): FakeGoogle =>
@@ -107,11 +105,6 @@ const postImage = async (
 
 const jsonBody = async (res: Response): Promise<Record<string, unknown>> =>
   (await res.clone().json()) as Record<string, unknown>;
-
-const expectSecurityHeaders = (res: Response): void => {
-  expect(res.headers.get("content-security-policy")).toBe(CSP);
-  expect(res.headers.get("x-content-type-options")).toBe(NOSNIFF);
-};
 
 const uploadCall = (google: FakeGoogle): Recorded => {
   const call = google.calls.find((c) => c.method === "POST" && c.url.startsWith(UPLOAD));

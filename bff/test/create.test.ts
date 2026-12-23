@@ -5,35 +5,26 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   AT,
   CLEAR_SESSION,
+  fake,
   FakeGoogle,
+  FOLDER_MIME,
   json,
   NEW_AT,
   NOW,
-  on,
   request,
   send,
   setCookies,
   signedInCookie,
   storedSession,
   type Recorded,
-  type Route,
   type Scripted,
 } from "./support/harness.ts";
 
 const ETAG = '"MTcwMDAwMDAwMDAwMA"';
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const DRIVE_V3_FILES = "https://fake.test/drive/v3/files";
 const UPLOAD_V2_FILES = "https://fake.test/upload/drive/v2/files";
 const TOKEN_URL = "https://fake.test/token";
 const MULTIPART_PREFIX = "multipart/related; boundary=";
-
-/** Rust `Fake` routes: the first whose method matches and whose fragment the URL contains. */
-const fake = (routes: ReadonlyArray<[string, string, Scripted]>): FakeGoogle =>
-  new FakeGoogle(
-    routes.map(([method, fragment, answer]): Route =>
-      on(method, fragment, answer, { contains: true }),
-    ),
-  );
 
 /** Rust `post(path, cookie, origin, body)` with `content-type: application/json`. */
 const post = (

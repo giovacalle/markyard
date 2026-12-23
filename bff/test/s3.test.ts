@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { Entropy } from "../src/application/ports.ts";
-import { base64UrlNoPad, utf8 } from "../src/domain/encoding.ts";
+import { utf8 } from "../src/domain/encoding.ts";
 import { signS3Request } from "../src/infrastructure/s3-client.ts";
 import { FakeS3 } from "./support/fake-s3.ts";
 import {
@@ -14,6 +14,7 @@ import {
   get,
   NOW,
   oidcCookieHeader,
+  pathId,
   request,
   S3_SESSION_FIELDS,
   s3Env,
@@ -21,8 +22,6 @@ import {
   setCookies,
   streamOf,
 } from "./support/harness.ts";
-
-const pathId = (relPath: string): string => base64UrlNoPad(utf8(relPath));
 
 describe("S3 session and capabilities (AC8)", () => {
   it("reports_s3_backend_and_snapshot_capabilities_for_oidc_session", async () => {
