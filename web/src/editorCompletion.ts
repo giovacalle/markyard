@@ -141,23 +141,21 @@ function wikilinkOptions(
       noteStem(a.note.name).localeCompare(noteStem(b.note.name)) ||
       a.note.path.join("/").localeCompare(b.note.path.join("/")),
   );
-  return scored.slice(0, MAX_OPTIONS).map(({ note }) => {
-    const target = linkTargetFor(note, notes);
-    return {
-      id: note.id,
-      label: noteStem(note.name),
-      detail: note.path.length > 0 ? note.path.join("/") : undefined,
-      apply: (view) => {
-        const closing = view.state.sliceDoc(to, to + 2) === "]]" ? 2 : 0;
-        const insert = `[[${target}]]`;
-        view.dispatch({
-          changes: { from, to: to + closing, insert },
-          selection: EditorSelection.cursor(from + insert.length),
-          userEvent: "input.complete",
-        });
-      },
-    };
-  });
+  return scored.slice(0, MAX_OPTIONS).map(({ note }) => ({
+    id: note.id,
+    label: noteStem(note.name),
+    detail: note.path.length > 0 ? note.path.join("/") : undefined,
+    apply: (view) => {
+      const closing = view.state.sliceDoc(to, to + 2) === "]]" ? 2 : 0;
+      // Looks through the whole vault, so only for the option that is accepted.
+      const insert = `[[${linkTargetFor(note, notes)}]]`;
+      view.dispatch({
+        changes: { from, to: to + closing, insert },
+        selection: EditorSelection.cursor(from + insert.length),
+        userEvent: "input.complete",
+      });
+    },
+  }));
 }
 
 function slashOptions(

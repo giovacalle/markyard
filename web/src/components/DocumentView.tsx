@@ -798,7 +798,10 @@ function DocumentSession({
   const [uploadingImages, setUploadingImages] = useState(false);
   const frontmatter = useMemo(() => parseFrontmatter(draft), [draft]);
   const editableFrontmatter = useMemo(() => parseFrontmatterEditable(draft), [draft]);
-  const split = useMemo(() => splitFrontmatter(draft), [draft]);
+  const split = useMemo(
+    () => splitFrontmatter(draft, editableFrontmatter),
+    [draft, editableFrontmatter],
+  );
   const attachments = useAttachmentRefs(fileId, draft);
   const editorActive = mergeRemote === null;
   const showFormatting = editorActive && !readOnly;

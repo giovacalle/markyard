@@ -108,6 +108,28 @@ describe("Editor [[ completion", () => {
     expect(listbox()).toBeNull();
   });
 
+  it("looks up the link text only for the note that is accepted", () => {
+    let nameReads = 0;
+    const notes = Array.from({ length: 200 }, (_, i) => ({
+      id: `n${i}`,
+      path: [],
+      folderId: "root",
+      get name() {
+        nameReads += 1;
+        return `Note ${i}.md`;
+      },
+    }));
+    const { view, type, press, options } = mount("", { notes });
+    type("[[");
+    nameReads = 0;
+    type("note 1");
+    expect(options()).toHaveLength(50);
+    // A few reads per note to match and sort them, not one pass over the vault per listed option.
+    expect(nameReads).toBeLessThan(notes.length * 25);
+    press("Enter");
+    expect(view.state.doc.toString()).toBe("[[Note 1]]");
+  });
+
   it("never sets aria-expanded on the textbox, where ARIA does not allow it", () => {
     const { view, type, press, listbox } = mount("x");
     expect(view.contentDOM).not.toHaveAttribute("aria-expanded");

@@ -259,6 +259,17 @@ describe("indentless block lists", () => {
 });
 
 describe("splitFrontmatter & joinFrontmatter", () => {
+  it("reads the same block whatever follows it", () => {
+    const head = "---\r\ntags: [a]\r\n---\r\n";
+    const body = "\r\n---\r\nb: 1\r\n---\r\ntext";
+    expect(parseFrontmatter(head + body)).toEqual(parseFrontmatter(head));
+    const { bodyStart: _short, ...short } = parseFrontmatterEditable(`${head}\r\n`)!;
+    const { bodyStart: _long, ...long } = parseFrontmatterEditable(head + body)!;
+    expect(long).toEqual(short);
+    const parsed = parseFrontmatterEditable(head + body);
+    expect(splitFrontmatter(head + body, parsed)).toEqual(splitFrontmatter(head + body));
+  });
+
   it("always satisfies frontmatterRaw + body === text and computes accurate body line offsets", () => {
     const cases: Array<{
       name: string;

@@ -326,6 +326,23 @@ const IMAGE_PREVIEW_THEME = EditorView.theme({
   },
 });
 
+/** The images the selection touches, whose URLs are unfolded: all that a selection can change. */
+function touchedImages(state: EditorState): string {
+  const starts: number[] = [];
+  for (const { from, to } of state.selection.ranges) {
+    syntaxTree(state).iterate({
+      from,
+      to,
+      enter: (node) => {
+        if (node.name === "Image") {
+          starts.push(node.from);
+        }
+      },
+    });
+  }
+  return starts.join();
+}
+
 /** Attachment image previews under their lines, with their URLs folded while not edited. */
 export function imagePreviews({
   thumbnails = true,
@@ -335,9 +352,9 @@ export function imagePreviews({
     create: (state) => previewDecorations(state, thumbnails, resolve),
     update(value, tr) {
       return tr.docChanged ||
-        tr.selection !== undefined ||
         tr.startState.readOnly !== tr.state.readOnly ||
-        syntaxTree(tr.state) !== syntaxTree(tr.startState)
+        syntaxTree(tr.state) !== syntaxTree(tr.startState) ||
+        (tr.selection !== undefined && touchedImages(tr.startState) !== touchedImages(tr.state))
         ? previewDecorations(tr.state, thumbnails, resolve)
         : value;
     },
