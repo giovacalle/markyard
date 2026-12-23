@@ -106,6 +106,8 @@ export function customCssDisabledByQuery(): boolean {
 }
 
 let sharedSheet: CSSStyleSheet | null = null;
+let appliedCss = "";
+const cssListeners = new Set<() => void>();
 
 function supportsConstructableSheet(): boolean {
   return (
@@ -145,21 +147,33 @@ export function adoptUserSheet(root: Document | ShadowRoot): void {
   root.adoptedStyleSheets = [...current.filter((entry) => entry !== sheet), sheet];
 }
 
+/** Calls `listener` after the applied custom CSS changes. */
+export function subscribeCustomCss(listener: () => void): () => void {
+  cssListeners.add(listener);
+  return () => cssListeners.delete(listener);
+}
+
 /** Replaces the shared user stylesheet's rules and ensures it is adopted on `document`. */
 export function setCustomCss(css: string): void {
-  if (customCssDisabledByQuery() || css.length === 0) {
-    if (sharedSheet !== null) {
-      sharedSheet.replaceSync("");
-    }
-    return;
-  }
-  const sheet = getCustomCssSheet();
+  const nextCss = customCssDisabledByQuery() ? "" : css;
+  const changed = nextCss !== appliedCss;
+  const sheet = changed ? getCustomCssSheet() : sharedSheet;
   if (sheet === null) {
     return;
   }
-  sheet.replaceSync(css);
-  if (typeof document !== "undefined") {
+  if (changed) {
+    sheet.replaceSync(nextCss);
+    appliedCss = nextCss;
+  }
+  // Also when unchanged: another sheet may have been adopted after this one since.
+  if (nextCss.length > 0) {
     adoptUserSheet(document);
+  }
+  if (!changed) {
+    return;
+  }
+  for (const listener of cssListeners) {
+    listener();
   }
 }
 
@@ -288,6 +302,7 @@ export function resetCustomCssForTests(): void {
       );
     }
   }
+  appliedCss = "";
   statusSnapshot = { notes: [], missingFolder: null };
   cachedNoCss = null;
   emitStatus();

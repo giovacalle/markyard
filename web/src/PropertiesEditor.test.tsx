@@ -523,6 +523,32 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     expect(saved[0]).toBe("---\ntags: [a]\nkeywords: [b, c]\n---\n\n# Body\n");
   });
 
+  it("keeps the focused field below a property whose new value has another length", async () => {
+    setupNote("---\ntitle: a\ntags: [work]\n---\n\n# Body\n");
+    render(<App />);
+
+    const preview = await screen.findByRole("region", { name: "Editor" });
+    await findNoteHeading(preview, "Body");
+    fireEvent.click(within(preview).getByTestId("editor-canvas"));
+    const editor = await screen.findByRole("region", { name: "Editor" });
+    const propsEditor = editor.querySelector<HTMLElement>("[data-properties-editor]")!;
+    fireEvent.click(within(propsEditor).getByRole("button", { name: /Properties/ }));
+
+    const tagInput = within(propsEditor).getByRole("combobox", { name: "Add tag" });
+    fireEvent.click(within(propsEditor).getByRole("button", { name: "Edit title" }));
+    const titleInput = within(propsEditor).getByRole("textbox", { name: "Edit title" });
+    expect(titleInput).toHaveFocus();
+    fireEvent.change(titleInput, { target: { value: "a longer title" } });
+    // Moving focus blurs the title, which saves it.
+    act(() => tagInput.focus());
+
+    expect(within(propsEditor).getByRole("button", { name: "Edit title" })).toHaveTextContent(
+      "a longer title",
+    );
+    expect(tagInput).toBeInTheDocument();
+    expect(tagInput).toHaveFocus();
+  });
+
   it("flushes text-property blur synchronously before an immediate </> YAML toggle", async () => {
     setupNote("---\nstatus: draft\n---\n\n# Body\n");
     render(<App />);

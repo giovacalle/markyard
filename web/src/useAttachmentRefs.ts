@@ -1,5 +1,5 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { onlineManager, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
 import { fetchVaultIndex, type UploadedAttachment, type VaultIndex } from "./api";
 import {
   findFolderIdInIndex,
@@ -7,6 +7,7 @@ import {
   hasResolvableImageRef,
   type ImageResolver,
   indexFolderSegmentsOfNote,
+  portableImageMarkdown,
   relativeReference,
   resolveAttachmentRef,
 } from "./attachmentResolver";
@@ -34,6 +35,38 @@ export function vaultIndexQueryOptions(opsQueue: OpsQueue | null) {
     staleTime: 60_000,
     retry: false,
   });
+}
+
+/**
+ * Copies an image's Markdown with its vault path. Call `loadPath` when the copy button appears:
+ * browsers refuse clipboard writes that come too long after the click, so the vault index should
+ * already be there. It is fetched only when the cached one does not know the image.
+ */
+export function useCopyImageMarkdown() {
+  const queryClient = useQueryClient();
+  const opsQueue = useOptionalOpsQueue();
+
+  const loadPath = useCallback(
+    async (imageId: string): Promise<VaultIndex | undefined> => {
+      const cached = queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+      if (cached?.images?.some((entry) => entry.id === imageId) || !onlineManager.isOnline()) {
+        return cached;
+      }
+      await queryClient.prefetchQuery(vaultIndexQueryOptions(opsQueue));
+      return queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+    },
+    [queryClient, opsQueue],
+  );
+
+  const copyMarkdown = useCallback(
+    async (image: { id: string; name: string; url: string }): Promise<void> => {
+      const index = await loadPath(image.id);
+      await navigator.clipboard.writeText(portableImageMarkdown(image, index));
+    },
+    [loadPath],
+  );
+
+  return { loadPath, copyMarkdown };
 }
 
 /**

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { delay, HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import type { AttachmentItem } from "./api";
+import type { AttachmentItem, AttachmentsResponse } from "./api";
 import {
   BackendContext,
   CapabilitiesContext,
@@ -12,8 +12,9 @@ import {
   type VaultCapabilities,
 } from "./capabilities";
 import { startOfMonth, todayDate } from "@ui-sdk/core/date";
-import { AttachmentsPanel, attachmentMarkdown, formatBytes } from "./components/AttachmentsView";
+import { AttachmentsPanel, formatBytes } from "./components/AttachmentsView";
 import { dayRangeLabel } from "./components/UploadDateFilter";
+import { portableImageMarkdown } from "./attachmentResolver";
 import { resetSettings, updateSettings } from "./settings";
 import type { VaultDocument } from "./vaultDocuments";
 
@@ -132,10 +133,9 @@ function renderPanel({
     }),
   );
   const onOpenNote = vi.fn<(id: string) => void>();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { unmount } = render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={queryClient}>
       <BackendContext.Provider value={backend}>
         <CapabilitiesContext.Provider value={capabilities}>
           <AttachmentsPanel
@@ -149,7 +149,7 @@ function renderPanel({
       </BackendContext.Provider>
     </QueryClientProvider>,
   );
-  return { deleted, patchedTags, listUrls, onOpenNote, unmount };
+  return { deleted, patchedTags, listUrls, onOpenNote, unmount, queryClient };
 }
 
 const cardNames = () =>
@@ -387,6 +387,58 @@ describe("AttachmentsPanel", () => {
     expect(within(tagsSection).queryByText("#Temp")).toBeNull();
   });
 
+  it.each([
+    ["both saves fail", [500, 500], []],
+    ["the first save works and the second fails", [200, 500], ["First"]],
+  ])("shows only the tags the server stored when %s", async (_name, statuses, stored) => {
+    const released: (() => void)[] = [];
+    const client = renderPanel().queryClient;
+    await screen.findByRole("list", { name: "Attachment list" });
+    let requests = 0;
+    server.use(
+      // Offline from the list's point of view: only the rollback can correct the shown tags.
+      http.get("/api/attachments", () => HttpResponse.error()),
+      http.patch("/api/attachments/img-b/tags", async ({ request }) => {
+        const { tags } = (await request.json()) as { tags: string[] };
+        const status = statuses[requests];
+        requests += 1;
+        await new Promise<void>((resolve) => released.push(resolve));
+        return status === 200
+          ? HttpResponse.json({ ...ATTACHMENTS[1], tags })
+          : HttpResponse.json({ code: "internal", message: "Failed" }, { status });
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Details for orphan.png" }));
+    const info = screen.getByRole("complementary", { name: "Attachment info" });
+    const input = within(info).getByRole("textbox", { name: "Add image tag" });
+    for (const tag of ["First", "Second"]) {
+      fireEvent.change(input, { target: { value: tag } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    }
+    await waitFor(() => expect(released).toHaveLength(1));
+    released[0]();
+    await waitFor(() => expect(released).toHaveLength(2));
+    released[1]();
+    expect(await within(info).findByRole("alert")).toHaveTextContent("Failed");
+
+    const lists = client.getQueriesData<AttachmentsResponse>({ queryKey: ["attachments"] });
+    expect(lists).toHaveLength(1);
+    const shown = lists[0][1]?.attachments.find((entry) => entry.id === "img-b");
+    expect(shown?.tags ?? []).toEqual(stored);
+  });
+
+  it("fetches the list again after a failed tag save", async () => {
+    const { listUrls } = renderPanel();
+    await screen.findByRole("list", { name: "Attachment list" });
+    server.use(http.patch("/api/attachments/:id/tags", () => HttpResponse.error()));
+    const before = listUrls.length;
+    const info = screen.getByRole("complementary", { name: "Attachment info" });
+    const input = within(info).getByRole("textbox", { name: "Add image tag" });
+    fireEvent.change(input, { target: { value: "Lost" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(listUrls.length).toBe(before + 1));
+  });
+
   it("pre-selects a focused attachment in the Attachment info sidebar", async () => {
     renderPanel({ focusAttachment: { id: "img-c", key: 1 } });
     await screen.findByRole("list", { name: "Attachment list" });
@@ -401,6 +453,18 @@ describe("AttachmentsPanel", () => {
       configurable: true,
       value: { writeText },
     });
+    const t = "2026-11-01T10:00:00.000Z";
+    server.use(
+      http.get("/api/vault/index", () =>
+        HttpResponse.json({
+          rootId: "root",
+          folders: [{ id: "att-folder", name: "_attachments", parentId: "root", modifiedTime: t }],
+          files: [],
+          images: [{ id: "img-b", name: "orphan.png", parentId: "att-folder", modifiedTime: t }],
+          truncated: false,
+        }),
+      ),
+    );
     renderPanel();
     await screen.findByRole("list", { name: "Attachment list" });
     fireEvent.click(screen.getByRole("button", { name: "Copy orphan.png" }));
@@ -409,8 +473,8 @@ describe("AttachmentsPanel", () => {
     expect(copyImageItem).toHaveAttribute("aria-disabled", "true");
     expect(copyImageItem).toHaveAttribute("title", "This browser cannot copy images");
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy Markdown" }));
-    expect(writeText).toHaveBeenCalledWith("![orphan.png](/api/files/img-b/blob)");
     expect(await screen.findByText("Copied Markdown.")).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith("![orphan.png](/_attachments/orphan.png)");
     expect(screen.queryByRole("menuitem", { name: "Copy Markdown" })).toBeNull();
     Reflect.deleteProperty(navigator, "clipboard");
   });
@@ -734,13 +798,45 @@ describe("AttachmentsPanel", () => {
 });
 
 describe("attachment helpers", () => {
-  it("formats sizes and escapes Markdown alt text", () => {
+  it("formats sizes", () => {
     expect(formatBytes(undefined)).toBeNull();
     expect(formatBytes(900)).toBe("900 B");
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(25 * 1024 * 1024)).toBe("25 MB");
-    expect(attachmentMarkdown({ name: "a [b].png", url: "/api/files/x/blob" })).toBe(
-      "![a \\[b\\].png](/api/files/x/blob)",
-    );
+  });
+
+  describe("portableImageMarkdown", () => {
+    const t = "2026-11-01T10:00:00.000Z";
+    const image = (id: string, name: string) => ({ id, name, url: `/api/files/${id}/blob` });
+    const index = {
+      rootId: "root",
+      folders: [{ id: "att", name: "_attachments", parentId: "root", modifiedTime: t }],
+      files: [],
+      images: [
+        { id: "x", name: "a [b].png", parentId: "att", modifiedTime: t },
+        { id: "y", name: "50% off #1?.png", parentId: "att", modifiedTime: t },
+        { id: "old", name: "image.png", parentId: "att", modifiedTime: t, createdTime: "2026-01" },
+        { id: "new", name: "image.png", parentId: "att", modifiedTime: t, createdTime: "2026-02" },
+      ],
+      truncated: false,
+    };
+
+    it("writes the path from the vault root, which resolves back to the image", () => {
+      expect(portableImageMarkdown(image("x", "a [b].png"), index)).toBe(
+        "![a \\[b\\].png](</_attachments/a [b].png>)",
+      );
+      expect(portableImageMarkdown(image("y", "50% off #1?.png"), index)).toBe(
+        "![50% off #1?.png](</_attachments/50%25 off %231%3F.png>)",
+      );
+    });
+
+    it("keeps the file URL when the path is unknown or leads to another image", () => {
+      const url = "![image.png](/api/files/new/blob)";
+      expect(portableImageMarkdown(image("new", "image.png"), index)).toBe(url);
+      expect(portableImageMarkdown(image("new", "image.png"), undefined)).toBe(url);
+      expect(portableImageMarkdown(image("old", "image.png"), index)).toBe(
+        "![image.png](/_attachments/image.png)",
+      );
+    });
   });
 });

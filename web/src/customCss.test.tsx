@@ -1,6 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
@@ -20,6 +20,7 @@ import {
   renderAfterCustomCss,
   resetCustomCssForTests,
   setCustomCss,
+  setCustomCssLoadedNotes,
   useCustomCss,
 } from "./customCss";
 import type { DriveNode } from "./api";
@@ -38,6 +39,7 @@ import {
   writeCachedRoot,
   writeCachedSession,
 } from "./localCache";
+import { usePluginTheme } from "./pluginThemeTokens";
 import { updateSettings } from "./settings";
 import { clearSelfWrites } from "./selfWrites";
 import { childrenKey } from "./treeCache";
@@ -253,6 +255,46 @@ describe("shared constructable sheet and shadow roots", () => {
     adoptUserSheet(shadow);
     expect(shadow.adoptedStyleSheets).toHaveLength(0);
     expect(getCustomCssStatusText()).toBe("Disabled for this load by ?nocss=1");
+  });
+});
+
+const TOKEN = "--ui-primary";
+
+describe("setCustomCss changes", () => {
+  it("updates the plugin theme when a loaded style note changes a token", () => {
+    setCustomCss(`:root { ${TOKEN}: rgb(1, 2, 3); }`);
+    setCustomCssLoadedNotes(["look.md"]);
+    const { result } = renderHook(() => usePluginTheme());
+    expect(result.current.tokens[TOKEN]).toBe("rgb(1, 2, 3)");
+
+    act(() => {
+      setCustomCss(`:root { ${TOKEN}: rgb(4, 5, 6); }`);
+      setCustomCssLoadedNotes(["look.md"]);
+    });
+    expect(result.current.tokens[TOKEN]).toBe("rgb(4, 5, 6)");
+
+    act(() => setCustomCss(""));
+    expect(result.current.tokens[TOKEN]).not.toBe("rgb(4, 5, 6)");
+  });
+
+  it("does not parse identical CSS again", () => {
+    setCustomCss(".same { color: red; }");
+    const replaceSync = vi.spyOn(getCustomCssSheet()!, "replaceSync");
+    setCustomCss(".same { color: red; }");
+    expect(replaceSync).not.toHaveBeenCalled();
+    setCustomCss(".other { color: red; }");
+    expect(replaceSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes the cached CSS again only when the CSS or the note names change", async () => {
+    const write = async (css: string, notes: string[], updatedAt: number) => {
+      await writeCachedCustomCss({ css, notes, updatedAt }, localCacheToken());
+      return (await readCachedCustomCss())?.updatedAt;
+    };
+    expect(await write(".a {}", ["a.md"], 1)).toBe(1);
+    expect(await write(".a {}", ["a.md"], 2)).toBe(1);
+    expect(await write(".a {}", ["b.md"], 3)).toBe(3);
+    expect(await write(".b {}", ["b.md"], 4)).toBe(4);
   });
 });
 
