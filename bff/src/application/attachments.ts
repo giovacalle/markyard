@@ -51,7 +51,7 @@ import {
   type NotImplemented,
   type TooLarge,
 } from "../domain/errors.ts";
-import { matchFolderByName, parseFolderPath, rustTrim } from "../domain/folders.ts";
+import { matchFolderByName, parseFolderPath } from "../domain/folders.ts";
 import {
   isLiveFileItem,
   isLiveFolderItem,
@@ -62,6 +62,7 @@ import {
 import { readAtMost, type SaveBody } from "./files.ts";
 import { pathToRoot } from "./move.ts";
 import { Entropy, VaultStore, type StoreFailure } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 export const NOT_AN_IMAGE = "Only PNG, JPEG, WebP and GIF images are allowed.";
 export const EMPTY_IMAGE = "The image is empty.";

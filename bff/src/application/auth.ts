@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 
 import { codeAuthorized } from "./access-code-auth.ts";
 import { asciiLower } from "../domain/drive.ts";
-import { base64UrlNoPad, hex, utf8 } from "../domain/encoding.ts";
+import { base64UrlNoPad, hex } from "../domain/encoding.ts";
 import {
   googleUnreachable,
   notSignedIn,
@@ -40,6 +40,14 @@ import {
   type Upstream,
 } from "./ports.ts";
 import { bearer, formPost, sendBuffered } from "./upstream.ts";
+import {
+  type CallbackOutcome,
+  GOOGLE_FAILED,
+  INVALID_REQUEST,
+  type LoginRedirect,
+  nonceOf,
+  sha256,
+} from "./signIn.ts";
 
 export { SESSION_MAX_AGE, sessionCookieHeader };
 
@@ -47,8 +55,6 @@ const SCOPE = "https://www.googleapis.com/auth/drive";
 export const CLEAR_STATE_COOKIE = `${STATE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 /** An access token counts as expired this many seconds before its `exp`. */
 export const EXPIRY_MARGIN = 60;
-
-const nonceOf = (random: Uint8Array): Uint8Array => random.slice(48, 60);
 
 /** Seals a session; for Drive sessions, drops `at` and `exp` (never `name` or `rootFolderId`) when `__Host-s=<value>` would exceed 4096 bytes. */
 export const sealSession = (
@@ -109,20 +115,9 @@ const aboutUser = (json: unknown): { email: string; name: string | undefined } |
     : undefined;
 };
 
-const sha256 = (text: string): Effect.Effect<Uint8Array> =>
-  Effect.promise(() => crypto.subtle.digest("SHA-256", utf8(text) as BufferSource)).pipe(
-    Effect.map((digest) => new Uint8Array(digest)),
-  );
-
 // ---------------------------------------------------------------------------
 // Login
 // ---------------------------------------------------------------------------
-
-export interface LoginRedirect {
-  readonly location: string;
-  /** The full `Set-Cookie` value of the sealed sign-in state. */
-  readonly stateCookie: string;
-}
 
 /** `GET /api/auth/login`: redirect to Google with `state` and PKCE; no upstream call. */
 export const login: Effect.Effect<LoginRedirect, never, AppConfig | Entropy | CookieSealer> =
@@ -155,22 +150,6 @@ export const login: Effect.Effect<LoginRedirect, never, AppConfig | Entropy | Co
 // ---------------------------------------------------------------------------
 // Callback
 // ---------------------------------------------------------------------------
-
-export type CallbackOutcome =
-  | { readonly _tag: "SignedIn"; readonly sessionCookie: string }
-  | { readonly _tag: "Failed"; readonly status: 400 | 502; readonly message: string }
-  | { readonly _tag: "NotAllowed" };
-
-const INVALID_REQUEST = {
-  _tag: "Failed",
-  status: 400,
-  message: "The sign-in request was not valid. Try again.",
-} as const;
-const GOOGLE_FAILED = {
-  _tag: "Failed",
-  status: 502,
-  message: "Google did not complete the sign-in. Try again.",
-} as const;
 
 /** `GET /api/auth/callback`: finish the code exchange and apply the allowlist. */
 export const callback = (
@@ -333,10 +312,3 @@ export const resealSession = (
 /** The Drive access token of a session, or `""` for an OIDC session (which carries none). */
 export const accessTokenOf = (session: AnySession): string =>
   isDriveSession(session) ? (session.at ?? "") : "";
-
-/**
- * The session's access token, for routes that call Drive. An authorized Drive session always
- * carries one; an empty one would only earn a Drive 401.
- */
-export const signedIn = (cookieHeader: string | null) =>
-  authorized(cookieHeader).pipe(Effect.map(accessTokenOf));

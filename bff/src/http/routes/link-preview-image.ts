@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import { PREVIEW_IMAGE_CACHE_CONTROL, previewImage } from "../../application/linkPreview.ts";
-import { accessToken, webRequest } from "../request.ts";
+import { signedInSession, webRequest } from "../request.ts";
 import { handleErrors } from "./respond.ts";
 
 export const LinkPreviewImageLive = HttpRouter.addAll([
@@ -15,7 +15,7 @@ export const LinkPreviewImageLive = HttpRouter.addAll([
     "/api/link-preview/image",
     handleErrors(
       Effect.gen(function* () {
-        yield* accessToken;
+        yield* signedInSession;
         const request = yield* webRequest;
         const image = yield* previewImage(new URL(request.url).searchParams.get("url"));
         return new Response(image.body, {

@@ -12,10 +12,11 @@ import {
   type InvalidRequest,
   type NameExists,
 } from "../domain/errors.ts";
-import { folderNameProblem, rustTrim } from "../domain/folders.ts";
+import { folderNameProblem } from "../domain/folders.ts";
 import { parseJson } from "../domain/session.ts";
 import { isLiveFolderItem, nodeOf } from "../domain/vault.ts";
 import { VaultStore, type StoreFailure } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 export const MY_DRIVE = "root";
 const BAD_BODY = 'The request body must be JSON with a "name" and an optional "parentId".';

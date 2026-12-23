@@ -1,33 +1,12 @@
 // Folder rules that need no I/O (port of the pure parts of Rust `core/src/folders.rs`): the
-// `{"name"}` request body as serde decoded it, Rust `str::trim`, and the folder name checks.
+// `{"name"}` request body as serde decoded it, and the folder name checks.
+
+import { isRustString, rustTrim } from "./text.ts";
 
 /** Drive accepts longer titles, but common file systems stop at 255 bytes. */
 export const MAX_FOLDER_NAME_BYTES = 255;
 
 const textEncoder = new TextEncoder();
-
-/** Rust `char::is_whitespace` (Unicode `White_Space`). JS `trim` differs on U+0085 and U+FEFF. */
-const isRustWhitespace = (code: number): boolean =>
-  (code >= 0x09 && code <= 0x0d) ||
-  code === 0x20 ||
-  code === 0x85 ||
-  code === 0xa0 ||
-  code === 0x1680 ||
-  (code >= 0x2000 && code <= 0x200a) ||
-  code === 0x2028 ||
-  code === 0x2029 ||
-  code === 0x202f ||
-  code === 0x205f ||
-  code === 0x3000;
-
-/** Rust `str::trim`. */
-export const rustTrim = (s: string): string => {
-  let start = 0;
-  let end = s.length;
-  while (start < end && isRustWhitespace(s.charCodeAt(start))) start++;
-  while (end > start && isRustWhitespace(s.charCodeAt(end - 1))) end--;
-  return s.slice(start, end);
-};
 
 /** Why `name` (already trimmed) cannot be a folder's name, if it cannot. */
 export const folderNameProblem = (name: string): string | undefined => {
@@ -106,19 +85,6 @@ export const matchFolderByName = <T extends { readonly name: string }>(
   return caseInsensitiveMatch;
 };
 
-/** serde_json rejects `\uD800`-style escapes that leave a surrogate unpaired. */
-const hasLoneSurrogate = (s: string): boolean => {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff) {
-      const next = s.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i++;
-      else return true;
-    } else if (c >= 0xdc00 && c <= 0xdfff) return true;
-  }
-  return false;
-};
-
 const skipWs = (text: string, i: number): number => {
   while (i < text.length && " \t\n\r".includes(text[i]!)) i++;
   return i;
@@ -195,5 +161,5 @@ export const decodeFolderNameBody = (bytes: Uint8Array): string | undefined => {
   } else {
     return undefined;
   }
-  return typeof name === "string" && !hasLoneSurrogate(name) ? name : undefined;
+  return isRustString(name) ? name : undefined;
 };

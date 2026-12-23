@@ -14,6 +14,7 @@ import { isValidId, type Node } from "../domain/drive.ts";
 import { NotFound, notImplemented, type NotImplemented } from "../domain/errors.ts";
 import { isLiveFileItem, isLiveFolderItem, nodeOf, parentOf } from "../domain/vault.ts";
 import { ResponseSink, VaultStore, type StoreFailure, type VaultStoreService } from "./ports.ts";
+import { rustTrim } from "../domain/text.ts";
 
 export const MIN_QUERY_CHARS = 2;
 export const MAX_QUERY_CHARS = 200;
@@ -29,15 +30,6 @@ export interface SearchResult {
 export interface SearchResponse {
   readonly results: ReadonlyArray<SearchResult>;
 }
-
-/** Rust `char::is_whitespace` (Unicode `White_Space`), which `str::trim` strips. */
-const RUST_WHITESPACE =
-  "[\\u0009-\\u000D\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]";
-const LEADING = new RegExp(`^${RUST_WHITESPACE}+`, "u");
-const TRAILING = new RegExp(`${RUST_WHITESPACE}+$`, "u");
-
-/** Rust `str::trim`: unlike JS `trim`, it strips U+0085 and keeps U+FEFF. */
-export const rustTrim = (s: string): string => s.replace(LEADING, "").replace(TRAILING, "");
 
 /**
  * The Drive query text of a raw `q`: trimmed and cut to `MAX_QUERY_CHARS` code points, or

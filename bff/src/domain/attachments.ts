@@ -4,7 +4,8 @@
 
 import { asciiLower } from "./drive.ts";
 import { utf8 } from "./encoding.ts";
-import { MAX_NAME_BYTES, rustTrim } from "./files.ts";
+import { MAX_NAME_BYTES } from "./files.ts";
+import { isRustString, rustTrim } from "./text.ts";
 import type { AttachmentRecord } from "./vault.ts";
 
 /** The only image types the BFF stores or serves inline. SVG and HTML can carry scripts. */
@@ -40,13 +41,6 @@ const EXTENSIONS: Readonly<Record<ImageMime, ReadonlyArray<string>>> = {
   "image/gif": ["gif"],
 };
 
-/** Extensions of allowlisted inline image types (case-insensitive check via `isAllowlistedImageName`). */
-export const ALLOWLISTED_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(
-  Object.values(EXTENSIONS).flat(),
-);
-
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
 /** Decodes and validates `{ name }` from raw UTF-8 JSON bytes for `PATCH /api/attachments/{id}`. */
 export const decodeRenameAttachmentBody = (
   bytes: Uint8Array,
@@ -63,7 +57,7 @@ export const decodeRenameAttachmentBody = (
     return { ok: false, message: "Request body must be a JSON object." };
   }
   const raw = parsed["name"];
-  if (!isString(raw) || LONE_SURROGATE.test(raw)) {
+  if (!isRustString(raw)) {
     return { ok: false, message: "name must be a string." };
   }
   const name = rustTrim(raw);
