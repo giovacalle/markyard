@@ -46,6 +46,8 @@ const RETRY_BASE_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 30_000;
 /** Notes uploaded at the same time by `flushAll` and by automatic retries. */
 export const MAX_PARALLEL_UPLOADS = 4;
+/** How long an upload keeps its slot: one that hangs must not hold back the other notes. */
+export const UPLOAD_SLOT_MS = 30_000;
 
 /** Exponential backoff with a little jitter; honours the server's `Retry-After` when it sends one. */
 export function retryDelayMs(attempt: number, error: unknown): number {
@@ -813,7 +815,7 @@ export class SyncQueue {
     await this.startDrain();
   }
 
-  /** Puts enough workers on `drainQueue`; resolves once it is empty and they are done. */
+  /** Puts enough workers on `drainQueue`; resolves once it is empty and no slot is taken. */
   private async startDrain(): Promise<void> {
     // A file queued just as the last workers end finds no free slot: go round again for it.
     while (this.drainQueue.size > 0) {
@@ -826,7 +828,10 @@ export class SyncQueue {
     }
   }
 
-  /** Uploads the files in `drainQueue` one at a time, waiting while the server asks for a pause. */
+  /**
+   * Uploads the files in `drainQueue` one at a time, waiting while the server asks for a pause. An
+   * upload that outlasts its slot goes on by itself.
+   */
   private async drain(): Promise<void> {
     const globalEpoch = this.globalEpoch;
     while (this.globalEpoch === globalEpoch) {
@@ -841,7 +846,13 @@ export class SyncQueue {
       }
       const [fileId, options] = next;
       this.drainQueue.delete(fileId);
-      await this.flushFile(fileId, options);
+      let slotTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        this.flushFile(fileId, options),
+        new Promise((resolve) => {
+          slotTimer = setTimeout(resolve, UPLOAD_SLOT_MS);
+        }),
+      ]).finally(() => clearTimeout(slotTimer));
     }
   }
 
@@ -935,6 +946,14 @@ export class SyncQueue {
    */
   unmarkDeletedFile(fileId: string): void {
     this.deletedFiles.delete(fileId);
+  }
+
+  /** Takes up an edit that is in the outbox again: the deletion of its file was discarded. */
+  resumeSave(fileId: string): void {
+    this.setFileState(fileId, { status: "pending" });
+    if (isOnline()) {
+      void this.flushFile(fileId);
+    }
   }
 
   /**

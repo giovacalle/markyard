@@ -6,13 +6,14 @@ import { ApiError } from "./api";
 import {
   deleteCachedRemoteFile,
   deleteCachedSubtree,
+  deletePendingWrite,
   readCachedFile,
   readPendingWrite,
   upsertPendingWrite,
   writeCachedFile,
   writeCachedFolder,
 } from "./localCache";
-import { MAX_PARALLEL_UPLOADS, SyncQueue } from "./syncQueue";
+import { MAX_PARALLEL_UPLOADS, SyncQueue, UPLOAD_SLOT_MS } from "./syncQueue";
 import { childrenKey } from "./treeCache";
 import { readTemplates } from "./vaultDocuments";
 
@@ -288,6 +289,32 @@ describe("SyncQueue unit tests", () => {
     await vi.waitFor(() => expect(queue.getFileState("doc-1").status).toBe("synced"));
     expect(drive.text).toBe("remote edit and mine");
     queue.dispose();
+  });
+
+  it("goes on with the backlog when some uploads hang", async () => {
+    const { queue } = makeQueue();
+    const ids = Array.from({ length: MAX_PARALLEL_UPLOADS + 2 }, (_, i) => `hang-${i}`);
+    for (const id of ids) {
+      await upsertPendingWrite(id, "edit", '"r1"', "old");
+    }
+    const flush = vi.spyOn(queue, "flushFile").mockReturnValue(new Promise(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      void queue.flushAll();
+      while (flush.mock.calls.length < MAX_PARALLEL_UPLOADS) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await vi.advanceTimersByTimeAsync(UPLOAD_SLOT_MS - 1);
+      expect(flush).toHaveBeenCalledTimes(MAX_PARALLEL_UPLOADS);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(flush.mock.calls.map(([id]) => id).sort()).toEqual(ids);
+    } finally {
+      vi.useRealTimers();
+      queue.dispose();
+      for (const id of ids) {
+        await deletePendingWrite(id);
+      }
+    }
   });
 
   it("uploads a backlog a few notes at a time, and starts none while the server asks to wait", async () => {

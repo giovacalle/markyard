@@ -952,6 +952,69 @@ describe("discardOp rollback", () => {
   });
 });
 
+describe("discarding the deletion of a note with an unsent edit", () => {
+  async function editedOffline() {
+    setOnline(false);
+    const h = makeHarness();
+    const folder = makeNode("dir", "Dir", "folder");
+    const note = makeNode("doc", "Doc.md", "markdown");
+    h.queryClient.setQueryData(childrenKey("root"), [folder]);
+    h.queryClient.setQueryData(childrenKey("dir"), [note]);
+    await writeCachedFolder("root", [folder]);
+    await writeCachedFolder("dir", [note]);
+    await writeCachedFile("doc", "saved", '"r1"');
+    h.queryClient.setQueryData(["files", "doc", "content"], { text: "edit", revision: '"r1"' });
+    await h.syncQueue.saveAndSettle("doc", "edit", '"r1"', "saved");
+    const sent: { text: string; ifMatch: string | null }[] = [];
+    server.use(
+      http.put("/api/files/doc/content", async ({ request }) => {
+        sent.push({ text: await request.text(), ifMatch: request.headers.get("If-Match") });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"r2"' } });
+      }),
+    );
+    return { ...h, sent };
+  }
+
+  it.each([
+    ["note", (ops: OpsQueue) => ops.deleteFile("doc", "dir")],
+    ["folder around it", (ops: OpsQueue) => ops.deleteFolder("dir", "root")],
+  ])("keeps the edit waiting for upload when the %s was deleted", async (_name, remove) => {
+    const { queryClient, syncQueue, opsQueue, sent } = await editedOffline();
+    const deleted = await remove(opsQueue);
+    expect(await readPendingWrite("doc")).toBeUndefined();
+
+    await opsQueue.discardOp(deleted.opId!);
+    expect(await readPendingWrite("doc")).toMatchObject({
+      text: "edit",
+      baseRevision: '"r1"',
+      baseText: "saved",
+    });
+    expect(syncQueue.hasPendingForFile("doc")).toBe(true);
+    expect(queryClient.getQueryData(["files", "doc", "content"])).toEqual({
+      text: "edit",
+      revision: '"r1"',
+    });
+
+    setOnline(true);
+    await syncQueue.flushAll();
+    expect(sent).toEqual([{ text: "edit", ifMatch: '"r1"' }]);
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("uploads the edit at once when online", async () => {
+    const { syncQueue, opsQueue, sent } = await editedOffline();
+    const deleted = await opsQueue.deleteFile("doc", "dir");
+    setOnline(true);
+    await opsQueue.discardOp(deleted.opId!);
+    await vi.waitFor(() => expect(syncQueue.getFileState("doc").status).toBe("synced"));
+    expect(sent.map(({ text }) => text)).toEqual(["edit"]);
+    expect(await readPendingWrite("doc")).toBeUndefined();
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+});
+
 describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocuments & deduplicated count", () => {
   it("protects local creates, renames, moves, and deletes against stale remote listings", async () => {
     setOnline(false);

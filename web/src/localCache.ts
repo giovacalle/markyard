@@ -180,9 +180,17 @@ interface PendingOpBase {
   updatedAt: number;
 }
 
+/** What was stored of a deleted note, to put back when the deletion is discarded. */
+export interface DeletedFileSnapshot {
+  text: string;
+  revision: string;
+  /** The edit that was waiting for upload. */
+  pending?: Omit<PendingWrite, "fileId">;
+}
+
 export interface DeletedSubtreeSnapshot {
   folders: { folderId: string; nodes: DriveNode[] }[];
-  files: { fileId: string; text: string; revision: string }[];
+  files: ({ fileId: string } & DeletedFileSnapshot)[];
 }
 
 export type PendingOp =
@@ -228,7 +236,7 @@ export type PendingOp =
       kind: "delete_file";
       previousParentId?: string;
       previousNode?: DriveNode;
-      previousFile?: { text: string; revision: string };
+      previousFile?: DeletedFileSnapshot;
     })
   | (PendingOpBase & {
       kind: "delete_folder";
@@ -269,6 +277,15 @@ class MarkyardDB extends Dexie {
       files: "fileId",
       outbox: "fileId",
       ops: "++seq, targetId, parentId",
+    });
+    // Earlier versions could store a note's old text under a newer revision (renaming a note that
+    // was edited elsewhere). Without the revision, the text is compared with the server's again.
+    this.version(4).upgrade(async (tx) => {
+      await tx.table<CachedFile>("files").toCollection().modify({ revision: "" });
+      await tx
+        .table<PendingWrite>("outbox")
+        .filter((entry) => entry.baseText !== undefined)
+        .modify({ baseRevision: "" });
     });
   }
 }
@@ -1298,13 +1315,26 @@ async function removeIdsFromDbFolders(
 async function readFileSnapshotInTx(
   db: MarkyardDB,
   fileId: string,
-): Promise<{ text: string; revision: string } | undefined> {
+): Promise<DeletedFileSnapshot | undefined> {
   const outbox = await db.outbox.get(fileId);
   if (outbox !== undefined) {
-    return { text: outbox.text, revision: outbox.baseRevision };
+    const { fileId: _fileId, ...pending } = outbox;
+    return { text: outbox.text, revision: outbox.baseRevision, pending };
   }
   const file = await db.files.get(fileId);
   return file === undefined ? undefined : { text: file.text, revision: file.revision };
+}
+
+async function restoreFileSnapshotInTx(
+  db: MarkyardDB,
+  fileId: string,
+  { text, revision, pending }: DeletedFileSnapshot,
+  now: number,
+): Promise<void> {
+  await db.files.put({ fileId, text, revision, updatedAt: now });
+  if (pending !== undefined) {
+    await db.outbox.put({ ...pending, fileId });
+  }
 }
 
 async function readSubtreeSnapshotInTx(
@@ -1319,11 +1349,11 @@ async function readSubtreeSnapshotInTx(
       folders.push({ folderId: row.folderId, nodes: row.nodes });
     }
   }
-  const files: { fileId: string; text: string; revision: string }[] = [];
+  const files: DeletedSubtreeSnapshot["files"] = [];
   for (const fileId of fileIds) {
     const snap = await readFileSnapshotInTx(db, fileId);
     if (snap !== undefined) {
-      files.push({ fileId, text: snap.text, revision: snap.revision });
+      files.push({ fileId, ...snap });
     }
   }
   return { folders, files };
@@ -1548,7 +1578,7 @@ export function enqueueOrCoalesceOp(
         } else if (incoming.kind === "delete_file") {
           const targetId = incoming.targetId;
           const createOp = all.find((o) => o.kind === "create_file" && o.targetId === targetId);
-          const snapshotFile = incoming.previousFile ?? (await readFileSnapshotInTx(db, targetId));
+          const snapshotFile = (await readFileSnapshotInTx(db, targetId)) ?? incoming.previousFile;
 
           if (createOp !== undefined && isMutable(createOp)) {
             // Rule 3: deleting an un-flushed local file cancels it with 0 network calls.
@@ -2332,12 +2362,12 @@ export function remapItemIdInDb(
   }, fallback);
 }
 
-/** Restores a locally deleted file back into IndexedDB (`folders` and `files`) on Discard. */
+/** Restores a locally deleted file back into IndexedDB, with its unsent edit, on Discard. */
 export function restoreDeletedFileInDb(
   op: Extract<PendingOp, { kind: "delete_file" }>,
 ): Promise<void> {
   return safe(async (db) => {
-    await db.transaction("rw", [db.folders, db.files], async () => {
+    await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       const now = Date.now();
       if (op.previousParentId !== undefined && op.previousNode !== undefined) {
         const parent = await db.folders.get(op.previousParentId);
@@ -2350,23 +2380,18 @@ export function restoreDeletedFileInDb(
         }
       }
       if (op.previousFile !== undefined) {
-        await db.files.put({
-          fileId: op.targetId,
-          text: op.previousFile.text,
-          revision: op.previousFile.revision,
-          updatedAt: now,
-        });
+        await restoreFileSnapshotInTx(db, op.targetId, op.previousFile, now);
       }
     });
   }, undefined);
 }
 
-/** Restores a locally deleted folder subtree back into IndexedDB (`folders` and `files`) on Discard. */
+/** Restores a locally deleted folder subtree back into IndexedDB, with its unsent edits, on Discard. */
 export function restoreDeletedSubtreeInDb(
   op: Extract<PendingOp, { kind: "delete_folder" }>,
 ): Promise<void> {
   return safe(async (db) => {
-    await db.transaction("rw", [db.folders, db.files], async () => {
+    await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       const now = Date.now();
       if (op.previousParentId !== undefined && op.previousNode !== undefined) {
         const parent = await db.folders.get(op.previousParentId);
@@ -2387,12 +2412,7 @@ export function restoreDeletedSubtreeInDb(
           });
         }
         for (const file of op.previousSubtree.files) {
-          await db.files.put({
-            fileId: file.fileId,
-            text: file.text,
-            revision: file.revision,
-            updatedAt: now,
-          });
+          await restoreFileSnapshotInTx(db, file.fileId, file, now);
         }
       }
     });
