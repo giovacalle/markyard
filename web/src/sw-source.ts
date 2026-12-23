@@ -30,13 +30,21 @@ export type PrecacheBundleItem =
 
 /**
  * Lazy modules that must work offline right after a deploy: opening a note cached in IndexedDB
- * in the editor. Matched on the chunk's facade module path.
+ * in the editor, and the panels and dialogs of `lazyViews.ts`. Matched on the chunk's facade
+ * module path.
  */
-export const OFFLINE_LAZY_MODULES = ["/components/Editor.tsx"] as const;
+export const OFFLINE_LAZY_MODULES = [
+  "/components/Editor.tsx",
+  "/components/TasksView.tsx",
+  "/components/AttachmentsView.tsx",
+  "/components/VaultPickerDialog.tsx",
+  "/components/SettingsDialog.tsx",
+  "/components/NewFromTemplateDialog.tsx",
+] as const;
 
 /**
  * Lists the URLs the service worker precaches on install: the static shell, every entry
- * chunk, the Editor chunk, the chunks it imports statically (transitively), and their CSS
+ * chunk, the offline lazy modules, the chunks they import statically (transitively), and their CSS
  * and assets. Chunks reached only through `import()` from those (Mermaid, KaTeX, merge view,
  * rich copy) stay out, so install and update stay lean;
  * the fetch handler caches them on first use. Throws when an offline module has no chunk.

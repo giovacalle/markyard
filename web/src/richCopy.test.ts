@@ -18,6 +18,16 @@ describe("copy as rich text", () => {
     expect(html).not.toContain("<b>");
   });
 
+  it("keeps tables and images, and drops the address of an unsafe link", () => {
+    const html = markdownToHtml(
+      "| a |\n|--:|\n| 1 |\n\n[bad](javascript:alert(1)) ![pic](https://example.com/p.png)",
+    );
+    expect(html).toContain('<td style="text-align: right;">1</td>');
+    expect(html).toContain('<a href="">bad</a>');
+    expect(html).toContain('src="https://example.com/p.png"');
+    expect(html).not.toContain("javascript:");
+  });
+
   it("writes text/html and text/plain through ClipboardItem when available", async () => {
     const items: Record<string, Blob | Promise<Blob>>[] = [];
     vi.stubGlobal(

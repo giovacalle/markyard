@@ -453,6 +453,15 @@ describe("CSP end-to-end check against the built app", () => {
         assert.equal(await page.evaluate(() => navigator.onLine), false);
         await assertPluginRendered();
 
+        // The lazily loaded views come from the service worker's precache.
+        await page.getByRole("button", { name: "Tasks", exact: true }).click();
+        await page.getByRole("region", { name: "Tasks" }).waitFor({ state: "visible" });
+        await accountSection
+          .getByRole("button", { name: new RegExp(escapeRegExp(server.fixture.session.email)) })
+          .click();
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+        await settingsDialog.waitFor({ state: "visible" });
+
         const reports = await fetchCspReports(server.baseUrl);
         assert.deepEqual(
           reports,

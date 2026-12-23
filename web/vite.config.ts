@@ -112,6 +112,32 @@ export default defineConfig({
   build: {
     // Keep every asset (including small KaTeX woff2 fonts) as a `'self'` file URL under `default-src 'self'`.
     assetsInlineLimit: 0,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // Libraries of the first load get their own files, so an app change leaves their
+          // names, and the copies browsers already hold, as they are.
+          groups: [
+            {
+              name: "react",
+              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 2,
+            },
+            { name: "data", test: /node_modules[\\/](@tanstack|dexie)[\\/]/, priority: 2 },
+            // Every chunk with an import() needs it, Mermaid's own included.
+            { name: "preload-helper", test: /preload-helper/, priority: 2 },
+            {
+              name: "ui-sdk",
+              test: /node_modules[\\/]@ui-sdk[\\/]/,
+              tags: ["$initial"],
+              priority: 1,
+            },
+            // The rest of the first load as one file, not one per set of lazy views sharing it.
+            { name: "app", tags: ["$initial"] },
+          ],
+        },
+      },
+    },
   },
   server: {
     port: 5173,
