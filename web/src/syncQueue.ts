@@ -460,6 +460,10 @@ export class SyncQueue {
 
     const writePromise = this.chainWrite(fileId, async () => {
       if (!this.isCurrent(fileId, epoch)) {
+        // Discarded before it was stored: so is the edit it was to replace.
+        if (!this.disposed && this.globalEpoch === epoch.global && knownText !== undefined) {
+          await replacePendingWrite(fileId, knownText);
+        }
         return undefined;
       }
       return upsertPendingWrite(fileId, text, revision, baseText, { knownText, mergedText });
@@ -720,6 +724,8 @@ export class SyncQueue {
     force: boolean,
     reconciled: { seq: number | null },
   ): Promise<"again" | "stop"> {
+    // A discard still being stored takes away what would be sent here.
+    await this.settleWrites([fileId]);
     const ownText = this.ownText(fileId);
     const row = await readPendingWrite(fileId);
     if (row === undefined || !this.isCurrent(fileId, epoch)) {
@@ -899,14 +905,19 @@ export class SyncQueue {
    * When `confirmedRevision` is omitted (SyncInspector "Discard"), reverts `db.files` and React
    * Query to the outbox entry's `baseText`/`baseRevision` (or removes the cached file if unknown)
    * and signals any open session to adopt the reverted content. An edit that another tab made
-   * without knowing of this one stays queued.
+   * without knowing of this one stays queued. An open note passes the text it last loaded or saved,
+   * `ownText`: the query can already hold another tab's edit that the note does not show.
    */
-  discardFile(fileId: string, confirmedRevision?: string, confirmedText?: string): Promise<void> {
+  discardFile(
+    fileId: string,
+    confirmedRevision?: string,
+    confirmedText?: string,
+    ownText = this.ownText(fileId),
+  ): Promise<void> {
     this.bumpFileEpoch(fileId);
     this.abortInFlight(fileId);
     this.retries.reset(fileId);
     this.bumpGeneration(fileId);
-    const ownText = this.ownText(fileId);
     const epoch = this.captureEpoch(fileId);
     const generation = this.writeGeneration(fileId);
     if (confirmedRevision !== undefined) {

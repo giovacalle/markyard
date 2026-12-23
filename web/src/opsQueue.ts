@@ -21,7 +21,7 @@ import {
 import type { VaultBackend } from "./capabilities";
 import { removeRecentFile, remapRecentFile } from "./commandSearch";
 import { pickUntitledName } from "./fileName";
-import { collectSubtreeIds, remapFolderSubtreeIds } from "./folderRemap";
+import { collectSubtreeIds, moveLateEdits, remapFolderSubtreeIds } from "./folderRemap";
 import {
   CACHE_STALE_TIMESTAMP,
   addCachedChild,
@@ -2413,6 +2413,8 @@ export class OpsQueue {
     sent: PendingWrite | undefined,
     adoptedExisting: boolean,
   ): Promise<void> {
+    const shownText = () =>
+      this.queryClient.getQueryData<{ text: string }>(["files", op.targetId, "content"])?.text;
     const remap = await this.runSerialized(() =>
       remapLocalIdInDb({
         completedOpId: op.opId,
@@ -2421,11 +2423,20 @@ export class OpsQueue {
         revision,
         sentText,
         sent,
-        ownText: this.queryClient.getQueryData<{ text: string }>(["files", op.targetId, "content"])
-          ?.text,
+        ownText: shownText(),
         adoptedExisting,
       }),
     );
+    let { hasChainedOutbox, chainedText } = remap;
+    if (!adoptedExisting) {
+      const nodes = new Map([[op.targetId, realNode]]);
+      // Nothing may wait between this and the transfer to the new id below.
+      const late = await moveLateEdits(this.syncQueue, nodes, { sent, sentText, revision });
+      if (late.size > 0) {
+        hasChainedOutbox = true;
+        chainedText = shownText();
+      }
+    }
 
     this.retries.reset(op.opId);
     this.syncOpsFromDb(remap.rewrittenOps);
@@ -2444,7 +2455,7 @@ export class OpsQueue {
       });
     } else {
       this.queryClient.setQueryData(["files", realNode.id, "content"], {
-        text: remap.hasChainedOutbox ? (remap.chainedText ?? sentText) : sentText,
+        text: hasChainedOutbox ? (chainedText ?? sentText) : sentText,
         revision,
       });
       this.queryClient.removeQueries({ queryKey: ["files", op.targetId, "content"], exact: true });
@@ -2455,7 +2466,7 @@ export class OpsQueue {
       realNode.id,
       adoptedExisting ? "" : revision,
       sentText,
-      remap.hasChainedOutbox,
+      hasChainedOutbox,
     );
     this.emitIdRemapped({
       localId: op.targetId,

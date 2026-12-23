@@ -8,6 +8,7 @@ import {
   remapItemIdsInDb,
   updateCachedVaultIndex,
   writeCachedVaultIndex,
+  type CreatedFile,
   type PendingOp,
   type RemapItemIdResult,
 } from "./localCache";
@@ -244,6 +245,30 @@ function indexDescendantsByRelativePath(
 }
 
 /**
+ * Moves the edits made while the ids of `nodes` changed in the database: they are stored right
+ * after, under the old ids. The caller then drops the ones still waiting, so they all have to be
+ * stored and moved first, until no edit was made during a whole pass. Answers the new ids of the
+ * notes that had one.
+ */
+export async function moveLateEdits(
+  syncQueue: SyncQueue | undefined,
+  nodes: ReadonlyMap<string, DriveNode>,
+  created?: CreatedFile,
+): Promise<Set<string>> {
+  const moved = new Set<string>();
+  const oldIds = Array.from(nodes.keys());
+  const countEdits = () =>
+    oldIds.reduce((sum, id) => sum + (syncQueue?.writeGeneration(id) ?? 0), 0);
+  let editsBefore: number;
+  do {
+    editsBefore = countEdits();
+    await syncQueue?.settleWrites(oldIds);
+    (await moveLatePendingWrites(nodes, created)).forEach((id) => moved.add(id));
+  } while (countEdits() !== editsBefore);
+  return moved;
+}
+
+/**
  * Remaps a folder's own ID and every descendant folder/file ID after a backend operation that
  * changes path-derived IDs (S3 folder rename or move).
  */
@@ -307,19 +332,9 @@ export async function remapFolderSubtreeIds(
     const { items, withOutbox, rewrittenOps } = await run(() => remapItemIdsInDb(nodes));
     options.onOpsRewritten?.(rewrittenOps);
 
-    // Edits made during the transaction above are stored right after it, under the old ids. The
-    // transfer below drops the ones still waiting, so they all have to be stored and moved first:
-    // until no edit was made during a whole pass. Nothing may wait between that and the transfer.
     const unsent = new Set(Array.from(withOutbox, (oldId) => nodes.get(oldId)!.id));
-    const oldIds = Array.from(nodes.keys());
-    const countEdits = () =>
-      oldIds.reduce((sum, id) => sum + (syncQueue?.writeGeneration(id) ?? 0), 0);
-    let editsBefore: number;
-    do {
-      editsBefore = countEdits();
-      await syncQueue?.settleWrites(oldIds);
-      (await moveLatePendingWrites(nodes)).forEach((id) => unsent.add(id));
-    } while (countEdits() !== editsBefore);
+    // Nothing may wait between this and the transfer below.
+    (await moveLateEdits(syncQueue, nodes)).forEach((id) => unsent.add(id));
 
     remapListings(
       queryClient,

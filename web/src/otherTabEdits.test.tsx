@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { ApiError } from "./api";
 import { App } from "./App";
 import { preloadEditor } from "./components/DocumentView";
@@ -30,6 +30,10 @@ let remote = BASE;
 
 beforeAll(async () => {
   await preloadEditor();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 beforeEach(() => {
@@ -191,6 +195,17 @@ describe("a note edited in two tabs", () => {
     second.queue.dispose();
   });
 
+  it("drops the stored edit too when the one that follows it is discarded before it is stored", async () => {
+    setOnline(false);
+    const tab = openTab();
+    tab.type("1");
+    await settled();
+    tab.type("12");
+    await tab.queue.discardFile(NOTE, BASE.revision, BASE.text);
+    expect(await unsentTexts()).toEqual([]);
+    tab.queue.dispose();
+  });
+
   it("reports a conflict for an edit typed while the tab finds another tab's edit uploaded", async () => {
     setOnline(false);
     const first = openTab();
@@ -267,7 +282,8 @@ describe("a note edited in two tabs", () => {
   });
 });
 
-it("merges the edit of another tab into this one while offline, and sends the result", async () => {
+/** Opens the note in the app, goes offline, and stores the edit "other tab" of another tab. */
+async function openNoteWithOtherEdit() {
   await writeCachedSession("owner@example.com");
   await writeCachedRoot(node("root-id", "Notes", "folder"));
   await writeCachedFolder("root-id", [node(NOTE, "a.md")]);
@@ -291,20 +307,71 @@ it("merges the edit of another tab into this one while offline, and sends the re
   const other = openTab();
   other.type("other tab");
   await settled();
+  other.queue.dispose();
+  return view;
+}
+
+const OTHER_TAB_NOTICE = "This note was also edited in another tab";
+
+it("merges the edit of another tab into this one while offline, and sends the result", async () => {
+  const view = await openNoteWithOtherEdit();
   act(() => view.dispatch({ changes: { from: 0, to: 4, insert: "this tab" } }));
   pressSave();
 
-  expect(await screen.findByText("This note was also edited in another tab")).toBeInTheDocument();
+  expect(await screen.findByText(OTHER_TAB_NOTICE)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Compare & merge" }));
   fireEvent.click(await screen.findByRole("button", { name: "Save merged" }));
   await settled();
 
-  expect(screen.queryByText("This note was also edited in another tab")).toBeNull();
+  expect(screen.queryByText(OTHER_TAB_NOTICE)).toBeNull();
   expect(await unsentTexts()).toEqual(["this tab"]);
   expect((await readCachedFile(NOTE))?.text).toBe("this tab");
   changeConnection(true);
   await vi.waitFor(() => expect(remote.text).toBe("this tab"));
   await settled();
   expect(await unsentTexts()).toEqual([]);
-  other.queue.dispose();
 });
+
+it("keeps the edit of another tab when a change is undone while that edit fails to upload", async () => {
+  const view = await openNoteWithOtherEdit();
+  let uploads = 0;
+  server.use(
+    http.put("/api/files/doc-1/content", () => {
+      uploads += 1;
+      return HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 503 });
+    }),
+  );
+  changeConnection(true);
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  await settled();
+  expect(view.state.doc.toString()).toBe("base");
+  act(() => view.dispatch({ changes: { from: 4, insert: "!" } }));
+  act(() => view.dispatch({ changes: { from: 4, to: 5 } }));
+  await settled();
+
+  expect(await unsentTexts()).toEqual(["other tab"]);
+  expect(await screen.findByText(OTHER_TAB_NOTICE)).toBeInTheDocument();
+});
+
+it.each([
+  { button: "Reload the remote version", confirm: undefined },
+  { button: "Compare & merge", confirm: "Save merged" },
+])(
+  "keeps the edit of another tab, and offers to merge it, after a conflict solved with $button",
+  async ({ button, confirm }) => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const view = await openNoteWithOtherEdit();
+    remote = { text: "server", revision: '"r9"' };
+    changeConnection(true);
+    const solve = await screen.findByRole("button", { name: button });
+    expect(view.state.doc.toString()).toBe("base");
+    fireEvent.click(solve);
+    if (confirm !== undefined) {
+      fireEvent.click(await screen.findByRole("button", { name: confirm }));
+    }
+
+    await settled();
+    expect(await screen.findByText(OTHER_TAB_NOTICE)).toBeInTheDocument();
+    expect(await unsentTexts()).toEqual(["other tab"]);
+  },
+);

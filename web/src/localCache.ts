@@ -183,7 +183,7 @@ interface PendingVersion {
 export interface PendingWrite extends PendingVersion {
   fileId: string;
   rivals?: PendingVersion[];
-  /** Set once the note had rivals, until they are merged or the row is gone. */
+  /** Set once tabs showed different edits, until they are merged or the row is gone. */
   diverged?: true;
 }
 
@@ -240,13 +240,29 @@ function rowAfterUpload(
     if (version.text === sent.text && (version.seq === sent.seq || !isSameVersion)) {
       return [];
     }
-    if (!isSameVersion && version.madeFrom !== sent.text) {
+    if (!isSameVersion && (version.madeFrom ?? version.baseText) !== sent.text) {
       return [version];
     }
     const { madeFrom: _madeFrom, ...newer } = version;
     return [{ ...newer, baseRevision: revision, baseText: sent.text }];
   });
   return pendingRow(left, row.diverged === true);
+}
+
+/** The upload that created a file: its text, and the unsent edit that was, if any. */
+export interface CreatedFile {
+  sent: PendingWrite | undefined;
+  sentText: string;
+  revision: string;
+}
+
+/** `row`, stored under a file's local id, after the file was created. */
+function rowAfterCreate(
+  row: PendingWrite,
+  { sent, sentText, revision }: CreatedFile,
+): PendingWrite | undefined {
+  // Without an unsent edit to send, one stored mid-POST was made from the text sent.
+  return rowAfterUpload(row, sent ?? { ...row, text: sentText, seq: 0 }, revision);
 }
 
 interface PendingOpBase {
@@ -1217,14 +1233,17 @@ export function deletePendingWrite(fileId: string): Promise<void> {
   });
 }
 
-/** Deletes the version with the text `text` from `row`. Answers the row left with the others. */
+/**
+ * Deletes the version with the text `text` from `row`. Answers the row left with the others, which
+ * are of other tabs: the one that shows none of them is offered to merge them.
+ */
 async function deleteVersion(
   db: CacheDb,
   row: PendingWrite,
   text: string,
 ): Promise<PendingWrite | undefined> {
   const others = pendingVersions(row).filter((version) => version.text !== text);
-  const left = pendingRow(others, row.diverged === true);
+  const left = pendingRow(others, true);
   if (left === undefined) {
     await db.outbox.delete(row.fileId);
   } else {
@@ -1240,7 +1259,7 @@ async function deleteVersion(
 export function replacePendingWrite(
   fileId: string,
   ownText: string | undefined,
-  remote: { text: string; revision: string } | undefined,
+  remote?: { text: string; revision: string },
 ): Promise<void> {
   return keep(async (db) => {
     await db.transaction("rw", [db.files, db.outbox], async () => {
@@ -2764,8 +2783,7 @@ export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLoc
           let left = outbox;
           if (outbox !== undefined) {
             await db.outbox.delete(localId);
-            // Without an unsent edit to send, one stored mid-POST was made from the text sent.
-            left = rowAfterUpload(outbox, sent ?? { ...outbox, text: sentText, seq: 0 }, revision);
+            left = rowAfterCreate(outbox, { sent, sentText, revision });
           }
           if (left !== undefined) {
             await db.outbox.put({ ...left, fileId: realNode.id, updatedAt: now });
@@ -2859,9 +2877,13 @@ function withLateVersion(earlier: PendingWrite, late: PendingWrite): PendingWrit
 
 /**
  * Moves the edits that were stored under an old id (the keys of `nodes`) while
- * `remapItemIdsInDb` was running to the new ids, and answers those.
+ * `remapItemIdsInDb`, or `remapLocalIdInDb` for a file just `created`, was running to the new ids,
+ * and answers those.
  */
-export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Promise<string[]> {
+export function moveLatePendingWrites(
+  nodes: ReadonlyMap<string, DriveNode>,
+  created?: CreatedFile,
+): Promise<string[]> {
   return keep(async (db) => {
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const moved: string[] = [];
@@ -2874,10 +2896,15 @@ export function moveLatePendingWrites(nodes: ReadonlyMap<string, DriveNode>): Pr
         await db.files.delete(late.fileId);
         const earlier = await db.outbox.get(fileId);
         const row =
-          earlier === undefined
-            ? { ...late, fileId }
-            : pendingVersions(late).reduce(withLateVersion, earlier);
-        await db.outbox.put(row);
+          earlier !== undefined
+            ? pendingVersions(late).reduce(withLateVersion, earlier)
+            : created === undefined
+              ? late
+              : rowAfterCreate(late, created);
+        if (row === undefined) {
+          continue;
+        }
+        await db.outbox.put({ ...row, fileId });
         if (!row.diverged) {
           const { text, baseRevision: revision, updatedAt } = row;
           await db.files.put({ fileId, text, revision, updatedAt });

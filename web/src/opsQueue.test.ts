@@ -1,4 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
+import { Dexie } from "dexie";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { ApiError, type DriveNode, type VaultIndex } from "./api";
@@ -1711,6 +1712,86 @@ describe("Atomic localId -> realId remap & SyncQueue coordination", () => {
     opsQueue.dispose();
     syncQueue.dispose();
   });
+});
+
+describe("an edit made while a new note moves to its real id", () => {
+  it.each([
+    { stored: undefined, midPost: undefined },
+    { stored: "v1", midPost: undefined },
+    { stored: "v1", midPost: "v2" },
+    { stored: undefined, midPost: "v2" },
+  ])(
+    "is sent without a conflict (edits before: $stored, $midPost)",
+    async ({ stored, midPost }) => {
+      setOnline(false);
+      const { queryClient, syncQueue, opsQueue } = makeHarness();
+      queryClient.setQueryData(childrenKey("root"), []);
+      await writeCachedFolder("root", []);
+      const { node } = await opsQueue.createFile({
+        parentId: "root",
+        name: "New.md",
+        initialContent: "v0",
+      });
+      const type = (text: string) => syncQueue.enqueueSave(node.id, text, "", "v0");
+      if (stored !== undefined) {
+        type(stored);
+        await settled();
+      }
+      let remote = { text: "", revision: "" };
+      server.use(
+        http.post("/api/folders/root/files", async ({ request }) => {
+          remote = { text: ((await request.json()) as { content: string }).content, revision: "1" };
+          if (midPost !== undefined) {
+            type(midPost);
+            await vi.waitFor(async () =>
+              expect((await readPendingWrite(node.id))?.text).toBe(midPost),
+            );
+          }
+          return HttpResponse.json(makeNode("real", "New.md", "markdown"), {
+            status: 201,
+            headers: { ETag: remote.revision },
+          });
+        }),
+        http.get("/api/files/real/content", () =>
+          HttpResponse.text(remote.text, { headers: { ETag: remote.revision } }),
+        ),
+        http.put("/api/files/real/content", async ({ request }) => {
+          if (request.headers.get("If-Match") !== remote.revision) {
+            return HttpResponse.json({ code: "conflict", message: "Changed" }, { status: 412 });
+          }
+          remote = { text: await request.text(), revision: `${Number(remote.revision) + 1}` };
+          return new HttpResponse(null, { status: 204, headers: { ETag: remote.revision } });
+        }),
+      );
+      let isTyped = false;
+      const deleteRow = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "delete")!
+        .value as (key: IDBValidKey | IDBKeyRange) => IDBRequest<undefined>;
+      const spy = vi.spyOn(IDBObjectStore.prototype, "delete").mockImplementation(function (
+        this: IDBObjectStore,
+        key,
+      ) {
+        if (this.name === "files" && key === node.id && !isTyped) {
+          isTyped = true;
+          // Stored after the transaction that moves the note, as a save of the editor is.
+          Dexie.ignoreTransaction(() => type("typed last"));
+        }
+        return deleteRow.call(this, key);
+      });
+
+      setOnline(true);
+      await opsQueue.flushAll();
+      await settled();
+      spy.mockRestore();
+
+      expect(remote.text).toBe("typed last");
+      expect(syncQueue.getFileState("real").status).toBe("synced");
+      expect(await readPendingWrite("real")).toBeUndefined();
+      expect(await readPendingWrite(node.id)).toBeUndefined();
+      expect(await readCachedFile(node.id)).toBeUndefined();
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  );
 });
 
 describe("Hybrid eager-online execution & transient fallback", () => {

@@ -341,25 +341,29 @@ function DocumentContent({
         return (await readCachedFile(fileId)) ?? { text: "", revision: "" };
       }
       const generation = syncQueue.writeGeneration(fileId);
+      const readShown = () =>
+        queryClient.getQueryData<{ text: string; revision: string }>(["files", fileId, "content"]);
+      // A local edit was queued or discarded, or an upload landed, while this read was in flight:
+      // Drive's answer may predate it, so keep what is saved locally instead of reverting to it.
+      const readNewer = () =>
+        syncQueue.writeGeneration(fileId) === generation ? undefined : readShown();
       try {
         const known = driveChanges?.takeReportedContent(fileId) ?? (await readSyncedFile(fileId));
         const fresh = await fetchContent(fileId, signal, known);
-        const current = queryClient.getQueryData<{ text: string; revision: string }>([
-          "files",
-          fileId,
-          "content",
-        ]);
-        // A local edit was queued or an upload landed while this read was in flight: Drive's
-        // answer may predate it, so keep what is saved locally instead of reverting to it.
-        if (current !== undefined && syncQueue.writeGeneration(fileId) !== generation) {
-          return current;
+        const newer = readNewer();
+        if (newer !== undefined) {
+          return newer;
         }
         const pending = await writeCachedRemoteFile(
           fileId,
           fresh.text,
           fresh.revision,
-          current?.text,
+          readShown()?.text,
         );
+        const newerStill = readNewer();
+        if (newerStill !== undefined) {
+          return newerStill;
+        }
         if (pending !== undefined) {
           return { text: pending.text, revision: pending.baseRevision };
         }
@@ -367,15 +371,12 @@ function DocumentContent({
         return fresh;
       } catch (err) {
         if (isNotFound(err)) {
-          const current = queryClient.getQueryData<{ text: string; revision: string }>([
-            "files",
-            fileId,
-            "content",
-          ]);
-          if (current !== undefined && syncQueue.writeGeneration(fileId) !== generation) {
-            return current;
+          const newer = readNewer();
+          if (newer !== undefined) {
+            return newer;
           }
-          const pending = ownPendingVersion(await deleteCachedRemoteFile(fileId), current?.text);
+          const shown = readShown();
+          const pending = ownPendingVersion(await deleteCachedRemoteFile(fileId), shown?.text);
           if (pending !== undefined) {
             return { text: pending.text, revision: pending.baseRevision };
           }
@@ -942,7 +943,7 @@ function DocumentSession({
   const reloadMutation = useMutation({
     mutationFn: () => fetchContent(fileId),
     onSuccess: (fresh) => {
-      void syncQueue.discardFile(fileId, fresh.revision, fresh.text);
+      void syncQueue.discardFile(fileId, fresh.revision, fresh.text, localSavedText);
       setBase(fresh);
       setLocalSavedText(fresh.text);
       draftRef.current = fresh.text;
@@ -972,7 +973,7 @@ function DocumentSession({
       ? { knownText: localSavedText, mergedText: mergeRemote.text }
       : { knownText: mergeRemote.text };
     if (!fromOtherTab) {
-      void syncQueue.discardFile(fileId, mergeRemote.revision, mergeRemote.text);
+      void syncQueue.discardFile(fileId, mergeRemote.revision, mergeRemote.text, localSavedText);
       setBase(mergeRemote);
     }
     localSavedTextRef.current = merged;
@@ -1091,10 +1092,9 @@ function DocumentSession({
       draftRef.current = nextDraft;
       setDraft(nextDraft);
       if (nextDraft === base.text && saveError !== null) {
+        void syncQueue.discardFile(fileId, base.revision, base.text, localSavedTextRef.current);
         localSavedTextRef.current = base.text;
         setLocalSavedText(base.text);
-        // Before the query changes: it says which of the unsent edits is this tab's.
-        void syncQueue.discardFile(fileId, base.revision, base.text);
         queryClient.setQueryData(["files", fileId, "content"], base);
       }
     },
