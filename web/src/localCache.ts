@@ -11,7 +11,7 @@ import { clearCloudStateStamp } from "./cloudStateStamp";
 import { clearCachedImages } from "./imageCache";
 import { isLocalId, makeOpId } from "./localIds";
 import { resetSettings } from "./settings";
-import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
+import { childrenKey, mergeNodeLists, replaceNodeInList, VAULT_INDEX_KEY } from "./treeCache";
 import { UnstoredRows, type Rows } from "./unstoredChanges";
 
 /**
@@ -949,20 +949,6 @@ export function deleteCachedFile(fileId: string): Promise<void> {
   });
 }
 
-export function deleteCachedFolderTree(folderIds: string[], fileIds: string[]): Promise<void> {
-  return keep(async (db) => {
-    await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
-      if (folderIds.length > 0) {
-        await db.folders.bulkDelete(folderIds);
-      }
-      if (fileIds.length > 0) {
-        await db.files.bulkDelete(fileIds);
-        await db.outbox.bulkDelete(fileIds);
-      }
-    });
-  });
-}
-
 /**
  * Walks cached folder listings in IndexedDB starting from `rootFolderId` (and any `knownFolderIds`),
  * deletes the entire subtree's folders, cached files, and pending outbox entries atomically, and
@@ -1601,26 +1587,7 @@ function parentCreatedAfter(all: readonly PendingOp[], parentId: string, seq: nu
 }
 
 function hasChildOpsAfter(all: readonly PendingOp[], folderId: string, seq: number): boolean {
-  const tracked = new Set<string>([folderId]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const o of all) {
-      if ((o.seq ?? 0) <= seq) {
-        continue;
-      }
-      if (opHasParentId(o) && tracked.has(o.parentId)) {
-        if (o.kind === "create_folder" || o.kind === "move_folder") {
-          if (!tracked.has(o.targetId)) {
-            tracked.add(o.targetId);
-            grew = true;
-          }
-        }
-        return true;
-      }
-    }
-  }
-  return false;
+  return all.some((o) => (o.seq ?? 0) > seq && opHasParentId(o) && o.parentId === folderId);
 }
 
 function hasInterveningNameClash(
@@ -2526,6 +2493,57 @@ function rewriteOpIdReferences(op: PendingOp, localId: string, realId: string): 
 }
 
 /**
+ * Inside a transaction: deletes the completed op, then points the other ops, the listings and (for
+ * folders) the folder's own row from `oldId` to `node`. The listings show a rename still queued.
+ */
+async function remapOpsAndFolders(
+  db: CacheDb,
+  oldId: string,
+  node: DriveNode,
+  completedOpId: string | undefined,
+  now: number,
+): Promise<{ hasFollowUpRename: boolean; displayNode: DriveNode }> {
+  let queuedName: string | undefined;
+  for (const op of await db.ops.orderBy("seq").toArray()) {
+    if (completedOpId !== undefined && op.opId === completedOpId) {
+      if (op.seq !== undefined) {
+        await db.ops.delete(op.seq);
+      }
+      continue;
+    }
+    if (op.targetId === oldId && (op.kind === "rename_file" || op.kind === "rename_folder")) {
+      queuedName = op.name;
+    }
+    const rewritten = rewriteOpIdReferences(op, oldId, node.id);
+    if (rewritten !== op) {
+      await db.ops.put(rewritten);
+    }
+  }
+  const displayNode: DriveNode = queuedName === undefined ? node : { ...node, name: queuedName };
+
+  for (const { folderId, nodes } of await db.folders.toArray()) {
+    if (folderId !== oldId && nodes.some((n) => n.id === oldId)) {
+      await db.folders.put({
+        folderId,
+        nodes: replaceNodeInList(nodes, oldId, displayNode),
+        updatedAt: now,
+      });
+    }
+  }
+  const oldFolder = node.kind === "folder" ? await db.folders.get(oldId) : undefined;
+  if (oldFolder !== undefined) {
+    await db.folders.delete(oldId);
+    const existing = await db.folders.get(node.id);
+    await db.folders.put({
+      folderId: node.id,
+      nodes: mergeNodeLists(existing?.nodes ?? [], oldFolder.nodes),
+      updatedAt: now,
+    });
+  }
+  return { hasFollowUpRename: queuedName !== undefined, displayNode };
+}
+
+/**
  * Atomically remaps a temporary `local:<uuid>` to Drive's real id across `folders`, `files`,
  * `outbox`, and `ops` inside a single Dexie `rw` transaction.
  */
@@ -2543,89 +2561,15 @@ export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLoc
       } = options;
       const now = Date.now();
 
-      // 1. Delete completed create_* op and rewrite remaining ops referencing `localId`.
-      const allOps = await db.ops.orderBy("seq").toArray();
-      let latestFollowUpRename: string | undefined;
-      for (const op of allOps) {
-        if (op.opId === completedOpId) {
-          if (op.seq !== undefined) {
-            await db.ops.delete(op.seq);
-          }
-          continue;
-        }
-        if (op.targetId === localId && (op.kind === "rename_file" || op.kind === "rename_folder")) {
-          latestFollowUpRename = op.name;
-        }
-        const rewritten = rewriteOpIdReferences(op, localId, realNode.id);
-        if (rewritten !== op) {
-          await db.ops.put(rewritten);
-        }
-      }
+      const { hasFollowUpRename, displayNode } = await remapOpsAndFolders(
+        db,
+        localId,
+        realNode,
+        completedOpId,
+        now,
+      );
 
-      const hasFollowUpRename = latestFollowUpRename !== undefined;
-      const displayNode: DriveNode = hasFollowUpRename
-        ? { ...realNode, name: latestFollowUpRename! }
-        : realNode;
-
-      // 2. Update `db.folders` listings and (for folders) move `db.folders[localId]` -> `realNode.id`.
-      const cachedFolders = await db.folders.toArray();
-      for (const folder of cachedFolders) {
-        if (folder.folderId === localId) {
-          continue;
-        }
-        const hasLocal = folder.nodes.some((n) => n.id === localId);
-        if (hasLocal) {
-          const deduped: DriveNode[] = [];
-          let inserted = false;
-          for (const n of folder.nodes) {
-            if (n.id === localId) {
-              if (!inserted) {
-                deduped.push(displayNode);
-                inserted = true;
-              }
-            } else if (n.id === realNode.id) {
-              if (!inserted) {
-                deduped.push(displayNode);
-                inserted = true;
-              }
-            } else {
-              deduped.push(n);
-            }
-          }
-          await db.folders.put({ folderId: folder.folderId, nodes: deduped, updatedAt: now });
-        }
-      }
-      if (realNode.kind === "folder") {
-        const localFolder = await db.folders.get(localId);
-        if (localFolder !== undefined) {
-          await db.folders.delete(localId);
-          const existingReal = await db.folders.get(realNode.id);
-          if (existingReal !== undefined) {
-            const byId = new Map<string, DriveNode>();
-            for (const n of existingReal.nodes) {
-              byId.set(n.id, n);
-            }
-            for (const n of localFolder.nodes) {
-              if (!byId.has(n.id)) {
-                byId.set(n.id, n);
-              }
-            }
-            await db.folders.put({
-              folderId: realNode.id,
-              nodes: Array.from(byId.values()),
-              updatedAt: now,
-            });
-          } else {
-            await db.folders.put({
-              folderId: realNode.id,
-              nodes: localFolder.nodes,
-              updatedAt: now,
-            });
-          }
-        }
-      }
-
-      // 3. Update `db.files` and `db.outbox` (for files).
+      // Update `db.files` and `db.outbox` (for files).
       let hasChainedOutbox = false;
       let chainedText: string | undefined;
       if (realNode.kind !== "folder") {
@@ -2700,83 +2644,15 @@ export function remapItemIdInDb(
       const now = Date.now();
       const completedOpId = options?.completedOpId;
 
-      // 1. Delete completed op (if any) and rewrite remaining ops referencing `oldId`.
-      const allOps = await db.ops.orderBy("seq").toArray();
-      let latestFollowUpRename: string | undefined;
-      for (const op of allOps) {
-        if (completedOpId !== undefined && op.opId === completedOpId) {
-          if (op.seq !== undefined) {
-            await db.ops.delete(op.seq);
-          }
-          continue;
-        }
-        if (op.targetId === oldId && (op.kind === "rename_file" || op.kind === "rename_folder")) {
-          latestFollowUpRename = op.name;
-        }
-        const rewritten = rewriteOpIdReferences(op, oldId, node.id);
-        if (rewritten !== op) {
-          await db.ops.put(rewritten);
-        }
-      }
+      const { hasFollowUpRename, displayNode } = await remapOpsAndFolders(
+        db,
+        oldId,
+        node,
+        completedOpId,
+        now,
+      );
 
-      const hasFollowUpRename = latestFollowUpRename !== undefined;
-      const displayNode: DriveNode = hasFollowUpRename
-        ? { ...node, name: latestFollowUpRename! }
-        : node;
-
-      // 2. Rewrite `db.folders` listings referencing `oldId`, and move `db.folders[oldId]` if folder.
-      const cachedFolders = await db.folders.toArray();
-      for (const folder of cachedFolders) {
-        if (folder.folderId === oldId) {
-          continue;
-        }
-        if (folder.nodes.some((n) => n.id === oldId)) {
-          const deduped: DriveNode[] = [];
-          let inserted = false;
-          for (const n of folder.nodes) {
-            if (n.id === oldId || n.id === node.id) {
-              if (!inserted) {
-                deduped.push(displayNode);
-                inserted = true;
-              }
-            } else {
-              deduped.push(n);
-            }
-          }
-          await db.folders.put({ folderId: folder.folderId, nodes: deduped, updatedAt: now });
-        }
-      }
-      if (node.kind === "folder") {
-        const oldFolder = await db.folders.get(oldId);
-        if (oldFolder !== undefined) {
-          await db.folders.delete(oldId);
-          const existingNew = await db.folders.get(node.id);
-          if (existingNew !== undefined) {
-            const byId = new Map<string, DriveNode>();
-            for (const n of existingNew.nodes) {
-              byId.set(n.id, n);
-            }
-            for (const n of oldFolder.nodes) {
-              if (!byId.has(n.id)) {
-                byId.set(n.id, n);
-              }
-            }
-            await db.folders.put({
-              folderId: node.id,
-              nodes: Array.from(byId.values()),
-              updatedAt: now,
-            });
-          } else {
-            await db.folders.put({
-              folderId: node.id,
-              nodes: oldFolder.nodes,
-              updatedAt: now,
-            });
-          }
-        }
-      }
-
-      // 3. Move `db.files[oldId]` -> `db.files[node.id]` and `db.outbox[oldId]` -> `db.outbox[node.id]`.
+      // Move `db.files[oldId]` -> `db.files[node.id]` and `db.outbox[oldId]` -> `db.outbox[node.id]`.
       let hasOutbox = false;
       if (node.kind !== "folder") {
         const outbox = await db.outbox.get(oldId);

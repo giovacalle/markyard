@@ -34,6 +34,7 @@ import {
   ancestorIdsFromPath,
   canMoveInto,
   childrenKey,
+  findNode,
   indexedAncestorIds,
   knownAncestorIds,
   knownFolders,
@@ -209,21 +210,7 @@ function useTreeContext(): TreeContextValue {
   return value;
 }
 
-export function FileTree({
-  folderId,
-  label,
-  onOpen,
-  onCreateInFolder,
-  onCreateSubfolder,
-  onRenameFolder,
-  onDeleteFolder,
-  onDeleteFile,
-  onMove,
-  onDropMove,
-  selectedId = null,
-  revealPath,
-  revealRequest,
-}: {
+export interface FileTreeProps {
   folderId: string;
   label: string;
   onOpen: (id: string) => void;
@@ -247,64 +234,14 @@ export function FileTree({
    * after the user collapsed them or picked the note in the tree.
    */
   revealRequest?: number;
-}) {
-  return (
-    <RetryScope>
-      {(onRetry) => (
-        <RootFolderContent
-          folderId={folderId}
-          label={label}
-          onRetry={onRetry}
-          onOpen={onOpen}
-          onCreateInFolder={onCreateInFolder}
-          onCreateSubfolder={onCreateSubfolder}
-          onRenameFolder={onRenameFolder}
-          onDeleteFolder={onDeleteFolder}
-          onDeleteFile={onDeleteFile}
-          onMove={onMove}
-          onDropMove={onDropMove}
-          selectedId={selectedId}
-          revealPath={revealPath}
-          revealRequest={revealRequest}
-        />
-      )}
-    </RetryScope>
-  );
 }
 
-function RootFolderContent({
-  folderId,
-  label,
-  onRetry,
-  onOpen,
-  onCreateInFolder,
-  onCreateSubfolder,
-  onRenameFolder,
-  onDeleteFolder,
-  onDeleteFile,
-  onMove,
-  onDropMove,
-  selectedId,
-  revealPath,
-  revealRequest,
-}: {
-  folderId: string;
-  label: string;
-  onRetry: OnRetry;
-  onOpen: (id: string) => void;
-  onCreateInFolder?: (folder: DriveNode) => void;
-  onCreateSubfolder?: (folder: DriveNode) => void;
-  onRenameFolder?: (folder: DriveNode) => void;
-  onDeleteFolder?: (folder: DriveNode) => void;
-  onDeleteFile?: (file: DriveNode) => void;
-  /** Opens the "Move to…" picker for a note or folder. */
-  onMove?: (node: DriveNode) => void;
-  /** A note or folder was dropped onto a valid folder. */
-  onDropMove?: (node: DriveNode, targetFolderId: string) => void;
-  selectedId: string | null;
-  revealPath?: readonly string[];
-  revealRequest?: number;
-}) {
+export function FileTree(props: FileTreeProps) {
+  return <RetryScope>{(onRetry) => <RootFolderContent {...props} onRetry={onRetry} />}</RetryScope>;
+}
+
+function RootFolderContent({ onRetry, ...props }: FileTreeProps & { onRetry: OnRetry }) {
+  const { folderId } = props;
   const { data, error, refetch } = useChildren(folderId);
   const visible = useVisibleNodes(data, useHiddenFolderId(folderId));
 
@@ -340,28 +277,11 @@ function RootFolderContent({
     );
   }
 
-  return (
-    <RootTree
-      rootFolderId={folderId}
-      label={label}
-      nodes={visible}
-      onOpen={onOpen}
-      onCreateInFolder={onCreateInFolder}
-      onCreateSubfolder={onCreateSubfolder}
-      onRenameFolder={onRenameFolder}
-      onDeleteFolder={onDeleteFolder}
-      onDeleteFile={onDeleteFile}
-      onMove={onMove}
-      onDropMove={onDropMove}
-      selectedId={selectedId}
-      revealPath={revealPath}
-      revealRequest={revealRequest}
-    />
-  );
+  return <RootTree {...props} nodes={visible} />;
 }
 
 function RootTree({
-  rootFolderId,
+  folderId: rootFolderId,
   label,
   nodes,
   onOpen,
@@ -372,27 +292,10 @@ function RootTree({
   onDeleteFile,
   onMove,
   onDropMove,
-  selectedId,
+  selectedId = null,
   revealPath,
   revealRequest,
-}: {
-  rootFolderId: string;
-  label: string;
-  nodes: DriveNode[];
-  onOpen: (id: string) => void;
-  onCreateInFolder?: (folder: DriveNode) => void;
-  onCreateSubfolder?: (folder: DriveNode) => void;
-  onRenameFolder?: (folder: DriveNode) => void;
-  onDeleteFolder?: (folder: DriveNode) => void;
-  onDeleteFile?: (file: DriveNode) => void;
-  /** Opens the "Move to…" picker for a note or folder. */
-  onMove?: (node: DriveNode) => void;
-  /** A note or folder was dropped onto a valid folder. */
-  onDropMove?: (node: DriveNode, targetFolderId: string) => void;
-  selectedId: string | null;
-  revealPath?: readonly string[];
-  revealRequest?: number;
-}) {
+}: FileTreeProps & { nodes: DriveNode[] }) {
   const queryClient = useQueryClient();
   const opsQueue = useOptionalOpsQueue();
   const [expanded, setExpanded] = useState<string[]>(() => readExpandedFolders(rootFolderId));
@@ -691,15 +594,10 @@ function RootTree({
   const move = useOptionalCallback(onMove);
 
   const handleAction = (value: string) => {
-    for (const [, list] of queryClient.getQueriesData<DriveNode[]>({ queryKey: ["folders"] })) {
-      const hit = list?.find((node) => node.id === value);
-      if (hit) {
-        if (hit.kind === "markdown") {
-          pickedInTreeRef.current = hit.id;
-          onOpen(hit.id);
-        }
-        return;
-      }
+    const hit = findNode(queryClient, value);
+    if (hit?.kind === "markdown") {
+      pickedInTreeRef.current = hit.id;
+      onOpen(hit.id);
     }
   };
 

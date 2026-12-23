@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  MAX_FOLDER_NAME_BYTES,
-  folderPathSegments,
-  normalizeFolderPath,
-  parseFolderPath,
-  validateFolderPath,
-} from "./folderPath";
+import { MAX_FOLDER_NAME_BYTES, folderPathSegments, parseFolderPath } from "./folderPath";
 
 describe("folderPath", () => {
   it("accepts single-segment and nested vault-relative paths", () => {
@@ -47,37 +41,31 @@ describe("folderPath", () => {
       normalized: "Journal/Daily",
       segments: ["Journal", "Daily"],
     });
-    expect(normalizeFolderPath("/Meta/Templates/")).toBe("Meta/Templates");
-    expect(validateFolderPath("/Meta/Templates/")).toBeNull();
   });
 
   it("rejects empty paths unless allowEmpty is true", () => {
     for (const empty of ["", "   ", "/", "///", " / / "]) {
-      expect(validateFolderPath(empty)).not.toBeNull();
-      expect(normalizeFolderPath(empty)).toBeNull();
+      expect(parseFolderPath(empty)).toEqual({ ok: false, error: "Enter a folder path." });
       expect(parseFolderPath(empty, { allowEmpty: true })).toEqual({
         ok: true,
         normalized: "",
         segments: [],
       });
-      expect(validateFolderPath(empty, { allowEmpty: true })).toBeNull();
-      expect(normalizeFolderPath(empty, { allowEmpty: true })).toBe("");
     }
   });
 
   it("rejects empty middle segments even when allowEmpty is true", () => {
     for (const bad of ["Meta//Templates", "Meta/ /Templates", "/Meta//Templates/", "a/b/  /c"]) {
-      const error = validateFolderPath(bad);
-      expect(error).not.toBeNull();
-      expect(validateFolderPath(bad, { allowEmpty: true })).toBe(error);
-      expect(normalizeFolderPath(bad)).toBeNull();
+      const rejected = { ok: false, error: "A folder path cannot contain empty segments." };
+      expect(parseFolderPath(bad)).toEqual(rejected);
+      expect(parseFolderPath(bad, { allowEmpty: true })).toEqual(rejected);
     }
   });
 
   it("rejects '.' and '..' segments anywhere in the path, while allowing dot-prefixed names", () => {
     for (const bad of [".", "..", "Meta/./Templates", "Meta/../Templates", "../Daily", "Meta/.."]) {
-      expect(validateFolderPath(bad)).not.toBeNull();
-      expect(validateFolderPath(bad, { allowEmpty: true })).not.toBeNull();
+      expect(parseFolderPath(bad).ok).toBe(false);
+      expect(parseFolderPath(bad, { allowEmpty: true }).ok).toBe(false);
     }
 
     expect(parseFolderPath(".meta/v1.0/..notes")).toEqual({
@@ -95,14 +83,14 @@ describe("folderPath", () => {
     const maxUtf8 = "é".repeat(127);
     const tooLongUtf8 = "é".repeat(128);
 
-    expect(validateFolderPath(maxAscii)).toBeNull();
-    expect(validateFolderPath(`${maxAscii}/${maxAscii}`)).toBeNull();
-    expect(validateFolderPath(`Meta/${maxUtf8}`)).toBeNull();
+    expect(parseFolderPath(maxAscii).ok).toBe(true);
+    expect(parseFolderPath(`${maxAscii}/${maxAscii}`).ok).toBe(true);
+    expect(parseFolderPath(`Meta/${maxUtf8}`).ok).toBe(true);
 
-    expect(validateFolderPath(tooLongAscii)).not.toBeNull();
-    expect(validateFolderPath(`Meta/${tooLongAscii}`)).not.toBeNull();
-    expect(validateFolderPath(`${tooLongAscii}/Templates`)).not.toBeNull();
-    expect(validateFolderPath(`Meta/${tooLongUtf8}`)).not.toBeNull();
+    expect(parseFolderPath(tooLongAscii).ok).toBe(false);
+    expect(parseFolderPath(`Meta/${tooLongAscii}`).ok).toBe(false);
+    expect(parseFolderPath(`${tooLongAscii}/Templates`).ok).toBe(false);
+    expect(parseFolderPath(`Meta/${tooLongUtf8}`).ok).toBe(false);
   });
 
   it("splits valid paths via folderPathSegments and returns [] for empty or invalid values", () => {

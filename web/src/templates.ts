@@ -309,15 +309,6 @@ export function slashCommands(templates: readonly TemplateNote[], query: string)
 }
 
 /**
- * Whether a folder path (names below the root) is the vault's root templates folder, named
- * `folderName` (`Templates` by default), case-insensitively.
- */
-export function isTemplatesFolder(path: readonly string[], folderName = "Templates"): boolean {
-  const name = folderName.trim() || "Templates";
-  return path.length === 1 && path[0].toLowerCase() === name.toLowerCase();
-}
-
-/**
  * Expands a vault `Templates/Daily.md` for today's note (returning both `text` and `cursor`),
  * or `null` when there is none.
  */
@@ -329,16 +320,4 @@ export function dailyNoteTemplate(
 ): { text: string; cursor: number } | null {
   const daily = templates.find((template) => template.name.toLowerCase() === "daily.md");
   return daily === undefined ? null : expandTemplate(daily.text, { now, title, folder });
-}
-
-/**
- * The initial body of today's note from a vault `Templates/Daily.md`, or null when there is none.
- */
-export function dailyNoteContent(
-  templates: readonly TemplateNote[],
-  now: Date,
-  title: string,
-  folder = "",
-): string | null {
-  return dailyNoteTemplate(templates, now, title, folder)?.text ?? null;
 }

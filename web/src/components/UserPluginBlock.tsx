@@ -365,10 +365,6 @@ export function UserPluginBlock({
     });
   };
 
-  const handleError = () => {
-    failOrOffline(`Unable to load this ${entry.manifest.language} block.`);
-  };
-
   if (status === "error") {
     return (
       <div ref={containerRef} className="user-plugin-block">
@@ -404,7 +400,6 @@ export function UserPluginBlock({
           hidden={status !== "ready"}
           className="user-plugin-frame"
           onLoad={handleLoad}
-          onError={handleError}
         />
       )}
     </div>

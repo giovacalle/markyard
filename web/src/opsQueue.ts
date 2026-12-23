@@ -62,6 +62,7 @@ import { isLocalId, makeLocalId, makeOpId } from "./localIds";
 import { remapLockedNote, setNoteLocked } from "./lockedNotes";
 import { remapOpenFileId } from "./openDocument";
 import { withOpLock } from "./opLock";
+import { RetryScheduler } from "./retryScheduler";
 import {
   MAX_AUTO_RETRIES,
   NotStoredError,
@@ -101,6 +102,12 @@ export class FolderMutationBlockedError extends Error {
   }
 }
 
+/** A queued rename or move. */
+type PlacementOp = Extract<
+  PendingOp,
+  { kind: "rename_file" | "rename_folder" | "move_file" | "move_folder" }
+>;
+
 export type OpRuntimeStatus =
   | { status: "pending" }
   | { status: "syncing" }
@@ -121,8 +128,6 @@ export interface PendingOpView {
 export interface OpsSnapshot {
   ops: readonly PendingOpView[];
   pendingCount: number;
-  failedCount: number;
-  syncing: boolean;
 }
 
 export interface IdRemapEvent {
@@ -353,13 +358,12 @@ export class OpsQueue {
   private ops: PendingOp[] = [];
   private backend: VaultBackend | undefined;
   private readonly states = new Map<string, OpRuntimeStatus>();
-  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly retries = new RetryScheduler();
   /**
    * Set while the server asks to slow down (429); sends the queue when it ends. It is not tied to
    * the op that got the 429, which the user can undo in the meantime.
    */
   private rateLimitPause: { until: number; timer: ReturnType<typeof setTimeout> } | null = null;
-  private readonly retryAttempts = new Map<string, number>();
   private readonly discardedOpIds = new Set<string>();
   private readonly activeOnlineOpIds = new Set<string>();
   private opChain: Promise<unknown> = Promise.resolve();
@@ -377,8 +381,6 @@ export class OpsQueue {
   private snapshot: OpsSnapshot = {
     ops: [],
     pendingCount: 0,
-    failedCount: 0,
-    syncing: false,
   };
 
   constructor(queryClient: QueryClient, syncQueue: SyncQueue, callbacks?: OpsQueueCallbacks) {
@@ -422,21 +424,7 @@ export class OpsQueue {
       op,
       state: this.states.get(op.opId) ?? PENDING_STATUS,
     }));
-    let failedCount = 0;
-    let syncing = false;
-    for (const view of views) {
-      if (view.state.status === "error") {
-        failedCount += 1;
-      } else if (view.state.status === "syncing") {
-        syncing = true;
-      }
-    }
-    this.snapshot = {
-      ops: views,
-      pendingCount: views.length,
-      failedCount,
-      syncing,
-    };
+    this.snapshot = { ops: views, pendingCount: views.length };
     for (const listener of this.listeners) {
       listener();
     }
@@ -458,20 +446,8 @@ export class OpsQueue {
     return !this.disposed && this.globalEpoch === epoch;
   }
 
-  private cancelRetry(opId: string): void {
-    const timer = this.retryTimers.get(opId);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      this.retryTimers.delete(opId);
-    }
-  }
-
   private cancelAllRetries(): void {
-    for (const timer of this.retryTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.retryTimers.clear();
-    this.retryAttempts.clear();
+    this.retries.resetAll();
     clearTimeout(this.rateLimitPause?.timer);
     this.rateLimitPause = null;
   }
@@ -498,7 +474,7 @@ export class OpsQueue {
   }
 
   private isWaitingForRetry(opId: string): boolean {
-    return this.states.get(opId)?.status === "error" && this.retryTimers.has(opId);
+    return this.states.get(opId)?.status === "error" && this.retries.isScheduled(opId);
   }
 
   /** Whether an automatic flush must leave this operation alone: not due yet, or out of retries. */
@@ -534,26 +510,25 @@ export class OpsQueue {
   }
 
   private recordFailure(opId: string, error: unknown): void {
-    this.cancelRetry(opId);
+    this.retries.cancel(opId);
     if (isUnauthenticated(error)) {
-      this.retryAttempts.delete(opId);
+      this.retries.reset(opId);
       this.setOpState(opId, { status: "error", error });
       void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       return;
     }
     if (!isOnline() && error instanceof TypeError) {
-      this.retryAttempts.delete(opId);
+      this.retries.reset(opId);
       this.setOpState(opId, this.waitingStatus(opId));
       return;
     }
     const notStored = this.isNotStored(opId) ? { notStored: true as const } : {};
-    const attempt = (this.retryAttempts.get(opId) ?? 0) + 1;
+    const attempt = this.retries.nextAttempt(opId);
     if (!isTransientError(error) || attempt > MAX_AUTO_RETRIES) {
-      this.retryAttempts.delete(opId);
+      this.retries.reset(opId);
       this.setOpState(opId, { status: "error", error, ...notStored });
       return;
     }
-    this.retryAttempts.set(opId, attempt);
     const delay = retryDelayMs(attempt, error);
     if (isRateLimited(error)) {
       this.pauseForRateLimit(delay);
@@ -565,15 +540,11 @@ export class OpsQueue {
       retry: { attempt, maxAttempts: MAX_AUTO_RETRIES, at: Date.now() + delay },
       ...notStored,
     });
-    this.retryTimers.set(
-      opId,
-      setTimeout(() => {
-        this.retryTimers.delete(opId);
-        if (this.isEpochCurrent(epoch) && this.ops.some((o) => o.opId === opId)) {
-          void this.flushAll({ automatic: true });
-        }
-      }, delay),
-    );
+    this.retries.schedule(opId, attempt, delay, () => {
+      if (this.isEpochCurrent(epoch) && this.ops.some((o) => o.opId === opId)) {
+        void this.flushAll({ automatic: true });
+      }
+    });
   }
 
   private syncOpsFromDb(ops: PendingOp[]): void {
@@ -582,8 +553,7 @@ export class OpsQueue {
     for (const id of Array.from(this.states.keys())) {
       if (!activeIds.has(id)) {
         this.states.delete(id);
-        this.cancelRetry(id);
-        this.retryAttempts.delete(id);
+        this.retries.reset(id);
       }
     }
     for (const op of ops) {
@@ -695,6 +665,93 @@ export class OpsQueue {
   }
 
   /**
+   * Reports a failed online attempt. Answers whether to queue the change, because trying again
+   * later can work; otherwise the caller throws the error to the user.
+   */
+  private isWorthQueueing(error: unknown): boolean {
+    if (isTransientError(error)) {
+      if (error instanceof TypeError) {
+        this.onNetworkError?.();
+      }
+      return true;
+    }
+    if (isUnauthenticated(error)) {
+      void this.queryClient.invalidateQueries({ queryKey: ["session"] });
+    }
+    return false;
+  }
+
+  /** Sends a change just queued, or backs off when a failed online attempt is why it was queued. */
+  private startQueued(activeOp: PendingOp | null, transientError: unknown): void {
+    if (transientError !== undefined && activeOp !== null) {
+      this.recordFailure(activeOp.opId, transientError);
+      return;
+    }
+    this.emit();
+    if (isOnline()) {
+      void this.flushAll();
+    }
+  }
+
+  /**
+   * `startQueued` for a change that can merge into an op queued earlier: it clears that op's error
+   * (e.g. a 409 on a create, resolved by renaming), or leaves no op when the two cancel out.
+   */
+  private startRequeued(activeOp: PendingOp | null, transientError: unknown): void {
+    if (activeOp === null) {
+      this.emit();
+      return;
+    }
+    if (transientError === undefined) {
+      this.retries.reset(activeOp.opId);
+      this.states.set(activeOp.opId, this.waitingStatus(activeOp.opId));
+    }
+    this.startQueued(activeOp, transientError);
+  }
+
+  private async createRemoteFile(
+    parentId: string,
+    name: string,
+    content: string,
+    epoch: number,
+  ): Promise<CreateFileResult> {
+    const { node, revision } = await apiCreateFile(parentId, name, content);
+    this.onNetworkSuccess?.();
+    if (this.isEpochCurrent(epoch)) {
+      addChild(this.queryClient, parentId, node);
+      upsertVaultIndexNode(this.queryClient, parentId, node);
+      void addCachedChild(parentId, node);
+      void writeCachedFile(node.id, content, revision);
+      this.syncQueue.unmarkDeletedFile(node.id);
+      this.syncQueue.observeRemoteRevision(node.id, revision, content);
+      this.queryClient.setQueryData(["files", node.id, "content"], { text: content, revision });
+    }
+    return { status: "synced", node, revision, content, created: true };
+  }
+
+  /** Shows a rename in the loaded tree at once, then in the stored one. */
+  private async showRename(node: DriveNode): Promise<void> {
+    renameChild(this.queryClient, node.id, node);
+    renameInVaultIndex(this.queryClient, node.id, node.name, node.modifiedTime);
+    await Promise.all([
+      renameCachedChild(node.id, node),
+      updateCachedVaultIndex((index) =>
+        renamedInIndex(index, node.id, node.name, node.modifiedTime),
+      ),
+    ]);
+  }
+
+  /** Shows a move in the loaded tree at once, then in the stored one. */
+  private async showMove(node: DriveNode, toParentId: string): Promise<void> {
+    moveChild(this.queryClient, node, toParentId);
+    moveInVaultIndex(this.queryClient, node.id, toParentId);
+    await Promise.all([
+      moveCachedChild(node, toParentId),
+      updateCachedVaultIndex((index) => movedInIndex(index, node.id, toParentId)),
+    ]);
+  }
+
+  /**
    * Creates a Markdown note. Runs eagerly online when no blocking queued ops exist;
    * queues locally when offline, under a `local:` parent, or on transient network/5xx errors.
    */
@@ -760,14 +817,7 @@ export class OpsQueue {
       });
 
       this.syncOpsFromDb(result.ops);
-      if (transientError !== undefined && result.activeOp !== null) {
-        this.recordFailure(result.activeOp.opId, transientError);
-      } else {
-        this.emit();
-        if (isOnline()) {
-          void this.flushAll();
-        }
-      }
+      this.startQueued(result.activeOp, transientError);
 
       return {
         status: "queued",
@@ -793,27 +843,7 @@ export class OpsQueue {
     // Case 2: Eager online execution.
     if (name !== undefined && !autoSuffixOnConflict) {
       try {
-        const created = await apiCreateFile(parentId, name, initialContent);
-        this.onNetworkSuccess?.();
-        if (this.isEpochCurrent(epoch)) {
-          addChild(this.queryClient, parentId, created.node);
-          upsertVaultIndexNode(this.queryClient, parentId, created.node);
-          void addCachedChild(parentId, created.node);
-          void writeCachedFile(created.node.id, initialContent, created.revision);
-          this.syncQueue.unmarkDeletedFile(created.node.id);
-          this.syncQueue.observeRemoteRevision(created.node.id, created.revision, initialContent);
-          this.queryClient.setQueryData(["files", created.node.id, "content"], {
-            text: initialContent,
-            revision: created.revision,
-          });
-        }
-        return {
-          status: "synced",
-          node: created.node,
-          revision: created.revision,
-          content: initialContent,
-          created: true,
-        };
+        return await this.createRemoteFile(parentId, name, initialContent, epoch);
       } catch (err) {
         if (openExistingOnConflict && isNameExists(err)) {
           try {
@@ -834,23 +864,14 @@ export class OpsQueue {
               };
             }
           } catch (lookupErr) {
-            if (isTransientError(lookupErr)) {
-              if (lookupErr instanceof TypeError) {
-                this.onNetworkError?.();
-              }
+            if (this.isWorthQueueing(lookupErr)) {
               return queueLocally(name, lookupErr);
             }
             throw lookupErr;
           }
         }
-        if (isTransientError(err)) {
-          if (err instanceof TypeError) {
-            this.onNetworkError?.();
-          }
+        if (this.isWorthQueueing(err)) {
           return queueLocally(name, err);
-        }
-        if (isUnauthenticated(err)) {
-          void this.queryClient.invalidateQueries({ queryKey: ["session"] });
         }
         throw err;
       }
@@ -865,41 +886,15 @@ export class OpsQueue {
         attempt === 0 && name !== undefined ? name : pickUntitledName(taken, nextIndex);
       lastCandidate = candidate;
       try {
-        const created = await apiCreateFile(parentId, candidate, initialContent);
-        this.onNetworkSuccess?.();
-        if (this.isEpochCurrent(epoch)) {
-          addChild(this.queryClient, parentId, created.node);
-          upsertVaultIndexNode(this.queryClient, parentId, created.node);
-          void addCachedChild(parentId, created.node);
-          void writeCachedFile(created.node.id, initialContent, created.revision);
-          this.syncQueue.unmarkDeletedFile(created.node.id);
-          this.syncQueue.observeRemoteRevision(created.node.id, created.revision, initialContent);
-          this.queryClient.setQueryData(["files", created.node.id, "content"], {
-            text: initialContent,
-            revision: created.revision,
-          });
-        }
-        return {
-          status: "synced",
-          node: created.node,
-          revision: created.revision,
-          content: initialContent,
-          created: true,
-        };
+        return await this.createRemoteFile(parentId, candidate, initialContent, epoch);
       } catch (err) {
         if (isNameExists(err)) {
           taken.add(candidate);
           nextIndex += 1;
           continue;
         }
-        if (isTransientError(err)) {
-          if (err instanceof TypeError) {
-            this.onNetworkError?.();
-          }
+        if (this.isWorthQueueing(err)) {
           return queueLocally(lastCandidate, err);
-        }
-        if (isUnauthenticated(err)) {
-          void this.queryClient.invalidateQueries({ queryKey: ["session"] });
         }
         throw err;
       }
@@ -907,36 +902,10 @@ export class OpsQueue {
 
     const fallback = `Untitled ${Date.now()}.md`;
     try {
-      const created = await apiCreateFile(parentId, fallback, initialContent);
-      this.onNetworkSuccess?.();
-      if (this.isEpochCurrent(epoch)) {
-        addChild(this.queryClient, parentId, created.node);
-        upsertVaultIndexNode(this.queryClient, parentId, created.node);
-        void addCachedChild(parentId, created.node);
-        void writeCachedFile(created.node.id, initialContent, created.revision);
-        this.syncQueue.unmarkDeletedFile(created.node.id);
-        this.syncQueue.observeRemoteRevision(created.node.id, created.revision, initialContent);
-        this.queryClient.setQueryData(["files", created.node.id, "content"], {
-          text: initialContent,
-          revision: created.revision,
-        });
-      }
-      return {
-        status: "synced",
-        node: created.node,
-        revision: created.revision,
-        content: initialContent,
-        created: true,
-      };
+      return await this.createRemoteFile(parentId, fallback, initialContent, epoch);
     } catch (err) {
-      if (isTransientError(err)) {
-        if (err instanceof TypeError) {
-          this.onNetworkError?.();
-        }
+      if (this.isWorthQueueing(err)) {
         return queueLocally(fallback, err);
-      }
-      if (isUnauthenticated(err)) {
-        void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
       throw err;
     }
@@ -984,14 +953,7 @@ export class OpsQueue {
       this.queryClient.setQueryData<DriveNode[]>(childrenKey(localId), []);
 
       this.syncOpsFromDb(result.ops);
-      if (transientError !== undefined && result.activeOp !== null) {
-        this.recordFailure(result.activeOp.opId, transientError);
-      } else {
-        this.emit();
-        if (isOnline()) {
-          void this.flushAll();
-        }
-      }
+      this.startQueued(result.activeOp, transientError);
       return {
         status: "queued",
         node,
@@ -1029,23 +991,14 @@ export class OpsQueue {
             return { status: "synced", node: existing, created: false };
           }
         } catch (lookupErr) {
-          if (isTransientError(lookupErr)) {
-            if (lookupErr instanceof TypeError) {
-              this.onNetworkError?.();
-            }
+          if (this.isWorthQueueing(lookupErr)) {
             return queueLocally(lookupErr);
           }
           throw lookupErr;
         }
       }
-      if (isTransientError(err)) {
-        if (err instanceof TypeError) {
-          this.onNetworkError?.();
-        }
+      if (this.isWorthQueueing(err)) {
         return queueLocally(err);
-      }
-      if (isUnauthenticated(err)) {
-        void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
       throw err;
     }
@@ -1090,22 +1043,7 @@ export class OpsQueue {
       renameInVaultIndex(this.queryClient, fileId, name, node.modifiedTime);
 
       this.syncOpsFromDb(result.ops);
-      if (result.activeOp !== null) {
-        if (transientError !== undefined) {
-          this.recordFailure(result.activeOp.opId, transientError);
-        } else {
-          // Clear any prior error (e.g. 409 on create_file resolved by renaming) and retry online.
-          this.cancelRetry(result.activeOp.opId);
-          this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
-          this.emit();
-          if (isOnline()) {
-            void this.flushAll();
-          }
-        }
-      } else {
-        this.emit();
-      }
+      this.startRequeued(result.activeOp, transientError);
       return { status: "queued", node, opId: result.activeOp?.opId };
     };
 
@@ -1124,24 +1062,12 @@ export class OpsQueue {
             void this.syncQueue.flushFile(result.node.id);
           }
         }
-        const targetId = result.node.id;
-        renameChild(this.queryClient, targetId, result.node);
-        renameInVaultIndex(this.queryClient, targetId, result.node.name, result.node.modifiedTime);
-        void renameCachedChild(targetId, result.node);
-        void updateCachedVaultIndex((index) =>
-          renamedInIndex(index, targetId, result.node.name, result.node.modifiedTime),
-        );
+        void this.showRename(result.node);
       }
       return { status: "synced", node: result.node };
     } catch (err) {
-      if (isTransientError(err)) {
-        if (err instanceof TypeError) {
-          this.onNetworkError?.();
-        }
+      if (this.isWorthQueueing(err)) {
         return queueLocally(err);
-      }
-      if (isUnauthenticated(err)) {
-        void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
       throw err;
     }
@@ -1201,21 +1127,7 @@ export class OpsQueue {
       renameInVaultIndex(this.queryClient, folderId, name, node.modifiedTime);
 
       this.syncOpsFromDb(result.ops);
-      if (result.activeOp !== null) {
-        if (transientError !== undefined) {
-          this.recordFailure(result.activeOp.opId, transientError);
-        } else {
-          this.cancelRetry(result.activeOp.opId);
-          this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
-          this.emit();
-          if (isOnline()) {
-            void this.flushAll();
-          }
-        }
-      } else {
-        this.emit();
-      }
+      this.startRequeued(result.activeOp, transientError);
       return { status: "queued", node, opId: result.activeOp?.opId };
     };
 
@@ -1280,13 +1192,7 @@ export class OpsQueue {
             await this.clearOnlineCheckpoint(epoch, checkpointOpId);
             checkpointOpId = null;
           }
-          const targetId = updated.id;
-          renameChild(this.queryClient, targetId, updated);
-          renameInVaultIndex(this.queryClient, targetId, updated.name, updated.modifiedTime);
-          void renameCachedChild(targetId, updated);
-          void updateCachedVaultIndex((index) =>
-            renamedInIndex(index, targetId, updated.name, updated.modifiedTime),
-          );
+          void this.showRename(updated);
         } else if (checkpointOpId !== null) {
           this.activeOnlineOpIds.delete(checkpointOpId);
         }
@@ -1298,16 +1204,10 @@ export class OpsQueue {
           }
           throw err;
         }
-        if (isTransientError(err)) {
-          if (err instanceof TypeError) {
-            this.onNetworkError?.();
-          }
+        if (this.isWorthQueueing(err)) {
           return { kind: "queue", err, activeCursor, checkpointOpId };
         }
         await this.clearOnlineCheckpoint(epoch, checkpointOpId);
-        if (isUnauthenticated(err)) {
-          void this.queryClient.invalidateQueries({ queryKey: ["session"] });
-        }
         throw err;
       }
     };
@@ -1395,21 +1295,7 @@ export class OpsQueue {
       moveInVaultIndex(this.queryClient, node.id, input.toParentId);
 
       this.syncOpsFromDb(result.ops);
-      if (result.activeOp !== null) {
-        if (transientError !== undefined) {
-          this.recordFailure(result.activeOp.opId, transientError);
-        } else {
-          this.cancelRetry(result.activeOp.opId);
-          this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
-          this.emit();
-          if (isOnline()) {
-            void this.flushAll();
-          }
-        }
-      } else {
-        this.emit();
-      }
+      this.startRequeued(result.activeOp, transientError);
       return { status: "queued", node, opId: result.activeOp?.opId };
     };
 
@@ -1488,10 +1374,7 @@ export class OpsQueue {
               }
             }
           }
-          moveChild(this.queryClient, updated, input.toParentId);
-          moveInVaultIndex(this.queryClient, updated.id, input.toParentId);
-          void moveCachedChild(updated, input.toParentId);
-          void updateCachedVaultIndex((index) => movedInIndex(index, updated.id, input.toParentId));
+          void this.showMove(updated, input.toParentId);
         } else if (checkpointOpId !== null) {
           this.activeOnlineOpIds.delete(checkpointOpId);
         }
@@ -1503,16 +1386,10 @@ export class OpsQueue {
           }
           throw err;
         }
-        if (isTransientError(err)) {
-          if (err instanceof TypeError) {
-            this.onNetworkError?.();
-          }
+        if (this.isWorthQueueing(err)) {
           return { kind: "queue", err, activeCursor, checkpointOpId };
         }
         await this.clearOnlineCheckpoint(epoch, checkpointOpId);
-        if (isUnauthenticated(err)) {
-          void this.queryClient.invalidateQueries({ queryKey: ["session"] });
-        }
         throw err;
       }
     };
@@ -1595,14 +1472,7 @@ export class OpsQueue {
         return { status: "cancelled" };
       }
 
-      if (transientError !== undefined) {
-        this.recordFailure(result.activeOp.opId, transientError);
-      } else {
-        this.emit();
-        if (isOnline()) {
-          void this.flushAll();
-        }
-      }
+      this.startQueued(result.activeOp, transientError);
       return { status: "queued", opId: result.activeOp.opId };
     };
 
@@ -1621,14 +1491,8 @@ export class OpsQueue {
       }
       return { status: "synced" };
     } catch (err) {
-      if (isTransientError(err)) {
-        if (err instanceof TypeError) {
-          this.onNetworkError?.();
-        }
+      if (this.isWorthQueueing(err)) {
         return queueLocally(err);
-      }
-      if (isUnauthenticated(err)) {
-        void this.queryClient.invalidateQueries({ queryKey: ["session"] });
       }
       throw err;
     }
@@ -1726,14 +1590,7 @@ export class OpsQueue {
         return { status: "cancelled" };
       }
 
-      if (transientError !== undefined && result.activeOp !== null) {
-        this.recordFailure(result.activeOp.opId, transientError);
-      } else {
-        this.emit();
-        if (isOnline()) {
-          void this.flushAll();
-        }
-      }
+      this.startQueued(result.activeOp, transientError);
       return {
         status: "queued",
         opId: result.activeOp?.opId ?? result.emittedDeleteOps[0]?.opId,
@@ -1828,16 +1685,10 @@ export class OpsQueue {
           }
           throw err;
         }
-        if (isTransientError(err)) {
-          if (err instanceof TypeError) {
-            this.onNetworkError?.();
-          }
+        if (this.isWorthQueueing(err)) {
           return { kind: "queue", err, activeCursor, checkpointOpId };
         }
         await this.clearOnlineCheckpoint(epoch, checkpointOpId);
-        if (isUnauthenticated(err)) {
-          void this.queryClient.invalidateQueries({ queryKey: ["session"] });
-        }
         throw err;
       }
     };
@@ -1998,7 +1849,7 @@ export class OpsQueue {
       return "ok";
     }
     this.inFlightOpId = op.opId;
-    this.cancelRetry(op.opId);
+    this.retries.cancel(op.opId);
     this.setOpState(op.opId, { status: "syncing" });
 
     try {
@@ -2149,44 +2000,7 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
-          if (res.node.id !== op.targetId) {
-            const remap = await this.commitItemIdRemap(op.targetId, res.node, op.opId);
-            const hasNewerRename = remap.rewrittenOps.some(
-              (o) => o.kind === "rename_file" && o.targetId === res.node.id,
-            );
-            if (!hasNewerRename) {
-              renameChild(this.queryClient, res.node.id, res.node);
-              renameInVaultIndex(
-                this.queryClient,
-                res.node.id,
-                res.node.name,
-                res.node.modifiedTime,
-              );
-              await renameCachedChild(res.node.id, res.node);
-              await updateCachedVaultIndex((index) =>
-                renamedInIndex(index, res.node.id, res.node.name, res.node.modifiedTime),
-              );
-            }
-          } else {
-            await this.completeSimpleOp(op.opId, async (remaining) => {
-              const hasNewerRename = remaining.some(
-                (o) => o.kind === "rename_file" && o.targetId === op.targetId,
-              );
-              if (!hasNewerRename) {
-                renameChild(this.queryClient, op.targetId, res.node);
-                renameInVaultIndex(
-                  this.queryClient,
-                  op.targetId,
-                  res.node.name,
-                  res.node.modifiedTime,
-                );
-                await renameCachedChild(op.targetId, res.node);
-                await updateCachedVaultIndex((index) =>
-                  renamedInIndex(index, op.targetId, res.node.name, res.node.modifiedTime),
-                );
-              }
-            });
-          }
+          await this.completePlacement(op, res.node);
           return "ok";
         }
 
@@ -2221,40 +2035,7 @@ export class OpsQueue {
               return "ok";
             }
             this.onNetworkSuccess?.();
-            if (node.id !== activeOp.targetId) {
-              const remap = await this.commitFolderIdRemap(activeOp.targetId, node, activeOp.opId);
-              const hasNewerRename =
-                remap?.rewrittenOps.some(
-                  (o) => o.kind === "rename_folder" && o.targetId === node.id,
-                ) ?? false;
-              if (!hasNewerRename) {
-                renameChild(this.queryClient, node.id, node);
-                renameInVaultIndex(this.queryClient, node.id, node.name, node.modifiedTime);
-                await renameCachedChild(node.id, node);
-                await updateCachedVaultIndex((index) =>
-                  renamedInIndex(index, node.id, node.name, node.modifiedTime),
-                );
-              }
-            } else {
-              await this.completeSimpleOp(activeOp.opId, async (remaining) => {
-                const hasNewerRename = remaining.some(
-                  (o) => o.kind === "rename_folder" && o.targetId === activeOp.targetId,
-                );
-                if (!hasNewerRename) {
-                  renameChild(this.queryClient, activeOp.targetId, node);
-                  renameInVaultIndex(
-                    this.queryClient,
-                    activeOp.targetId,
-                    node.name,
-                    node.modifiedTime,
-                  );
-                  await renameCachedChild(activeOp.targetId, node);
-                  await updateCachedVaultIndex((index) =>
-                    renamedInIndex(index, activeOp.targetId, node.name, node.modifiedTime),
-                  );
-                }
-              });
-            }
+            await this.completePlacement(activeOp, node);
             return "ok";
           };
           return this.backend === "s3" ? await withOpLock(op.opId, runRename) : await runRename();
@@ -2266,34 +2047,7 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
-          if (res.node.id !== op.targetId) {
-            const remap = await this.commitItemIdRemap(op.targetId, res.node, op.opId);
-            const hasNewerMove = remap.rewrittenOps.some(
-              (o) => o.kind === "move_file" && o.targetId === res.node.id,
-            );
-            if (!hasNewerMove) {
-              moveChild(this.queryClient, res.node, op.parentId);
-              moveInVaultIndex(this.queryClient, res.node.id, op.parentId);
-              await moveCachedChild(res.node, op.parentId);
-              await updateCachedVaultIndex((index) =>
-                movedInIndex(index, res.node.id, op.parentId),
-              );
-            }
-          } else {
-            await this.completeSimpleOp(op.opId, async (remaining) => {
-              const hasNewerMove = remaining.some(
-                (o) => o.kind === "move_file" && o.targetId === op.targetId,
-              );
-              if (!hasNewerMove) {
-                moveChild(this.queryClient, res.node, op.parentId);
-                moveInVaultIndex(this.queryClient, res.node.id, op.parentId);
-                await moveCachedChild(res.node, op.parentId);
-                await updateCachedVaultIndex((index) =>
-                  movedInIndex(index, res.node.id, op.parentId),
-                );
-              }
-            });
-          }
+          await this.completePlacement(op, res.node);
           return "ok";
         }
 
@@ -2328,35 +2082,7 @@ export class OpsQueue {
               return "ok";
             }
             this.onNetworkSuccess?.();
-            if (node.id !== activeOp.targetId) {
-              const remap = await this.commitFolderIdRemap(activeOp.targetId, node, activeOp.opId);
-              const hasNewerMove =
-                remap?.rewrittenOps.some(
-                  (o) => o.kind === "move_folder" && o.targetId === node.id,
-                ) ?? false;
-              if (!hasNewerMove) {
-                moveChild(this.queryClient, node, activeOp.parentId);
-                moveInVaultIndex(this.queryClient, node.id, activeOp.parentId);
-                await moveCachedChild(node, activeOp.parentId);
-                await updateCachedVaultIndex((index) =>
-                  movedInIndex(index, node.id, activeOp.parentId),
-                );
-              }
-            } else {
-              await this.completeSimpleOp(activeOp.opId, async (remaining) => {
-                const hasNewerMove = remaining.some(
-                  (o) => o.kind === "move_folder" && o.targetId === activeOp.targetId,
-                );
-                if (!hasNewerMove) {
-                  moveChild(this.queryClient, node, activeOp.parentId);
-                  moveInVaultIndex(this.queryClient, node.id, activeOp.parentId);
-                  await moveCachedChild(node, activeOp.parentId);
-                  await updateCachedVaultIndex((index) =>
-                    movedInIndex(index, node.id, activeOp.parentId),
-                  );
-                }
-              });
-            }
+            await this.completePlacement(activeOp, node);
             return "ok";
           };
           return this.backend === "s3" ? await withOpLock(op.opId, runMove) : await runMove();
@@ -2617,8 +2343,7 @@ export class OpsQueue {
     if (!this.isEpochCurrent(epoch)) {
       return;
     }
-    this.retryAttempts.delete(opId);
-    this.cancelRetry(opId);
+    this.retries.reset(opId);
     this.states.delete(opId);
     this.syncOpsFromDb(remaining);
     this.emit();
@@ -2653,10 +2378,35 @@ export class OpsQueue {
       }
       return nextOps;
     });
-    this.retryAttempts.delete(opId);
-    this.cancelRetry(opId);
+    this.retries.reset(opId);
     this.syncOpsFromDb(remaining);
     this.emit();
+  }
+
+  /**
+   * Removes a sent rename or move from the queue and shows `node`, the vault's answer, under its
+   * new id if that changed. A newer queued rename or move of the same item stays shown instead.
+   */
+  private async completePlacement(op: PlacementOp, node: DriveNode): Promise<void> {
+    const showUnlessNewer = async (remaining: readonly PendingOp[]): Promise<void> => {
+      if (remaining.some((o) => o.kind === op.kind && o.targetId === node.id)) {
+        return;
+      }
+      if (op.kind === "rename_file" || op.kind === "rename_folder") {
+        await this.showRename(node);
+      } else {
+        await this.showMove(node, op.parentId);
+      }
+    };
+    if (node.id === op.targetId) {
+      await this.completeSimpleOp(op.opId, showUnlessNewer);
+      return;
+    }
+    const isFolder = op.kind === "rename_folder" || op.kind === "move_folder";
+    const remap = isFolder
+      ? await this.commitFolderIdRemap(op.targetId, node, op.opId)
+      : await this.commitItemIdRemap(op.targetId, node, op.opId);
+    await showUnlessNewer(remap?.rewrittenOps ?? []);
   }
 
   private async commitFileRemap(
@@ -2679,8 +2429,7 @@ export class OpsQueue {
       }),
     );
 
-    this.retryAttempts.delete(op.opId);
-    this.cancelRetry(op.opId);
+    this.retries.reset(op.opId);
     this.syncOpsFromDb(remap.rewrittenOps);
 
     // Synchronous React Query + storage remap.
@@ -2727,8 +2476,7 @@ export class OpsQueue {
     const remap = await this.runSerialized(() => remapItemIdInDb(oldId, node, { completedOpId }));
 
     if (completedOpId !== undefined) {
-      this.retryAttempts.delete(completedOpId);
-      this.cancelRetry(completedOpId);
+      this.retries.reset(completedOpId);
     }
     this.syncOpsFromDb(remap.rewrittenOps);
 
@@ -2777,8 +2525,7 @@ export class OpsQueue {
       onOpsRewritten: (ops) => this.syncOpsFromDb(ops),
     });
     if (completedOpId !== undefined) {
-      this.retryAttempts.delete(completedOpId);
-      this.cancelRetry(completedOpId);
+      this.retries.reset(completedOpId);
     }
     this.emit();
     return remap;
@@ -2796,8 +2543,7 @@ export class OpsQueue {
       }),
     );
 
-    this.retryAttempts.delete(op.opId);
-    this.cancelRetry(op.opId);
+    this.retries.reset(op.opId);
     this.syncOpsFromDb(remap.rewrittenOps);
 
     remapNodeId(this.queryClient, op.targetId, remap.displayNode, {
@@ -2820,8 +2566,7 @@ export class OpsQueue {
     if (this.disposed || !isOnline()) {
       return Promise.resolve();
     }
-    this.cancelRetry(opId);
-    this.retryAttempts.delete(opId);
+    this.retries.reset(opId);
     if (this.ops.some((o) => o.opId === opId)) {
       this.setOpState(opId, this.waitingStatus(opId));
     }
@@ -2863,8 +2608,7 @@ export class OpsQueue {
   async discardOp(opId: string, reason?: "folder_not_empty"): Promise<void> {
     const epoch = this.globalEpoch;
     this.discardedOpIds.add(opId);
-    this.cancelRetry(opId);
-    this.retryAttempts.delete(opId);
+    this.retries.reset(opId);
     for (const waiting of this.deletesWaitingForDiscarded(opId)) {
       await this.discardOp(waiting.opId);
     }
@@ -3006,8 +2750,7 @@ export class OpsQueue {
     }
 
     for (const cid of outcome.cancelledOpIds) {
-      this.cancelRetry(cid);
-      this.retryAttempts.delete(cid);
+      this.retries.reset(cid);
     }
     this.syncOpsFromDb(outcome.remainingOps);
     this.emit();
@@ -3353,8 +3096,6 @@ export function useOpsQueue(): OpsQueue {
 const EMPTY_OPS_SNAPSHOT: OpsSnapshot = {
   ops: [],
   pendingCount: 0,
-  failedCount: 0,
-  syncing: false,
 };
 const noSubscribe = () => () => {};
 const emptyOpsSnapshot = () => EMPTY_OPS_SNAPSHOT;

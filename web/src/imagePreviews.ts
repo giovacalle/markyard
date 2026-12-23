@@ -21,19 +21,6 @@ import { parseWikilinks } from "./wikilinks";
 /** Longest edge of the preview, px: the info sidebar's size, so the browser cache is shared. */
 const PREVIEW_PX = 800;
 
-/** `/api/files/<id>/blob` (optionally in `<…>`) → the file id. */
-export function attachmentIdOfUrl(url: string): string | undefined {
-  const match = /^<?\/api\/files\/([^\s/?#)>"'\\]+)\/blob>?$/.exec(url.trim());
-  if (match === null) {
-    return undefined;
-  }
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return match[1];
-  }
-}
-
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** The folded `(/api/files/…/blob)`: a click puts the cursor there, which unfolds it. */

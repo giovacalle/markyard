@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { fencedBlocks } from "./fencedBlocks";
 import {
   type CachedCustomCss,
   localCacheToken,
@@ -13,61 +14,10 @@ import { useVaultFolderNotes } from "./useVaultFolderNotes";
 // one shared constructable CSSStyleSheet updated via replaceSync() and appended last to
 // document.adoptedStyleSheets and each mounted shadow root.
 
-const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-
-/**
- * Extracts fenced code blocks whose trimmed info string is exactly `css`, in document order.
- * Supports backtick and tilde fences and tracks non-css fences so nested examples are ignored.
- */
+/** The `css` code blocks of a note, in document order; one left open runs to the end of the note. */
 export function extractCssBlocks(markdown: string): string[] {
-  const lines = markdown.split(/\r\n|\n|\r/);
-  const blocks: string[] = [];
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLength = 0;
-  let capturing = false;
-  let current: string[] = [];
-
-  for (const line of lines) {
-    if (fenceChar === null) {
-      const open = OPEN_FENCE.exec(line);
-      if (open === null) {
-        continue;
-      }
-      const marker = open[1];
-      const info = open[2];
-      // CommonMark: backtick info strings cannot contain backticks.
-      if (marker[0] === "`" && info.includes("`")) {
-        continue;
-      }
-      fenceChar = marker[0] as "`" | "~";
-      fenceLength = marker.length;
-      capturing = info.trim() === "css";
-      current = [];
-      continue;
-    }
-
-    const closePattern = fenceChar === "`" ? /^ {0,3}(`{3,})[ \t]*$/ : /^ {0,3}(~{3,})[ \t]*$/;
-    const close = closePattern.exec(line);
-    if (close !== null && close[1].length >= fenceLength) {
-      if (capturing) {
-        blocks.push(current.join("\n"));
-      }
-      fenceChar = null;
-      fenceLength = 0;
-      capturing = false;
-      current = [];
-      continue;
-    }
-
-    if (capturing) {
-      current.push(line);
-    }
-  }
-
-  if (fenceChar !== null && capturing) {
-    blocks.push(current.join("\n"));
-  }
-  return blocks;
+  const { blocks, unclosed } = fencedBlocks(markdown, "css", 3);
+  return unclosed === null ? blocks : [...blocks, unclosed];
 }
 
 export interface StyleNote {

@@ -9,7 +9,6 @@ import {
   parseFrontmatter,
   parseFrontmatterEditable,
   setFrontmatterProperty,
-  setFrontmatterTags,
   splitFrontmatter,
 } from "./frontmatter";
 
@@ -439,29 +438,23 @@ describe("surgical frontmatter mutations", () => {
     );
   });
 
-  it("setFrontmatterTags preserves flow/block/scalar styles, deduplicates, and adds when missing", () => {
-    // Flow list preserved
+  it("setFrontmatterProperty keeps the flow, block or scalar style of a tags line", () => {
     const flow = "---\n# keep\ntags: [one, two]\n---\n\nBody";
-    expect(setFrontmatterTags(flow, ["#One", "three", "THREE"])).toBe(
+    expect(setFrontmatterProperty(flow, 0, ["One", "three"])).toBe(
       "---\n# keep\ntags: [One, three]\n---\n\nBody",
     );
 
-    // Block list preserved with indent
     const block = "---\ntags:\n  - alpha\n  - beta\n---\nBody";
-    expect(setFrontmatterTags(block, ["alpha", "gamma"])).toBe(
+    expect(setFrontmatterProperty(block, 0, ["alpha", "gamma"])).toBe(
       "---\ntags:\n  - alpha\n  - gamma\n---\nBody",
     );
-    expect(setFrontmatterTags(block, [])).toBe("---\ntags: []\n---\nBody");
+    expect(setFrontmatterProperty(block, 0, [])).toBe("---\ntags: []\n---\nBody");
 
-    // Plain scalar tags line: 1 tag stays scalar, multiple become flow list
+    // One tag stays a scalar, more become a flow list.
     const scalar = "---\ntags: test\n---\nBody";
-    expect(setFrontmatterTags(scalar, ["#prod"])).toBe("---\ntags: prod\n---\nBody");
-    expect(setFrontmatterTags(scalar, ["test", "prod"])).toBe("---\ntags: [test, prod]\n---\nBody");
-
-    // Note without frontmatter
-    expect(setFrontmatterTags("# Note\n", [])).toBe("# Note\n");
-    expect(setFrontmatterTags("# Note\n", ["#work", "Work", "ideas"])).toBe(
-      "---\ntags: [work, ideas]\n---\n\n# Note\n",
+    expect(setFrontmatterProperty(scalar, 0, ["prod"])).toBe("---\ntags: prod\n---\nBody");
+    expect(setFrontmatterProperty(scalar, 0, ["test", "prod"])).toBe(
+      "---\ntags: [test, prod]\n---\nBody",
     );
   });
 

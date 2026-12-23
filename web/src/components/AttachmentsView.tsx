@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { type AttachmentItem, describeError, fetchAttachments, type UploadedRange } from "../api";
+import { attachmentDetails } from "../attachmentFormat";
 import { attachmentPreviewUrl } from "../attachmentRefs";
 import { hasImageEmbed, hasResolvableImageRef } from "../attachmentResolver";
 import { attachmentUsage } from "../attachmentUsage";
@@ -43,50 +44,11 @@ const FEEDBACK_MS = 3_000;
 /** Thumbnail size (longest edge, px), one for cards and sidebar so an image is fetched once. */
 const THUMB_PX = 640;
 
-/** `1.2 MB`-style size, or `null` when Drive reported none. */
-export function formatBytes(size: number | undefined): string | null {
-  if (size === undefined || !Number.isFinite(size) || size < 0) {
-    return null;
-  }
-  if (size < 1024) {
-    return `${size} B`;
-  }
-  const units = ["KB", "MB", "GB"];
-  let value = size / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-function formatDate(time: string | undefined, withTime = false): string | null {
-  if (time === undefined) {
-    return null;
-  }
-  const date = new Date(time);
-  return Number.isNaN(date.getTime())
-    ? null
-    : date.toLocaleString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
-      });
-}
-
 /** Whether the info sidebar would open as an overlay sheet (below Tailwind's `md`). */
 function narrowScreen(): boolean {
   return (
     typeof window.matchMedia === "function" && window.matchMedia("(max-width: 47.99rem)").matches
   );
-}
-
-/** `image/png` → `PNG`. */
-function imageKind(mimeType: string): string {
-  const subtype = mimeType.split("/")[1] ?? mimeType;
-  return subtype.toUpperCase();
 }
 
 /**
@@ -299,12 +261,7 @@ function AttachmentDetails({
   onClose: () => void;
 }) {
   const capabilities = useCapabilities();
-  const details: [string, string | null][] = [
-    ["Type", imageKind(attachment.mimeType)],
-    ["Size", formatBytes(attachment.size)],
-    ["Uploaded", formatDate(attachment.createdTime, true)],
-    ["Modified", formatDate(attachment.modifiedTime, true)],
-  ];
+  const details = attachmentDetails(attachment);
   return (
     <>
       <div

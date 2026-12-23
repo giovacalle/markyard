@@ -2,10 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { parseFrontmatter } from "./frontmatter";
 import {
   BUILTIN_SLASH_COMMANDS,
-  dailyNoteContent,
   dailyNoteTemplate,
   expandTemplate,
-  isTemplatesFolder,
   slashCommands,
 } from "./templates";
 
@@ -189,16 +187,9 @@ describe("slash commands", () => {
       slashCommands([{ id: "t1", name: "Meeting.md", text: "" }], "eet").map((c) => c.id),
     ).toEqual(["template:t1"]);
   });
-
-  it("recognises a Templates folder case-insensitively at the root", () => {
-    expect(isTemplatesFolder(["templates"])).toBe(true);
-    expect(isTemplatesFolder(["Templates"])).toBe(true);
-    expect(isTemplatesFolder(["Notes", "Templates"])).toBe(false);
-    expect(isTemplatesFolder([])).toBe(false);
-  });
 });
 
-describe("dailyNoteContent", () => {
+describe("dailyNoteTemplate", () => {
   it("expands Templates/Daily.md with optional folder, or answers null without one", () => {
     const now = new Date(2026, 10, 21, 9, 5);
     const templates = [
@@ -208,17 +199,14 @@ describe("dailyNoteContent", () => {
         text: "# {{date}} ({{folder}})\r\n\r\n{{cursor}}- [ ] plan {{time}}\r\n",
       },
     ];
-    expect(dailyNoteContent(templates, now, "2026-11-21")).toBe(
+    expect(dailyNoteTemplate(templates, now, "2026-11-21")?.text).toBe(
       "# 2026-11-21 ()\r\n\r\n- [ ] plan 09:05\r\n",
-    );
-    expect(dailyNoteContent(templates, now, "2026-11-21", "Daily")).toBe(
-      "# 2026-11-21 (Daily)\r\n\r\n- [ ] plan 09:05\r\n",
     );
     expect(dailyNoteTemplate(templates, now, "2026-11-21", "Daily")).toEqual({
       text: "# 2026-11-21 (Daily)\r\n\r\n- [ ] plan 09:05\r\n",
       cursor: "# 2026-11-21 (Daily)\r\n\r\n".length,
     });
-    expect(dailyNoteContent([{ id: "m", name: "Meeting.md", text: "x" }], now, "t")).toBeNull();
+    expect(dailyNoteTemplate([{ id: "m", name: "Meeting.md", text: "x" }], now, "t")).toBeNull();
   });
 
   it("handles huge date offsets and unclosed braces safely in linear time", () => {

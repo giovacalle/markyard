@@ -17,6 +17,7 @@ import {
   isUnauthenticated,
   updateAttachmentTags,
 } from "../api";
+import { attachmentDetails } from "../attachmentFormat";
 import { attachmentPreviewUrl } from "../attachmentRefs";
 import { addAttachmentTags, isValidAttachmentTag, removeAttachmentTag } from "../attachmentTags";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
@@ -496,44 +497,6 @@ export function AttachmentTagsEditor({
   );
 }
 
-function formatBytes(size: number | undefined): string | null {
-  if (size === undefined || !Number.isFinite(size) || size < 0) {
-    return null;
-  }
-  if (size < 1024) {
-    return `${size} B`;
-  }
-  const units = ["KB", "MB", "GB"];
-  let value = size / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-function formatDate(time: string | undefined): string | null {
-  if (time === undefined) {
-    return null;
-  }
-  const date = new Date(time);
-  return Number.isNaN(date.getTime())
-    ? null
-    : date.toLocaleString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-}
-
-function imageKind(mimeType: string): string {
-  const subtype = mimeType.split("/")[1] ?? mimeType;
-  return subtype.toUpperCase();
-}
-
 /**
  * Modal opened when clicking an image in the Document info drawer: previews the image, shows its
  * Drive metadata, offers copy actions, and lets the user edit its `appProperties` tags (with
@@ -592,14 +555,7 @@ export function AttachmentInfoDialog({
       ? "Reconnect to edit tags."
       : undefined;
 
-  const details: [string, string | null][] = item
-    ? [
-        ["Type", imageKind(item.mimeType)],
-        ["Size", formatBytes(item.size)],
-        ["Uploaded", formatDate(item.createdTime)],
-        ["Modified", formatDate(item.modifiedTime)],
-      ]
-    : [];
+  const details = item === undefined ? [] : attachmentDetails(item);
 
   return (
     <Dialog
