@@ -1234,15 +1234,15 @@ export function deletePendingWrite(fileId: string): Promise<void> {
 }
 
 /**
- * Deletes the version with the text `text` from `row`. Answers the row left with the others, which
+ * Deletes the versions with one of `texts` from `row`. Answers the row left with the others, which
  * are of other tabs: the one that shows none of them is offered to merge them.
  */
-async function deleteVersion(
+async function deleteVersions(
   db: CacheDb,
   row: PendingWrite,
-  text: string,
+  texts: readonly string[],
 ): Promise<PendingWrite | undefined> {
-  const others = pendingVersions(row).filter((version) => version.text !== text);
+  const others = pendingVersions(row).filter((version) => !texts.includes(version.text));
   const left = pendingRow(others, true);
   if (left === undefined) {
     await db.outbox.delete(row.fileId);
@@ -1253,19 +1253,20 @@ async function deleteVersion(
 }
 
 /**
- * Drops the unsent edit of a tab that shows `ownText`, and stores the server's copy it takes. An
- * edit with another text stays: this tab does not show it, so the user did not mean to drop it.
+ * Drops the unsent edit of a tab, which has one of `ownTexts`, and stores the server's copy it
+ * takes. An edit with another text stays: this tab does not show it, so the user did not mean to
+ * drop it.
  */
 export function replacePendingWrite(
   fileId: string,
-  ownText: string | undefined,
-  remote?: { text: string; revision: string },
+  ownTexts: readonly string[],
+  remote: { text: string; revision: string } | undefined,
 ): Promise<void> {
   return keep(async (db) => {
     await db.transaction("rw", [db.files, db.outbox], async () => {
       const row = await db.outbox.get(fileId);
       if (row !== undefined) {
-        await deleteVersion(db, row, ownText ?? row.text);
+        await deleteVersions(db, row, ownTexts.length === 0 ? [row.text] : ownTexts);
       }
       if (remote !== undefined) {
         await db.files.put({ fileId, ...remote, updatedAt: Date.now() });
@@ -1277,11 +1278,11 @@ export function replacePendingWrite(
 /**
  * Deletes a pending write from `outbox` and reverts `files` back to its `baseText`/`baseRevision`
  * (or deletes the cached file row when no `baseText` was recorded). Of a note that tabs edited
- * apart, only the version of the tab showing `ownText` goes, and the note reverts to the next one.
+ * apart, only the version with one of `ownTexts` goes, and the note reverts to the next one.
  */
 export function discardPendingWrite(
   fileId: string,
-  ownText?: string,
+  ownTexts: readonly string[] = [],
 ): Promise<{
   reverted: { text: string; revision: string } | null;
   hadPending: boolean;
@@ -1294,8 +1295,10 @@ export function discardPendingWrite(
       if (row === undefined) {
         return { reverted: null, hadPending: false };
       }
-      const own = ownPendingVersion(row, ownText);
-      const left = own === undefined ? row : await deleteVersion(db, row, own.text);
+      const own =
+        pendingVersions(row).find((version) => ownTexts.includes(version.text)) ??
+        ownPendingVersion(row, ownTexts[0]);
+      const left = own === undefined ? row : await deleteVersions(db, row, [own.text, ...ownTexts]);
       if (left !== undefined) {
         const reverted = { text: left.text, revision: left.baseRevision };
         return { reverted, hadPending: true, stillPending: true };

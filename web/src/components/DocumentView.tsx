@@ -943,7 +943,7 @@ function DocumentSession({
   const reloadMutation = useMutation({
     mutationFn: () => fetchContent(fileId),
     onSuccess: (fresh) => {
-      void syncQueue.discardFile(fileId, fresh.revision, fresh.text, localSavedText);
+      void syncQueue.discardFile(fileId, fresh.revision, fresh.text, localSavedTextRef.current);
       setBase(fresh);
       setLocalSavedText(fresh.text);
       draftRef.current = fresh.text;
@@ -970,10 +970,15 @@ function DocumentSession({
     const fromOtherTab = "fromOtherTab" in mergeRemote;
     const mergedBase = fromOtherTab ? base : mergeRemote;
     const options = fromOtherTab
-      ? { knownText: localSavedText, mergedText: mergeRemote.text }
+      ? { knownText: localSavedTextRef.current, mergedText: mergeRemote.text }
       : { knownText: mergeRemote.text };
     if (!fromOtherTab) {
-      void syncQueue.discardFile(fileId, mergeRemote.revision, mergeRemote.text, localSavedText);
+      void syncQueue.discardFile(
+        fileId,
+        mergeRemote.revision,
+        mergeRemote.text,
+        localSavedTextRef.current,
+      );
       setBase(mergeRemote);
     }
     localSavedTextRef.current = merged;
@@ -1017,6 +1022,7 @@ function DocumentSession({
     }
     const knownText = localSavedTextRef.current;
     localSavedTextRef.current = currentDraft;
+    setLocalSavedText(currentDraft);
     syncQueue.enqueueSave(activeId, currentDraft, baseRevisionRef.current, baseTextRef.current, {
       knownText,
     });

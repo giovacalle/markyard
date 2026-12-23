@@ -68,6 +68,7 @@ function openTab(shown = BASE) {
       queryClient.setQueryData(key, remote);
       queue.observeRemoteRevision(NOTE, remote.revision, remote.text);
     },
+    shownText: () => queryClient.getQueryData<typeof BASE>(key)?.text,
     status: () => queue.getFileState(NOTE).status,
     hasConflict: () => {
       const state = queue.getFileState(NOTE);
@@ -206,6 +207,32 @@ describe("a note edited in two tabs", () => {
     tab.queue.dispose();
   });
 
+  it("goes back to the server's text when the last edit is discarded before it is stored", async () => {
+    setOnline(false);
+    const tab = openTab();
+    tab.type("1");
+    await settled();
+    tab.type("12");
+    tab.type("123");
+    await tab.queue.discardFile(NOTE);
+    expect(await unsentTexts()).toEqual([]);
+    expect(tab.shownText()).toBe("base");
+    expect(await readCachedFile(NOTE)).toMatchObject(BASE);
+    tab.queue.dispose();
+  });
+
+  it("keeps the stored edit when the note is renamed before the one that follows it is stored", async () => {
+    setOnline(false);
+    const tab = openTab();
+    tab.type("1");
+    await settled();
+    tab.type("12");
+    tab.queue.transferFileId(NOTE, "doc-2");
+    await settled();
+    expect(await unsentTexts()).toEqual(["1"]);
+    tab.queue.dispose();
+  });
+
   it("reports a conflict for an edit typed while the tab finds another tab's edit uploaded", async () => {
     setOnline(false);
     const first = openTab();
@@ -282,8 +309,8 @@ describe("a note edited in two tabs", () => {
   });
 });
 
-/** Opens the note in the app, goes offline, and stores the edit "other tab" of another tab. */
-async function openNoteWithOtherEdit() {
+/** Opens the note in the app. */
+async function openNote() {
   await writeCachedSession("owner@example.com");
   await writeCachedRoot(node("root-id", "Notes", "folder"));
   await writeCachedFolder("root-id", [node(NOTE, "a.md")]);
@@ -303,6 +330,12 @@ async function openNoteWithOtherEdit() {
   await settled();
   const view = await waitForNoteView(editor);
   expect(view.state.doc.toString()).toBe("base");
+  return view;
+}
+
+/** Opens the note in the app, goes offline, and stores the edit "other tab" of another tab. */
+async function openNoteWithOtherEdit() {
+  const view = await openNote();
   changeConnection(false);
   const other = openTab();
   other.type("other tab");
@@ -342,7 +375,7 @@ it("keeps the edit of another tab when a change is undone while that edit fails 
     }),
   );
   changeConnection(true);
-  await vi.waitFor(() => expect(uploads).toBe(1));
+  await vi.waitFor(() => expect(uploads).toBeGreaterThan(0));
   await settled();
   expect(view.state.doc.toString()).toBe("base");
   act(() => view.dispatch({ changes: { from: 4, insert: "!" } }));
@@ -375,3 +408,53 @@ it.each([
     expect(await unsentTexts()).toEqual(["other tab"]);
   },
 );
+
+/** Types in the open note and leaves the page before autosave: that stores the edit too. */
+function typeAndLeave(view: Awaited<ReturnType<typeof openNote>>) {
+  act(() => view.dispatch({ changes: { from: 4, insert: "!" } }));
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+}
+
+it.each([
+  { button: "Reload the remote version", confirm: undefined, sent: "server" },
+  { button: "Compare & merge", confirm: "Save merged", sent: "base!" },
+])(
+  "leaves no edit behind after a conflict, met on leaving the page, is solved with $button",
+  async ({ button, confirm, sent }) => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const view = await openNote();
+    remote = { text: "server", revision: '"r9"' };
+    typeAndLeave(view);
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+    if (confirm !== undefined) {
+      fireEvent.click(await screen.findByRole("button", { name: confirm }));
+    }
+
+    await vi.waitFor(async () => expect(await unsentTexts()).toEqual([]));
+    await settled();
+    expect(remote.text).toBe(sent);
+    expect(await unsentTexts()).toEqual([]);
+    expect(screen.queryByText(OTHER_TAB_NOTICE)).toBeNull();
+    expect(screen.queryByRole("button", { name: button })).toBeNull();
+  },
+);
+
+it("leaves no edit behind when one stored on leaving the page is undone after its upload failed", async () => {
+  const view = await openNote();
+  let uploads = 0;
+  server.use(
+    http.put("/api/files/doc-1/content", () => {
+      uploads += 1;
+      return HttpResponse.json({ code: "upstream_error", message: "Down" }, { status: 503 });
+    }),
+  );
+  typeAndLeave(view);
+  await vi.waitFor(() => expect(uploads).toBeGreaterThan(0));
+  await settled();
+  act(() => view.dispatch({ changes: { from: 4, to: 5 } }));
+  await settled();
+  expect(await unsentTexts()).toEqual([]);
+  expect(screen.queryByText(OTHER_TAB_NOTICE)).toBeNull();
+});

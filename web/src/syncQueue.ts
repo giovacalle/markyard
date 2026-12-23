@@ -117,6 +117,8 @@ export class SyncQueue {
   /** The upload attempt running for a file. A rename waits for it, not for the whole flush. */
   private readonly uploading = new Map<string, Promise<unknown>>();
   private readonly writeChains = new Map<string, Promise<unknown>>();
+  /** For each save not stored yet, oldest first, the text it was made from. */
+  private readonly unstoredSaves = new Map<string, (string | undefined)[]>();
   private readonly syncedRevisions = new Map<string, string>();
   /** Drive text that `syncedRevisions` names, when known (it becomes a queued edit's base text). */
   private readonly syncedTexts = new Map<string, string>();
@@ -458,12 +460,15 @@ export class SyncQueue {
       isLocalId(fileId) || !isOnline() ? { status: "pending" } : { status: "syncing" },
     );
 
+    this.unstoredSaves.set(fileId, [...(this.unstoredSaves.get(fileId) ?? []), knownText]);
     const writePromise = this.chainWrite(fileId, async () => {
+      const [, ...later] = this.unstoredSaves.get(fileId) ?? [];
+      if (later.length > 0) {
+        this.unstoredSaves.set(fileId, later);
+      } else {
+        this.unstoredSaves.delete(fileId);
+      }
       if (!this.isCurrent(fileId, epoch)) {
-        // Discarded before it was stored: so is the edit it was to replace.
-        if (!this.disposed && this.globalEpoch === epoch.global && knownText !== undefined) {
-          await replacePendingWrite(fileId, knownText);
-        }
         return undefined;
       }
       return upsertPendingWrite(fileId, text, revision, baseText, { knownText, mergedText });
@@ -724,8 +729,6 @@ export class SyncQueue {
     force: boolean,
     reconciled: { seq: number | null },
   ): Promise<"again" | "stop"> {
-    // A discard still being stored takes away what would be sent here.
-    await this.settleWrites([fileId]);
     const ownText = this.ownText(fileId);
     const row = await readPendingWrite(fileId);
     if (row === undefined || !this.isCurrent(fileId, epoch)) {
@@ -920,6 +923,10 @@ export class SyncQueue {
     this.bumpGeneration(fileId);
     const epoch = this.captureEpoch(fileId);
     const generation = this.writeGeneration(fileId);
+    // A save not stored yet is cancelled here: the edit it was to replace goes with it.
+    const ownTexts = [ownText, ...(this.unstoredSaves.get(fileId) ?? [])].filter(
+      (text) => text !== undefined,
+    );
     if (confirmedRevision !== undefined) {
       this.setSynced(fileId, confirmedRevision, confirmedText, false);
       this.setFileState(fileId, IDLE_STATE);
@@ -929,7 +936,7 @@ export class SyncQueue {
         }
         await replacePendingWrite(
           fileId,
-          ownText,
+          ownTexts,
           confirmedText === undefined
             ? undefined
             : { text: confirmedText, revision: confirmedRevision },
@@ -942,7 +949,7 @@ export class SyncQueue {
       if (!this.isCurrent(fileId, epoch)) {
         return;
       }
-      const { reverted, hadPending, stillPending } = await discardPendingWrite(fileId, ownText);
+      const { reverted, hadPending, stillPending } = await discardPendingWrite(fileId, ownTexts);
       if (!this.isCurrent(fileId, epoch) || this.writeGeneration(fileId) !== generation) {
         return;
       }

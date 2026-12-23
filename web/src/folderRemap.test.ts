@@ -370,6 +370,22 @@ it("keeps the edits of other tabs when a late one is moved", async () => {
   expect(await unsentTexts()).toEqual(["first tab", "second tab, more"]);
 });
 
+it("moves the late edits of two tabs onto the revision of the file created from their base", async () => {
+  const oldId = "local:note";
+  const newId = "s3:note.md";
+  await upsertPendingWrite(oldId, "first tab", "", "created", { knownText: "created" });
+  await upsertPendingWrite(oldId, "second tab", "", "created", { knownText: "created" });
+
+  const nodes = new Map([[oldId, makeNode(newId, "note.md", "markdown")]]);
+  await moveLatePendingWrites(nodes, { sent: undefined, sentText: "created", revision: '"r1"' });
+
+  const versions = pendingVersions((await readPendingWrite(newId))!);
+  expect(versions.map(({ text, baseRevision }) => [text, baseRevision])).toEqual([
+    ["first tab", '"r1"'],
+    ["second tab", '"r1"'],
+  ]);
+});
+
 it("shows a queued rename in a subfolder already listed under its new path", async () => {
   const { queryClient, syncQueue, renamed } = await setUp(1, 1);
   const listed = renamed.listings.get("s3:new/0")!;
