@@ -825,6 +825,7 @@ function DocumentSession({
   const dirty = hasUnflushedDraft || (saveError !== null && draft !== base.text);
   const sessionLostWithUnsaved = isUnauthenticated(saveError) && draft !== base.text;
 
+  const [externalBanner, setExternalBanner] = useState(false);
   const prevRemoteRef = useRef(remote);
   // Apply background Drive updates seamlessly when clean; never clobber unsaved edits or local saves.
   useEffect(() => {
@@ -835,6 +836,7 @@ function DocumentSession({
     if (!discarded && remote === prevRemoteRef.current) {
       return;
     }
+    const prevRemote = prevRemoteRef.current;
     prevRemoteRef.current = remote;
     if (discarded) {
       setBase(remote);
@@ -857,6 +859,8 @@ function DocumentSession({
       if (base.revision === "" && remote.revision !== "") {
         setBase(remote);
       }
+      // Not applied yet: the draft may still be undone, and the note must catch up then.
+      prevRemoteRef.current = prevRemote;
       return;
     }
     if (remote.text === base.text && remote.revision !== base.revision) {
@@ -875,6 +879,7 @@ function DocumentSession({
       frontmatterRawRef.current = splitFrontmatter(remote.text).frontmatterRaw;
       setDraft(remote.text);
       setEditorGeneration((n) => n + 1);
+      setExternalBanner(false);
     }
   }, [
     remote,
@@ -1154,7 +1159,6 @@ function DocumentSession({
   const hasLocalWorkRef = useRef(hasLocalWork);
   hasLocalWorkRef.current = hasLocalWork;
   const capabilities = useCapabilities();
-  const [externalBanner, setExternalBanner] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // This note's own toast queue: its notices never outlive the note they are about.
   const [toaster] = useState(() => createToaster({ duration: UPDATED_TOAST_MS }));

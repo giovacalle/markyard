@@ -2063,12 +2063,14 @@ export function App() {
       overlayListing: opsQueue.overlayListing,
       overlayVaultIndex: opsQueue.overlayVaultIndex,
       isPendingDeleted: opsQueue.isPendingDeleted,
+      syncQueue,
+      onTextReplaced: (fileId) => driveChanges.reportPulled(fileId),
     });
     return () => {
       syncQueue.setOnLocalFileFlush(undefined);
       vaultSync.setOpsHooks(undefined);
     };
-  }, [opsQueue, syncQueue, vaultSync]);
+  }, [opsQueue, syncQueue, vaultSync, driveChanges]);
 
   useEffect(() => {
     const handleOnline = () => setNetworkOffline(false);

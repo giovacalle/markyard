@@ -22,6 +22,7 @@ import {
   writeVaultState,
 } from "./localCache";
 import { isLocalId } from "./localIds";
+import type { SyncQueue } from "./syncQueue";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
 
 export const VAULT_PIN_STORAGE_KEY = "markyard:vault-pinned";
@@ -121,11 +122,19 @@ export function listingsFromIndex(index: VaultIndex): Map<string, DriveNode[]> {
   return out;
 }
 
-/** Optional hooks supplied by `OpsQueue` so vault sync never clobbers pending structural ops. */
+interface NoteContent {
+  text: string;
+  revision: string;
+}
+
+/** Optional hooks into the queues, so vault sync never clobbers local changes. */
 export interface VaultSyncOpsHooks {
   overlayListing?: (folderId: string, nodes: DriveNode[]) => DriveNode[];
   overlayVaultIndex?: (index: VaultIndex) => VaultIndex;
   isPendingDeleted?: (id: string) => boolean;
+  syncQueue: Pick<SyncQueue, "writeGeneration" | "observeRemoteRevision">;
+  /** A pull replaced the text views were showing for this note. */
+  onTextReplaced?: (fileId: string) => void;
 }
 
 /**
@@ -310,6 +319,15 @@ export class VaultSync {
             await sleep(wait, signal);
             continue;
           }
+          const syncQueue = this.opsHooks?.syncQueue;
+          const generation = syncQueue?.writeGeneration(file.id);
+          const contentKey = ["files", file.id, "content"];
+          const shown = this.queryClient.getQueryData<NoteContent>(contentKey);
+          const editedMeanwhile = () => syncQueue?.writeGeneration(file.id) !== generation;
+          // Read again from Drive by an open view, or renamed or moved here, which gives the text
+          // already in memory a newer revision: only another download tells which text is current.
+          const revisionMoved = () =>
+            this.queryClient.getQueryData<NoteContent>(contentKey)?.revision !== shown?.revision;
           try {
             const fresh = await fetchContent(file.id, signal);
             if (signal.aborted) {
@@ -318,8 +336,30 @@ export class VaultSync {
             if (this.opsHooks?.isPendingDeleted?.(file.id) === true) {
               break;
             }
-            await writeCachedRemoteFile(file.id, fresh.text, fresh.revision);
+            if (!editedMeanwhile() && revisionMoved()) {
+              continue;
+            }
+            const pending = editedMeanwhile()
+              ? null
+              : await writeCachedRemoteFile(file.id, fresh.text, fresh.revision);
+            if (pending === undefined && !editedMeanwhile() && revisionMoved()) {
+              continue;
+            }
             cached += 1;
+            if (pending === undefined && !editedMeanwhile()) {
+              // Views prefer the in-memory copy and the next save uses the queue's revision: left
+              // as they were, they would hide this text and end in a conflict with it.
+              if (shown !== undefined) {
+                this.queryClient.setQueryData<NoteContent>(contentKey, {
+                  text: fresh.text,
+                  revision: fresh.revision,
+                });
+              }
+              syncQueue?.observeRemoteRevision(file.id, fresh.revision, fresh.text);
+              if (shown !== undefined && shown.text !== fresh.text) {
+                this.opsHooks?.onTextReplaced?.(file.id);
+              }
+            }
           } catch (error) {
             if (error instanceof AbortedError || signal.aborted) {
               throw new AbortedError();

@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
-import { preloadEditor } from "./components/DocumentView";
+import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
 import {
   readCachedFile,
   readChangesState,
@@ -242,6 +242,94 @@ describe("live Drive sync", () => {
 
     fireEvent.click(within(alert).getByRole("button", { name: "Compare & Merge" }));
     expect(await screen.findByRole("region", { name: /merge/i })).toBeInTheDocument();
+  });
+
+  describe("with the vault kept offline", () => {
+    /** The open note, with vault sync pulling a newer version of it when `pull` is called. */
+    async function openPinnedNote() {
+      history.replaceState(null, "", "/?file=doc-1");
+      localStorage.setItem(VAULT_PIN_STORAGE_KEY, "1");
+      signedIn();
+      await changesFeed();
+      const drive = { text: "start", revision: 1, modifiedTime: MODIFIED };
+      const etag = () => `"r${drive.revision}"`;
+      server.use(
+        http.get("/api/files/doc-1/content", () => contentResponse(drive.text, etag())),
+        http.put("/api/files/doc-1/content", async ({ request }) => {
+          if (request.headers.get("If-Match") !== etag()) {
+            return HttpResponse.json({ code: "conflict", message: "Changed" }, { status: 412 });
+          }
+          drive.text = await request.text();
+          drive.revision += 1;
+          return new HttpResponse(null, { status: 204, headers: { ETag: etag() } });
+        }),
+        http.get("/api/vault/index", () =>
+          HttpResponse.json({
+            rootId: "root-id",
+            folders: [],
+            files: [
+              { id: "doc-1", name: "a.md", parentId: "root-id", modifiedTime: drive.modifiedTime },
+            ],
+            images: [],
+            truncated: false,
+          }),
+        ),
+      );
+      render(<App />);
+      const view = await getEditorView(await enterEditor());
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe("start"));
+      const text = async () => (await getEditorView(await enterEditor())).state.doc.toString();
+      const type = async (next: string) => {
+        const current = await getEditorView(await enterEditor());
+        act(() => {
+          current.dispatch({ changes: { from: 0, to: current.state.doc.length, insert: next } });
+        });
+      };
+      const pull = async (next: string) => {
+        drive.text = next;
+        drive.revision += 1;
+        drive.modifiedTime = "2099-01-01T00:00:00.000Z";
+        const inspector = openInspector();
+        fireEvent.click(await within(inspector).findByRole("button", { name: "Sync vault now" }));
+        await vi.waitFor(async () => expect((await readCachedFile("doc-1"))?.text).toBe(next));
+      };
+      return { drive, text, type, pull };
+    }
+
+    it("shows a pulled version of a note edited here, says so, and saves on top of it", async () => {
+      const { drive, text, type, pull } = await openPinnedNote();
+      await type("mine");
+      pressSave();
+      await vi.waitFor(() => expect(drive.text).toBe("mine"));
+      // Vault sync skips the note until the answer to this save is stored.
+      await vi.waitFor(async () => expect(await readPendingWrite("doc-1")).toBeUndefined());
+
+      await pull("mine + theirs");
+      expect(await screen.findByText("Updated from Drive")).toBeInTheDocument();
+      await vi.waitFor(async () => expect(await text()).toBe("mine + theirs"));
+
+      await type("mine + theirs + more");
+      pressSave();
+      await vi.waitFor(() => expect(drive.text).toBe("mine + theirs + more"));
+    });
+
+    it("warns about a version pulled under a draft, and shows it once the draft is undone", async () => {
+      const { text, type, pull } = await openPinnedNote();
+      // The text must stay an unsaved draft however long the pull takes.
+      const setTimer = window.setTimeout;
+      vi.spyOn(window, "setTimeout").mockImplementation(((
+        run: TimerHandler,
+        ms?: number,
+        ...args: unknown[]
+      ) => (ms === AUTOSAVE_DELAY_MS ? 0 : setTimer(run, ms, ...args))) as typeof setTimeout);
+      await type("start!");
+      await pull("theirs");
+      expect(await screen.findByText("This note was updated on Drive")).toBeInTheDocument();
+      expect(await text()).toBe("start!");
+
+      await type("start");
+      await vi.waitFor(async () => expect(await text()).toBe("theirs"));
+    });
   });
 
   it("lists notes recently updated on Drive in the empty workspace and opens them", async () => {
