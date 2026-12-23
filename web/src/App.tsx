@@ -144,7 +144,7 @@ import { clearExpandedFolders, writeExpandedFolders } from "./treeExpanded";
 import { setViewPref, useViewPrefs } from "./viewPrefs";
 import { SyncQueue, SyncQueueContext, useSyncQueue } from "./syncQueue";
 import { useTheme, type ThemePreference } from "./theme";
-import { useVaultSync, useVaultSyncState, VaultSync, VaultSyncContext } from "./vaultSync";
+import { useVaultPinned, useVaultSync, VaultSync, VaultSyncContext } from "./vaultSync";
 import { findNode, findNoteByNameInFolder, knownParentId } from "./treeCache";
 
 type WorkspacePanel = "tasks" | "attachments";
@@ -495,7 +495,7 @@ function SessionContent({
   const opsQueue = useOpsQueue();
   const driveChanges = useDriveChanges();
   const vaultSync = useVaultSync();
-  const vaultState = useVaultSyncState();
+  const vaultPinned = useVaultPinned();
   const [moveTarget, setMoveTarget] = useState<DriveNode | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const moveNode = useMoveNode({ onNotice: setMoveError });
@@ -1254,7 +1254,7 @@ function SessionContent({
     const pkmApi: PkmApi = {
       notes: vaultNoteList,
       currentFileId: openFileId,
-      vaultPinned: vaultState.pinned,
+      vaultPinned,
       openNote: handleOpenNoteFromLink,
       createNote: handleCreateLinkedNote,
       loadTemplates: () =>
@@ -1843,7 +1843,7 @@ function SessionContent({
                     setMoveTarget(openFileNode);
                   }
                 }}
-                vaultPinned={vaultState.pinned}
+                vaultPinned={vaultPinned}
                 onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
                 onSyncVault={vaultSync ? () => void vaultSync.run() : undefined}
                 onToggleSidebar={handleToggleSidebar}
@@ -1912,7 +1912,7 @@ function SessionContent({
                 theme={theme}
                 onThemeChange={onThemeChange}
                 cloudSync={session.cloudSync}
-                vaultPinned={vaultState.pinned}
+                vaultPinned={vaultPinned}
                 onPinVaultChange={vaultSync ? (pinned) => vaultSync.setPinned(pinned) : undefined}
                 pendingSyncCount={pendingSyncCount}
                 onClearCache={() => resetVault()}

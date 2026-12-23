@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 import {
   ApiError,
   createFile as apiCreateFile,
@@ -60,7 +60,7 @@ import { withOpLock } from "./opLock";
 import {
   MAX_AUTO_RETRIES,
   retryDelayMs,
-  useSyncStates,
+  useSyncQueue,
   type FileSyncState,
   type SyncQueue,
 } from "./syncQueue";
@@ -3194,16 +3194,36 @@ export function usePendingOps(): readonly PendingOpView[] {
   return useOpsSnapshot().ops;
 }
 
+/** Renders its caller only when the number changes. */
 export function usePendingOpsCount(): number {
-  return useOpsSnapshot().pendingCount;
+  const queue = useOptionalOpsQueue();
+  const getCount = () => (queue?.getSnapshot() ?? EMPTY_OPS_SNAPSHOT).pendingCount;
+  return useSyncExternalStore(queue?.subscribe ?? noSubscribe, getCount, getCount);
 }
 
 /**
  * Combined deduplicated pending count across `OpsQueue` and `SyncQueue` (never double-counts a
- * `local:` note that is in both `db.ops` and `db.outbox`).
+ * `local:` note that is in both `db.ops` and `db.outbox`). Renders its caller only when the number
+ * changes.
  */
 export function useTotalPendingSyncCount(): number {
-  const ops = usePendingOps();
-  const syncStates = useSyncStates();
-  return countTotalPendingSync(ops, syncStates);
+  const opsQueue = useOptionalOpsQueue();
+  const syncQueue = useSyncQueue();
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stopOps = opsQueue?.subscribe(listener);
+      const stopSync = syncQueue.subscribe(listener);
+      return () => {
+        stopOps?.();
+        stopSync();
+      };
+    },
+    [opsQueue, syncQueue],
+  );
+  const getCount = () =>
+    countTotalPendingSync(
+      (opsQueue?.getSnapshot() ?? EMPTY_OPS_SNAPSHOT).ops,
+      syncQueue.getSnapshot().byFile,
+    );
+  return useSyncExternalStore(subscribe, getCount, getCount);
 }

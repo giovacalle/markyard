@@ -30,6 +30,24 @@ describe("findBacklinks", () => {
       ["b", [{ line: 2, text: "* [[plan#Risks]] matters" }]],
     ]);
   });
+
+  it("compares each link only with the notes that share the target's name", () => {
+    let nameReads = 0;
+    const others = Array.from({ length: 100 }, (_, i) => ({
+      id: `other-${i}`,
+      get name() {
+        nameReads += 1;
+        return `Other ${i}.md`;
+      },
+      path: [],
+    }));
+    const links = Array.from({ length: 50 }, (_, i) => `[[Other ${i}]] and [[Work/Plan]]`);
+    const docs = [...DOCS, doc("many", "Many.md", [], links.join("\n"))];
+
+    const found = findBacklinks("target", docs, [...DOCS, ...others]);
+    expect(found.find((link) => link.note.id === "many")?.contexts).toHaveLength(50);
+    expect(nameReads).toBeLessThanOrEqual(2 * others.length);
+  });
 });
 
 describe("planLinkRewrites", () => {

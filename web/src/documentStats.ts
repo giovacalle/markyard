@@ -26,7 +26,12 @@ export function documentStats(text: string): DocumentStats {
     .replace(TASK_BOXES, "$1")
     .split(/\s+/)
     .filter((token) => WORDLIKE.test(token)).length;
-  const characters = Array.from(body.replace(/\r\n|\r|\n/g, "")).length;
+  let characters = 0;
+  for (const char of body) {
+    if (char !== "\n" && char !== "\r") {
+      characters += 1;
+    }
+  }
   const lines = text.length === 0 ? 0 : text.split(LINE_BREAK).length;
 
   const tasks = { done: 0, total: 0 };

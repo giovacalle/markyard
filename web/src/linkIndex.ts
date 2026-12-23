@@ -42,12 +42,20 @@ export function findBacklinks(
   docs: readonly VaultDocument[],
   notes: readonly VaultNote[],
 ): Backlink[] {
+  // A link only ever resolves to a note with the stem it names, so no other note has to be compared.
+  const stemOf = (note: VaultNote) => noteStem(note.name).toLowerCase();
+  const target = notes.find((note) => note.id === targetId);
+  if (target === undefined) {
+    return [];
+  }
+  const targetStem = stemOf(target);
+  const sameStem = notes.filter((note) => stemOf(note) === targetStem);
   const out: Backlink[] = [];
   for (const doc of docs) {
     if (doc.id === targetId || !doc.text.includes("[[")) {
       continue;
     }
-    const contexts = backlinkContexts(doc.text, pointsAt(targetId, doc, notes));
+    const contexts = backlinkContexts(doc.text, pointsAt(targetId, doc, sameStem));
     if (contexts.length > 0) {
       out.push({ note: doc, contexts });
     }
