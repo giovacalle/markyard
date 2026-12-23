@@ -159,7 +159,7 @@ interface TreeContextValue {
   onDeleteFile?: (file: DriveNode) => void;
   onMove?: (node: DriveNode) => void;
   drag: TreeDrag | null;
-  /** The menu last opened with a right-click, closed when another one opens. */
+  /** The menu last opened, closed when another one opens. */
   openMenu: RefObject<MenuController<HTMLElement> | null>;
 }
 
