@@ -1428,7 +1428,8 @@ export function CommandPalette({
               {sections
                 .filter((section) => section.items.length > shownPerSection)
                 .map(
-                  (section) => `${section.items.length - shownPerSection} more results not shown.`,
+                  (section) =>
+                    `${section.title}: ${section.items.length - shownPerSection} more not shown.`,
                 )
                 .join(" ")}
             </span>

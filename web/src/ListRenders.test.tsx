@@ -260,7 +260,7 @@ it("lists 50 notes of a tag and says how many more there are", async () => {
 
   fireEvent.change(input, { target: { value: "tag:work" } });
   await within(palette).findByText(/10 more, keep typing/);
-  expect(within(palette).getByText("10 more results not shown.")).toHaveRole("status");
+  expect(within(palette).getByText(/: 10 more not shown\.$/)).toHaveRole("status");
   expect(within(palette).getAllByRole("option", { name: /note-\d+\.md/ })).toHaveLength(50);
 
   fireEvent.change(input, { target: { value: "tag:workshop" } });
