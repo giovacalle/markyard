@@ -52,8 +52,9 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  vi.useRealTimers();
+  // Before the real timers return, or a spy on the fake ones would bring those back.
   vi.restoreAllMocks();
+  vi.useRealTimers();
   queryClient.clear();
   await clearLocalCache();
 });
@@ -243,6 +244,7 @@ it("keeps a note's last known text while its pending edit cannot be read", async
 
 it("reads again by itself after a failed first read, a few times at most", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const timers = vi.spyOn(globalThis, "setTimeout");
   const getAll = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(() => {
     throw new DOMException("Storage error", "UnknownError");
   });
@@ -252,13 +254,15 @@ it("reads again by itself after a failed first read, a few times at most", async
     [2_000, 2],
     [10_000, 3],
     [60_000, 4],
-    [600_000, 4],
   ]) {
+    // The failed read sets the next timer.
+    await vi.waitFor(() => expect(timers).toHaveBeenCalledWith(expect.any(Function), delay));
     await act(() => vi.advanceTimersByTimeAsync(delay));
     await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(count));
-    // Lets the read fail, which sets the next timer.
-    await act(() => new Promise((resolve) => setImmediate(resolve)));
   }
+  await act(() => new Promise((resolve) => setImmediate(resolve)));
+  await act(() => vi.advanceTimersByTimeAsync(600_000));
+  expect(reads).toHaveBeenCalledTimes(4);
 
   getAll.mockRestore();
   renderHook(() => useVaultDocuments(), { wrapper });
