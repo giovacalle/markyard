@@ -16,6 +16,7 @@ import { updateSettings } from "./settings";
 import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
 import { findNoteHeading, getNoteView } from "./test-editor";
 import { contentResponse, nodesModifiedAt, pressCmdK, startServer } from "./test-app";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -991,15 +992,16 @@ describe("Command Palette (Cmd+K)", () => {
 
     pressCmdK();
     const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.change(within(palette).getByRole("combobox"), { target: { value: "orchid" } });
+    // Past the 220 ms debounce of a Drive search.
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    await settled();
 
-    expect(await within(palette).findByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
+    expect(within(palette).getByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
     expect(within(palette).getByText(/pin the vault offline/i)).toBeInTheDocument();
     expect(within(palette).queryByText(/Searching Drive/i)).toBeNull();
     expect(within(palette).queryByText(/Searching Google Drive/i)).toBeNull();
-
-    // Wait past the 220ms Drive-search debounce to verify /api/search is never called.
-    await new Promise((resolve) => setTimeout(resolve, 300));
     expect(searchCalls).toBe(0);
     expect(within(palette).queryByRole("option", { name: /remote\.md/ })).toBeNull();
   });

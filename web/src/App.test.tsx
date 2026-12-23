@@ -10,6 +10,7 @@ import { writeExpandedFolders } from "./treeExpanded";
 import { approveUserPlugin, getUserPluginCatalog } from "./userPlugins";
 import { findNoteHeading } from "./test-editor";
 import { startServer } from "./test-app";
+import { settled } from "./test-settled";
 
 // App hydrates the query cache from Dexie once on mount. Tests can observe or pause the mount
 // hydration to cover sign-out racing with an in-flight IndexedDB read.
@@ -442,9 +443,7 @@ describe("App", () => {
     await screen.findByText("owner@example.com");
 
     refocus();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    await settled();
 
     expect(calls).toBe(2);
     expect(screen.getByText("owner@example.com")).toBeInTheDocument();

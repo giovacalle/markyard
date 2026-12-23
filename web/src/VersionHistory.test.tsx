@@ -2,7 +2,7 @@ import { undo } from "@codemirror/commands";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { VersionHistoryDialog } from "./components/VersionHistoryDialog";
 import { setNoteLocked } from "./lockedNotes";
@@ -10,10 +10,6 @@ import { findNoteHeading, findNoteText, getNoteView } from "./test-editor";
 import { startServer } from "./test-app";
 
 const server = startServer();
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 const MODIFIED = "2026-11-01T10:00:00.000Z";
 const CURRENT = "# Plan\n\nShip it now.\n";

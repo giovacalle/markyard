@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
-import { afterEach, beforeEach } from "vite-plus/test";
+import { afterEach, beforeEach, vi } from "vite-plus/test";
 import { resetCustomCssForTests } from "./customCss";
 import { resetUserPluginsForTests } from "./userPlugins";
 import { resetLocalCacheForTests } from "./localCache";
@@ -113,14 +113,12 @@ beforeEach(() => {
   }
 });
 
-// Taken here because a test can leave fake timers installed.
-const realSetTimeout = globalThis.setTimeout;
-
 afterEach(async () => {
+  vi.useRealTimers();
   cleanup();
   // Lets the zero-delay timers of this test run before the next one starts: after a drop, for
   // example, the Kanban board swallows clicks until such a timer fires.
-  await new Promise((resolve) => realSetTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
   resetCustomCssForTests();
   resetUserPluginsForTests();
   localStorage.clear();

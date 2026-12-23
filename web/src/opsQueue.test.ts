@@ -52,6 +52,7 @@ import { readTemplates } from "./vaultDocuments";
 import { VaultSync } from "./vaultSync";
 import { deferred, startServer } from "./test-app";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -3322,7 +3323,7 @@ describe("S3 one tab per op (#145)", () => {
 
       // Start h2 draining the same IndexedDB while h1 hangs.
       const h2Flush = h2.opsQueue.flushAll({ force: true });
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
 
       // h2 must have sent 0 PATCH while h1 hangs.
       expect(patchCursors).toEqual([null, "c0"]);
@@ -3332,7 +3333,7 @@ describe("S3 one tab per op (#145)", () => {
       releaseBatch.resolve();
       expect(patchCursors).toEqual([null, "c0"]);
       await vaultIndexReached.promise;
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
       expect(locks.isHeld(lockName)).toBe(true);
       expect(patchCursors).toEqual([null, "c0"]);
 
@@ -3577,7 +3578,7 @@ describe("S3 ghost-claim release (#145)", () => {
 
       setOnline(false);
       await h1.opsQueue.discardOp(opId);
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
 
       expect(events.length).toBe(before);
       expect(await readClaimReleases()).toMatchObject([
@@ -3683,7 +3684,7 @@ describe("S3 ghost-claim release (#145)", () => {
       const [op] = await readAllPendingOps();
       await h.opsQueue.discardOp(op!.opId);
       await vi.waitFor(() => expect(releaseAttempts).toBe(1));
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
       expect(await readClaimReleases()).toHaveLength(1);
       const before = events.length;
 
@@ -3740,7 +3741,7 @@ describe("S3 ghost-claim release (#145)", () => {
       const [op] = await readAllPendingOps();
       await h.opsQueue.discardOp(op!.opId);
       await vi.waitFor(() => expect(releaseAttempts).toBe(1));
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
       expect(await readClaimReleases()).toHaveLength(1);
       const before = events.length;
 
@@ -3777,7 +3778,7 @@ describe("S3 ghost-claim release (#145)", () => {
       const flush = h.opsQueue.flushAll({ force: true });
       await planReached.promise;
       await h.opsQueue.discardOp(opId);
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
       expect(events.filter((e) => e.kind === "release")).toEqual([]);
       expect(await readClaimReleases()).toHaveLength(1);
 
@@ -3815,12 +3816,12 @@ describe("S3 ghost-claim release (#145)", () => {
       const flush1 = h1.opsQueue.flushAll({ force: true });
       await planReached.promise;
       await h1.opsQueue.discardOp(opId);
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
       expect(await readClaimReleases()).toHaveLength(1);
 
       // h2 reads the release list, then blocks on h1's op lock.
       const flush2 = h2.opsQueue.flushAll({ force: true });
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
       expect(locks.isHeld(`markyard-op:${opId}`)).toBe(true);
 
       // h1's plan obtains a cursor, so h1 drops the release before h2 gets the lock.
@@ -3857,7 +3858,7 @@ describe("S3 ghost-claim release (#145)", () => {
       const flush = h.opsQueue.flushAll({ force: true });
       await planReached.promise;
       await h.opsQueue.discardOp(opId);
-      await new Promise((r) => setTimeout(r, 25));
+      await settled();
       expect(events.filter((e) => e.kind === "release")).toEqual([]);
 
       releasePlan.resolve();

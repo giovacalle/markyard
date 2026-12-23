@@ -173,7 +173,6 @@ function codeBlock(container: ParentNode, language: string): Element | null {
 const originalInnerHeight = window.innerHeight;
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
   document.documentElement.style.removeProperty("--markyard-accent");
   document.documentElement.style.removeProperty("--ui-primary");

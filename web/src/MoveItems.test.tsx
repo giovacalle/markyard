@@ -26,6 +26,7 @@ import { SyncQueue, SyncQueueContext } from "./syncQueue";
 import { findNoteImage } from "./test-editor";
 import { MODIFIED, node, startServer } from "./test-app";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -280,9 +281,7 @@ describe("moving notes and folders", () => {
     fireEvent.drop(row("Sub"), { dataTransfer: transfer });
     fireEvent.dragEnd(row("Projects"));
 
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settled();
     expect(patches).toEqual([]);
   });
 
@@ -691,9 +690,7 @@ describe("moving notes and folders", () => {
     fireEvent.keyDown(renameInput, { key: "Enter" });
 
     await screen.findAllByText("renamed.md");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
+    await settled();
     expect(puts).toEqual([]);
   });
 
@@ -935,9 +932,7 @@ describe("moving notes and folders", () => {
         },
       ]),
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    });
+    await settled();
     expect(puts).toHaveLength(1);
   });
 
@@ -1070,9 +1065,7 @@ describe("moving notes and folders", () => {
       act(() => {
         showMoveQueued(opsQueue, undefined, "a.md", "Notes");
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      });
+      await settled();
       expect(screen.queryByText(/will move/)).not.toBeInTheDocument();
     } finally {
       opsQueue.dispose();

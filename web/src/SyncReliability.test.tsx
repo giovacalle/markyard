@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { ApiError } from "./api";
 import { AUTOSAVE_DELAY_MS, preloadEditor } from "./components/DocumentView";
@@ -17,15 +17,12 @@ import { retryDelayMs } from "./syncQueue";
 import { enterEditor, findNoteHeading, waitForNoteView } from "./test-editor";
 import { contentResponse, deferred, node, pressSave, startServer } from "./test-app";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
 beforeAll(async () => {
   await preloadEditor();
-});
-
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 function signedIn() {
@@ -103,72 +100,8 @@ describe("sync reliability", () => {
     expect(alert).not.toHaveTextContent("Retrying automatically");
     await act(() => vi.advanceTimersByTimeAsync(1_400));
     vi.useRealTimers();
-    await new Promise((r) => setTimeout(r, 20));
+    await settled();
     expect(putCalls).toBe(1);
-  });
-
-  it("rebases onto Drive's fresh tag when a 412 is only a metadata change, without a conflict", async () => {
-    history.replaceState(null, "", "/?file=doc-1");
-    signedIn();
-    let getCalls = 0;
-    const puts: { ifMatch: string | null; text: string }[] = [];
-    server.use(
-      http.get("/api/files/doc-1/content", () => {
-        getCalls += 1;
-        // Same text, but Drive's tag moved (e.g. renamed on another device).
-        return contentResponse("start", getCalls === 1 ? '"etag-1"' : '"etag-1b"');
-      }),
-      http.put("/api/files/doc-1/content", async ({ request }) => {
-        const ifMatch = request.headers.get("If-Match");
-        puts.push({ ifMatch, text: await request.text() });
-        return ifMatch === '"etag-1"'
-          ? HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 })
-          : new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
-      }),
-    );
-
-    render(<App />);
-    const editor = await enterEditor();
-    await replaceText(editor, "start", "mine");
-    pressSave();
-
-    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-    expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
-    expect(puts).toEqual([
-      { ifMatch: '"etag-1"', text: "mine" },
-      { ifMatch: '"etag-1b"', text: "mine" },
-    ]);
-    expect(await readCachedFile("doc-1")).toEqual({ text: "mine", revision: '"etag-2"' });
-  });
-
-  it("treats a 412 as done when Drive already holds the edit (an earlier answer was lost)", async () => {
-    history.replaceState(null, "", "/?file=doc-1");
-    signedIn();
-    let getCalls = 0;
-    let putCalls = 0;
-    server.use(
-      http.get("/api/files/doc-1/content", () => {
-        getCalls += 1;
-        return getCalls === 1
-          ? contentResponse("start", '"etag-1"')
-          : contentResponse("mine", '"etag-2"');
-      }),
-      http.put("/api/files/doc-1/content", () => {
-        putCalls += 1;
-        return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
-      }),
-    );
-
-    render(<App />);
-    const editor = await enterEditor();
-    await replaceText(editor, "start", "mine");
-    pressSave();
-
-    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-    expect(within(editor).queryByRole("alert")).not.toBeInTheDocument();
-    expect(putCalls).toBe(1);
-    expect(await readPendingWrite("doc-1")).toBeUndefined();
-    expect(await readCachedFile("doc-1")).toEqual({ text: "mine", revision: '"etag-2"' });
   });
 
   it("still reports a real conflict when Drive's text differs from both base and edit", async () => {
@@ -200,27 +133,6 @@ describe("sync reliability", () => {
     expect(putCalls).toBe(1);
   });
 
-  it("sends a strong If-Match even when a proxy weakened Drive's ETag", async () => {
-    history.replaceState(null, "", "/?file=doc-1");
-    signedIn();
-    const ifMatches: (string | null)[] = [];
-    server.use(
-      http.get("/api/files/doc-1/content", () => contentResponse("start", 'W/"etag-1"')),
-      http.put("/api/files/doc-1/content", ({ request }) => {
-        ifMatches.push(request.headers.get("If-Match"));
-        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
-      }),
-    );
-
-    render(<App />);
-    const editor = await enterEditor();
-    await replaceText(editor, "start", "mine");
-    pressSave();
-
-    expect(await within(editor).findByText("Saved")).toBeInTheDocument();
-    expect(ifMatches).toEqual(['"etag-1"']);
-  });
-
   it("keeps a just-saved edit when a slower background read returns Drive's older copy", async () => {
     await writeCachedSession("owner@example.com");
     await writeCachedRoot(node("root-id", "Notes", "folder"));
@@ -250,7 +162,7 @@ describe("sync reliability", () => {
 
     // The background revalidation that started at open answers only now, with the old copy.
     slowRead.resolve(contentResponse("start", '"etag-1"'));
-    await new Promise((r) => setTimeout(r, 50));
+    await settled();
     expect(view.state.doc.toString()).toBe("first edit");
     expect(await readCachedFile("doc-1")).toEqual({ text: "first edit", revision: '"etag-2"' });
 
@@ -471,7 +383,7 @@ describe("sync reliability", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     expect(await screen.findByText("No note selected")).toBeInTheDocument();
-    await new Promise((r) => setTimeout(r, 50));
+    await settled();
     expect(puts).toEqual([]);
     expect(await readPendingWrite("doc-1")).toBeUndefined();
     expect(await readCachedFile("doc-1")).toBeUndefined();

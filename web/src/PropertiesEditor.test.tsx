@@ -1,13 +1,14 @@
 import { ensureSyntaxTree } from "@codemirror/language";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { App } from "./App";
 import { LIVE_DRAFT_DEBOUNCE_MS } from "./components/Editor";
 import { writeCachedFile } from "./localCache";
 import { setNoteLocked } from "./lockedNotes";
 import { findNoteHeading, findNoteView, getNoteView, waitForNoteView } from "./test-editor";
 import { contentResponse, nodesModifiedAt, pressSave, startServer } from "./test-app";
+import { settled } from "./test-settled";
 
 const vaultReads = vi.hoisted(() => vi.fn());
 vi.mock("./localCache", async (importOriginal) => {
@@ -26,10 +27,6 @@ vi.mock("./localCache", async (importOriginal) => {
 });
 
 const server = startServer();
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 const node = nodesModifiedAt("2026-11-23T12:00:00.000Z");
 
@@ -115,9 +112,7 @@ describe("Direction A frontmatter editing (PropertiesEditor + DocumentView)", ()
     // Enter Edit mode.
     fireEvent.click(within(preview).getByTestId("editor-canvas"));
     const editor = await screen.findByRole("region", { name: "Editor" });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
+    await settled();
 
     // Zero duplicate `<details aria-label="Properties">` in Edit mode.
     expect(editor.querySelector("details[aria-label='Properties']")).toBeNull();

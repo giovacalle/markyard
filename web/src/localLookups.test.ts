@@ -12,7 +12,6 @@ beforeEach(() => writeCachedSession("owner@example.com"));
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
 /** Every IndexedDB call that hands back whole rows, other than a read of one row by its key. */

@@ -22,6 +22,7 @@ import { updateSettings } from "./settings";
 import { enterEditor, findNoteHeading, findNoteText, waitForNoteView } from "./test-editor";
 import { contentResponse, nodesModifiedAt, pressCmdK, pressSave, startServer } from "./test-app";
 import { changeConnection } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -444,9 +445,7 @@ describe("local-first structural vault operations (App integration)", () => {
       }),
     );
     changeConnection(true);
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 50));
-    });
+    await settled();
     expect(mutations).toHaveLength(0);
   });
 
@@ -911,9 +910,7 @@ describe("local-first structural vault operations (App integration)", () => {
 
     // Triggering an online event while the session is still 401 must not flush queued mutations.
     changeConnection(true);
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    await settled();
     expect(folderPostCalls).toBe(0);
 
     // db.ops was NOT wiped by the 401!
@@ -1041,9 +1038,7 @@ describe("local-first structural vault operations (App integration)", () => {
     expect(await screen.findByText("bob@example.com")).toBeInTheDocument();
 
     // Wait a tick so any in-flight mount hydration would have settled if unguarded.
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    await settled();
 
     // Account B sees no leftover Account A folders/notes and 0 pending ops/outbox items.
     expect(screen.queryByText("alice-secret.md")).not.toBeInTheDocument();

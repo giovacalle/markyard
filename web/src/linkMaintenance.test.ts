@@ -20,6 +20,7 @@ import { SyncQueue } from "./syncQueue";
 import { VAULT_INDEX_KEY } from "./treeCache";
 import { contentResponse, startServer } from "./test-app";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -277,7 +278,7 @@ describe("linkMaintenance", () => {
     // Put n-pending into pending state offline, then go back online.
     setOnline(false);
     syncQueue.enqueueSave("n-pending", "unsaved", '"e0"', "orig");
-    await new Promise((r) => setTimeout(r, 10));
+    await settled();
     setOnline(true);
 
     const unregisterOpen = registerOpenDocument("n-open", {

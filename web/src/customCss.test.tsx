@@ -45,6 +45,7 @@ import { readFolderNotes } from "./vaultDocuments";
 import { MODIFIED, contentResponse, node, pressSave, startServer } from "./test-app";
 import { waitForNoteView } from "./test-editor";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -424,9 +425,7 @@ describe("custom CSS cache generation fencing", () => {
     await contentStarted;
     await clearLocalCache();
     releaseContent();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    await settled();
 
     expect(await readCachedCustomCss()).toBeUndefined();
   });
@@ -521,9 +520,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     );
 
     render(<App />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await settled();
 
     expect(sheetCssText()).toContain("rgb(10, 20, 30)");
     expect(await readCachedCustomCss()).toMatchObject({ css: bootCss, updatedAt: 1234 });
@@ -551,9 +548,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /_styles/ });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await settled();
 
     expect(sheetCssText()).toContain("rgb(11, 22, 33)");
     expect(await readCachedCustomCss()).toMatchObject({ css: bootCss, updatedAt: 4321 });
@@ -581,9 +576,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
 
     render(<App />);
     await screen.findByRole("treeitem", { name: /_styles/ });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await settled();
 
     expect(sheetCssText()).toContain("rgb(44, 55, 66)");
     expect(await readCachedCustomCss()).toMatchObject({ css: bootCss, updatedAt: 5678 });
@@ -671,9 +664,7 @@ describe("custom CSS live loading, updates, offline safety and vault switches", 
     await vi.waitFor(() => {
       expect(poll).toBeGreaterThanOrEqual(1);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
+    await settled();
     expect(lookRequests).toBe(0);
     expect(otherRequests).toBe(0);
 
@@ -1040,9 +1031,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
     await vi.waitFor(() => {
       expect(poll).toBeGreaterThanOrEqual(1);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
+    await settled();
     expect(lookRequests).toBe(0);
 
     queuedChanges = [
@@ -1480,8 +1469,10 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       }),
     );
 
+    const GC_MS = 60_000;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 25 } },
+      defaultOptions: { queries: { retry: false, gcTime: GC_MS } },
     });
     const rootNode = node("root-id", "Notes", "folder");
     queryClient.setQueryData(["root"], rootNode);
@@ -1520,9 +1511,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       await driveChanges.poll();
 
       // Wait past TanStack Query gcTime so unpinned inactive listings would be collected.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await act(() => vi.advanceTimersByTimeAsync(GC_MS));
 
       // 1. Remote edit to look.md inside collapsed Meta/Styles still updates CSS.
       lookCss = "```css\n.gc-v2 { color: rgb(20, 30, 40); }\n```";
@@ -1542,9 +1531,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       });
 
       // Wait past gcTime again before renaming Styles under collapsed Meta.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await act(() => vi.advanceTimersByTimeAsync(GC_MS));
 
       // 2. Remote rename Styles -> OldStyles under collapsed Meta clears CSS.
       metaChildren = [node("styles-dir", "OldStyles", "folder", "2026-11-20T14:00:00.000Z")];
@@ -1564,9 +1551,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       expect(getCustomCssStatusText()).toBe("Meta/Styles does not exist");
 
       // Wait past gcTime again while Styles is missing; ancestor Meta must remain pinned.
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await act(() => vi.advanceTimersByTimeAsync(GC_MS));
 
       // 3. Remote creation of Styles under collapsed Meta restores CSS.
       metaChildren = [
@@ -1595,9 +1580,7 @@ describe("nested Styles folder paths and live path-watching sync", () => {
     }
 
     // After unmount, pinned observers are released so listings can be garbage-collected.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await act(() => vi.advanceTimersByTimeAsync(GC_MS));
     expect(queryClient.getQueryData(childrenKey("meta-dir"))).toBeUndefined();
     expect(queryClient.getQueryData(childrenKey("styles-2"))).toBeUndefined();
   });
@@ -1673,16 +1656,12 @@ describe("nested Styles folder paths and live path-watching sync", () => {
       await vi.waitFor(() => {
         expect(releaseSecondMetaFetch).not.toBeNull();
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       expect(metaFetches).toBe(2);
 
       releaseSecondMetaFetch!();
       await invalidatePromise;
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       expect(metaFetches).toBe(2);
     } finally {
       unmount();
@@ -1773,9 +1752,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
     // The tree mounts on the stale listing mid-fetch.
     const tree = subscribeTree(queryClient);
     try {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       held.release();
 
       await vi.waitFor(() => {
@@ -1803,9 +1780,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
     });
     const tree = subscribeTree(queryClient);
     try {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      });
+      await settled();
       // Custom CSS aborts its recompute (e.g. unmount) while the tree waits on the same listing.
       unmount();
       held.release();
@@ -1857,9 +1832,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
       await vi.waitFor(() => {
         expect(contentFetches).toBe(2);
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await settled();
       expect(contentFetches).toBe(2);
       expect(held.count).toBe(1);
     } finally {
@@ -1927,9 +1900,7 @@ describe("stale vault root listing on a cold start (#92)", () => {
       await vi.waitFor(() => {
         expect(contentFetches).toBe(1);
       });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 80));
-      });
+      await settled();
       expect(held.count).toBe(1);
       expect(contentFetches).toBe(1);
       expect(queryClient.getQueryData<DriveNode[]>(childrenKey("root-id"))).toHaveLength(2);

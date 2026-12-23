@@ -28,6 +28,7 @@ import {
 } from "./vaultFolders";
 import { nodesModifiedAt, startServer } from "./test-app";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -445,7 +446,7 @@ describe("loadFolderChildren", () => {
 
     release!();
     await loading;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     expect(await readAllCachedFolders()).toEqual([]);
   });
 
@@ -475,7 +476,7 @@ describe("loadFolderChildren", () => {
     await vi.waitFor(() => {
       expect(client.getQueryState(childrenKey(ROOT.id))?.fetchStatus).toBe("idle");
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     expect(await readAllCachedFolders()).toEqual([]);
   });
 });

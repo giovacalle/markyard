@@ -17,6 +17,7 @@ import { findNoteHeading } from "./test-editor";
 import { renderNote } from "./test-note";
 import { MODIFIED, contentResponse, node, pressCmdK, startServer } from "./test-app";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 let linkPreviewRequests = 0;
@@ -552,7 +553,7 @@ describe("Settings dialog", () => {
     // Reloaded from Drive (not the cleared cache), and listed exactly once.
     expect(await screen.findByRole("treeitem", { name: /a\.md/ })).toBeInTheDocument();
     await vi.waitFor(() => expect(listings).toBeGreaterThanOrEqual(2));
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await settled();
     expect(listings).toBe(2);
   });
 
@@ -825,9 +826,11 @@ describe("link previews setting", () => {
     const link = note.getByRole("link", { name: "the post" });
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.mouseEnter(link);
     fireEvent.focus(link);
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    await settled();
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(note.getByRole("link", { name: "https://example.com/bare" })).toBeInTheDocument();
     expect(note.queryByTestId("link-bookmark")).toBeNull();

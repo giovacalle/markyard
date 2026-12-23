@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { useState } from "react";
 import { App } from "./App";
 import { Editor } from "./components/Editor";
@@ -8,10 +8,6 @@ import { DescriptionTooltip } from "./components/IconTooltip";
 import { nodesModifiedAt, startServer } from "./test-app";
 
 const server = startServer();
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 const node = nodesModifiedAt("2026-11-01T10:00:00.000Z");
 const LONG_NAME = "A very long meeting note title that the sidebar cuts off.md";

@@ -24,7 +24,6 @@ import { MODIFIED, node, startServer } from "./test-app";
 const server = startServer();
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
   clearSelfWrites();
 });

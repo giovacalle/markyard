@@ -30,6 +30,7 @@ import {
   waitForNoteView,
 } from "./test-editor";
 import { MODIFIED, node, startServer } from "./test-app";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -312,9 +313,7 @@ describe("local IndexedDB read cache (Dexie)", () => {
     childrenGate.release(() =>
       HttpResponse.json({ nodes: [node("secret-id", "secret.md", "markdown")] }),
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
+    await settled();
     expect(await readAllCachedFolders()).toEqual([]);
   });
 

@@ -13,6 +13,7 @@ import {
 import { getSettings, updateSettings } from "./settings";
 import { nodesModifiedAt, startServer } from "./test-app";
 import { changeConnection } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -679,7 +680,7 @@ describe("moving attachments when the Attachments path changes", () => {
     // The Escape above already closed Settings, with the move still being checked.
     release();
     await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await settled();
     expect(screen.queryByRole("alertdialog", { name: "Move attachments?" })).toBeNull();
     expect(getSettings().attachmentsFolder).toBe("_attachments");
   });

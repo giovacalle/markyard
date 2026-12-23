@@ -54,7 +54,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
   fetchSpy.mockClear();
   puts.length = 0;
 });

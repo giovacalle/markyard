@@ -357,10 +357,6 @@ describe("VaultSync", () => {
       await expect.poll(() => sync.getSnapshot().running).toBe(false);
     }
 
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
     it("runs one pass per sign-in, then only after the interval", async () => {
       const calls = countIndexRequests();
       const sync = pinnedSync();

@@ -1,7 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
 import { readPendingWrite } from "./localCache";
 import { type PkmApi, PkmContext } from "./pkm";
@@ -21,10 +21,6 @@ vi.mock("./vaultDocuments", async (importOriginal) => {
       return actual.buildVaultDocuments(...args);
     },
   };
-});
-
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 interface FixtureNote {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { App } from "./App";
 import { VAULT_PIN_STORAGE_KEY } from "./vaultSync";
 import { nodesModifiedAt, startServer } from "./test-app";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -62,15 +63,11 @@ function vault(options: { snapshot?: boolean; truncated?: boolean } = {}) {
   return { listed, polls };
 }
 
-async function settle() {
-  await act(() => new Promise((resolve) => setTimeout(resolve, 150)));
-}
-
 async function openWithWorkExpanded(polls: { count: number }) {
   render(<App />);
   fireEvent.click(await screen.findByRole("treeitem", { name: /Work/ }));
   await screen.findByRole("treeitem", { name: /a\.md/ });
-  await settle();
+  await settled();
   return polls.count;
 }
 
@@ -79,7 +76,7 @@ async function returnToApp() {
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
     window.dispatchEvent(new Event("focus"));
   });
-  await settle();
+  await settled();
 }
 
 describe("returning to the app (#228)", () => {

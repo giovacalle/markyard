@@ -3,6 +3,7 @@ import { HttpResponse, type RequestHandler } from "msw";
 import { setupServer, type SetupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll } from "vite-plus/test";
 import type { DriveNode, NodeKind } from "./api";
+import { watchRequests } from "./test-settled";
 
 /**
  * Starts a mock API for the test file that calls this at its top level. `handlers` answer in every
@@ -10,6 +11,7 @@ import type { DriveNode, NodeKind } from "./api";
  */
 export function startServer(...handlers: RequestHandler[]): SetupServer {
   const server = setupServer(...handlers);
+  watchRequests(server);
   beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());

@@ -30,6 +30,7 @@ import {
 } from "./userPlugins";
 import { contentResponse, node, startServer } from "./test-app";
 import { setOnline } from "./test-online";
+import { settled } from "./test-settled";
 
 const server = startServer();
 
@@ -232,7 +233,7 @@ describe("userPlugins sync and pruning", () => {
       client.setQueryData(childrenKey("plugins-dir"), [node("p-uncached", "other.md", "markdown")]);
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await settled();
     expect(getSettings().approvedPlugins).toEqual([hashV1]);
   });
 
