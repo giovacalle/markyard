@@ -10,9 +10,11 @@ import {
   CACHE_STALE_TIMESTAMP,
   clearLocalCache,
   clearVaultCache,
+  deletePendingOp,
   enqueueOrCoalesceOp,
   hasPersistedPendingWork,
   hydrateQueryClient,
+  putPendingOp,
   readAllCachedFolders,
   readAllPendingOps,
   readCachedFile,
@@ -442,6 +444,935 @@ describe("OpsQueue coalescing & simplification rules", () => {
     });
     expect(requests).toEqual(["POST:Initial.md", "PATCH:AfterInFlight.md"]);
     expect(findNode(queryClient, "real-99")?.name).toBe("AfterInFlight.md");
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+});
+
+describe("folder deletes wait for moves out of the folder", () => {
+  /** Drive holds `f-1` in `dir-x`; records the deletes sent, and answers moves from `moveStatus`. */
+  function serveMoveOut(moveStatus: () => number) {
+    const deleted: string[] = [];
+    server.use(
+      http.patch("/api/files/:id", ({ params }) => {
+        const status = moveStatus();
+        return status === 200
+          ? HttpResponse.json(makeNode(String(params.id), "Keep.md", "markdown"), {
+              headers: { ETag: '"e2"' },
+            })
+          : HttpResponse.json({ code: "failed", message: "Move failed" }, { status });
+      }),
+      http.delete("/api/folders/:id", ({ params }) => {
+        deleted.push(String(params.id));
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    return deleted;
+  }
+
+  async function seedTree(queryClient: QueryClient) {
+    const listings: [string, DriveNode[]][] = [
+      ["root", [makeNode("dir-p", "Parent", "folder"), makeNode("dir-y", "Kept", "folder")]],
+      ["dir-p", [makeNode("dir-x", "Doomed", "folder")]],
+      ["dir-x", [makeNode("f-1", "Keep.md", "markdown")]],
+      ["dir-y", []],
+    ];
+    for (const [id, nodes] of listings) {
+      queryClient.setQueryData(childrenKey(id), nodes);
+      await writeCachedFolder(id, nodes);
+    }
+  }
+
+  it.each([500, 429, 409])(
+    "keeps a queued folder delete back while the move out of it fails with %i",
+    async (status) => {
+      setOnline(false);
+      const { queryClient, syncQueue, opsQueue } = makeHarness();
+      await seedTree(queryClient);
+      let moveStatus = status;
+      const deleted = serveMoveOut(() => moveStatus);
+
+      await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+      await opsQueue.deleteFolder("dir-x", "dir-p");
+
+      setOnline(true);
+      await opsQueue.flushAll();
+      expect(deleted).toEqual([]);
+      expect((await readAllPendingOps()).map((o) => o.kind)).toEqual([
+        "move_file",
+        "delete_folder",
+      ]);
+
+      // Once the move lands, the same pass sends the delete.
+      moveStatus = 200;
+      await opsQueue.flushAll({ force: true });
+      expect(deleted).toEqual(["dir-x"]);
+      expect(await readAllPendingOps()).toEqual([]);
+
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  );
+
+  it("keeps back the delete of an ancestor of the folder being moved out of", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const deleted = serveMoveOut(() => 500);
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    // Deleting dir-x first detaches it from dir-p locally, but Drive still holds it (and f-1) there.
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.deleteFolder("dir-p", "root");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(deleted).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("queues an online folder delete behind a pending move to an unrelated folder", async () => {
+    setOnline(true);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const deleted = serveMoveOut(() => 500);
+
+    expect((await opsQueue.moveFile("f-1", "dir-y", "dir-x")).status).toBe("queued");
+    expect((await opsQueue.deleteFolder("dir-x", "dir-p")).status).toBe("queued");
+    await opsQueue.flushAll();
+    expect(deleted).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("queues an online delete of an ancestor behind a pending move", async () => {
+    setOnline(true);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const deleted = serveMoveOut(() => 500);
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    expect((await opsQueue.deleteFolder("dir-p", "root")).status).toBe("queued");
+    await opsQueue.flushAll();
+    expect(deleted).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("still waits when the move is retargeted to a folder created after the delete", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const calls: string[] = [];
+    server.use(
+      http.post("/api/folders/root/folders", () => {
+        calls.push("create");
+        return HttpResponse.json(makeNode("dir-new", "New", "folder"), { status: 201 });
+      }),
+      http.patch("/api/files/f-1", () => {
+        calls.push("move");
+        return HttpResponse.json(makeNode("f-1", "Keep.md", "markdown"), {
+          headers: { ETag: '"e2"' },
+        });
+      }),
+      http.delete("/api/folders/dir-x", () => {
+        calls.push("delete");
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    const created = await opsQueue.createFolder({ parentId: "root", name: "New" });
+    await opsQueue.moveFile("f-1", created.node.id, "dir-y");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    // The first move goes out on its own: the new folder may reuse the deleted one's name.
+    expect(calls).toEqual(["move", "delete", "create", "move"]);
+    expect(await readAllPendingOps()).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("brings the folder back when the move out of it is discarded", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const deleted = serveMoveOut(() => 409);
+
+    const move = await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    setOnline(true);
+    await opsQueue.flushAll();
+
+    await opsQueue.discardOp(move.opId!);
+    await opsQueue.flushAll();
+    expect(deleted).toEqual([]);
+    expect(await readAllPendingOps()).toEqual([]);
+    const names = (id: string) =>
+      queryClient.getQueryData<DriveNode[]>(childrenKey(id))?.map((n) => n.name);
+    expect(names("dir-p")).toEqual(["Doomed"]);
+    expect(names("dir-x")).toEqual(["Keep.md"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("brings the folder back when the new folder the note was moved to is discarded", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const deleted = serveMoveOut(() => 200);
+
+    const created = await opsQueue.createFolder({ parentId: "root", name: "New" });
+    await opsQueue.moveFile("f-1", created.node.id, "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.discardOp(created.opId!);
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(deleted).toEqual([]);
+    expect(await readAllPendingOps()).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("holds back a delete queued by a version that did not record what it waits for", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const deleted = serveMoveOut(() => 500);
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    const recorded = (await readAllPendingOps()).find((o) => o.kind === "delete_folder");
+    expect(recorded).toHaveProperty("waitsForOpIds");
+    await deletePendingOp(recorded!.opId);
+    const {
+      seq: _seq,
+      waitsForOpIds: _waits,
+      ...older
+    } = recorded as PendingOp & { waitsForOpIds?: string[] };
+    await putPendingOp(older as PendingOp);
+    expect((await readAllPendingOps()).map((o) => o.kind)).toEqual(["move_file", "delete_folder"]);
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(deleted).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it.each(["note", "folder it was moved to"])(
+    "keeps the moved note when the delete queued after its move is discarded (%s)",
+    async (what) => {
+      setOnline(false);
+      const { queryClient, syncQueue, opsQueue } = makeHarness();
+      await seedTree(queryClient);
+      const sent: string[] = [];
+      server.use(
+        http.patch("/api/files/:id", async ({ request, params }) => {
+          const { parentId } = (await request.json()) as { parentId: string };
+          sent.push(`move ${String(params.id)} to ${parentId}`);
+          return HttpResponse.json(makeNode("f-1", "Keep.md", "markdown"), {
+            headers: { ETag: '"e2"' },
+          });
+        }),
+        http.delete("/api/:type/:id", ({ params }) => {
+          sent.push(`delete ${String(params.id)}`);
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+
+      await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+      await opsQueue.deleteFolder("dir-x", "dir-p");
+      await (what === "note"
+        ? opsQueue.deleteFile("f-1", "dir-y")
+        : opsQueue.deleteFolder("dir-y", "root"));
+      const lastDelete = (await readAllPendingOps()).find(
+        (o) => o.targetId !== "dir-x" && o.kind.startsWith("delete_"),
+      );
+      await opsQueue.discardOp(lastDelete!.opId);
+
+      setOnline(true);
+      await opsQueue.flushAll();
+      expect(sent).toEqual(["move f-1 to dir-y", "delete dir-x"]);
+      expect(await readAllPendingOps()).toEqual([]);
+
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  );
+
+  it("queues a delete behind a move that another tab queued", async () => {
+    setOnline(true);
+    const tabA = makeHarness();
+    const tabB = makeHarness();
+    await seedTree(tabA.queryClient);
+    await seedTree(tabB.queryClient);
+    await tabB.opsQueue.hydrate();
+    const deleted = serveMoveOut(() => 500);
+
+    await tabA.opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    expect((await tabB.opsQueue.deleteFolder("dir-x", "dir-p")).status).toBe("queued");
+    await tabB.opsQueue.flushAll();
+    expect(deleted).toEqual([]);
+
+    for (const tab of [tabA, tabB]) {
+      tab.opsQueue.dispose();
+      tab.syncQueue.dispose();
+    }
+  });
+
+  /** Drive with `dir-x` ("Doomed") in `dir-p`: a name stays taken until its folder is deleted. */
+  function serveDrive(options: { move?: () => number; remove?: () => number }) {
+    const calls: string[] = [];
+    let taken = true;
+    server.use(
+      http.get("/api/folders/dir-p/children", () =>
+        HttpResponse.json({ nodes: taken ? [makeNode("dir-x", "Doomed", "folder")] : [] }),
+      ),
+      http.post("/api/folders/dir-p/folders", () => {
+        if (taken) {
+          return HttpResponse.json({ code: "exists", message: "Taken" }, { status: 409 });
+        }
+        calls.push("create folder");
+        return HttpResponse.json(makeNode("dir-new", "Doomed", "folder"), { status: 201 });
+      }),
+      http.post("/api/folders/:id/files", ({ params }) => {
+        calls.push(`create note in ${String(params.id)}`);
+        return HttpResponse.json(makeNode("f-new", "Today.md", "markdown"), {
+          status: 201,
+          headers: { ETag: '"n1"' },
+        });
+      }),
+      http.patch("/api/files/f-1", async ({ request }) => {
+        const status = options.move?.() ?? 200;
+        if (status !== 200) {
+          return HttpResponse.json({ code: "failed", message: "Move failed" }, { status });
+        }
+        calls.push(`move ${await request.text()}`);
+        return HttpResponse.json(makeNode("f-1", "Keep.md", "markdown"), {
+          headers: { ETag: '"e2"' },
+        });
+      }),
+      http.delete("/api/folders/dir-x", () => {
+        const status = options.remove?.() ?? 204;
+        if (status !== 204) {
+          return HttpResponse.json({ code: "failed", message: "Delete failed" }, { status });
+        }
+        taken = false;
+        calls.push("delete");
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    return calls;
+  }
+
+  it.each(["move out of it", "delete itself"])(
+    "makes a new folder of the same name wait for the old one while the %s fails",
+    async (failing) => {
+      setOnline(false);
+      const { queryClient, syncQueue, opsQueue } = makeHarness();
+      await seedTree(queryClient);
+      let status = 500;
+      const calls = serveDrive(
+        failing === "delete itself"
+          ? { remove: () => (status === 500 ? 500 : 204) }
+          : { move: () => status },
+      );
+
+      if (failing !== "delete itself") {
+        await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+      }
+      await opsQueue.deleteFolder("dir-x", "dir-p");
+      const again = await opsQueue.createFolder({
+        parentId: "dir-p",
+        name: "doomed",
+        adoptExistingOnConflict: true,
+      });
+      await opsQueue.createFile({ parentId: again.node.id, name: "Today.md" });
+
+      setOnline(true);
+      await opsQueue.flushAll();
+      expect(calls).toEqual([]);
+
+      status = 200;
+      await opsQueue.flushAll({ force: true });
+      expect(calls.slice(-3)).toEqual(["delete", "create folder", "create note in dir-new"]);
+      expect(await readAllPendingOps()).toEqual([]);
+
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  );
+
+  it("queues a folder created online under the name of one still being deleted", async () => {
+    setOnline(true);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const calls = serveDrive({ move: () => 500 });
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.flushAll();
+    const again = await opsQueue.createFolder({ parentId: "dir-p", name: "Doomed" });
+    expect(again.status).toBe("queued");
+    await opsQueue.flushAll();
+    expect(calls).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("sends a note moved out, then into a new folder of the same name", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const calls = serveDrive({});
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    const again = await opsQueue.createFolder({ parentId: "dir-p", name: "Doomed" });
+    await opsQueue.moveFile("f-1", again.node.id, "dir-y");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(calls).toEqual([
+      expect.stringMatching(/^move .*dir-y/),
+      "delete",
+      "create folder",
+      expect.stringMatching(/^move .*dir-new/),
+    ]);
+    expect(await readAllPendingOps()).toEqual([]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("keeps the note where its later move puts it when the first move is discarded", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const first = await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    const again = await opsQueue.createFolder({ parentId: "root", name: "New" });
+    await opsQueue.moveFile("f-1", again.node.id, "dir-y");
+
+    await opsQueue.discardOp(first.opId!);
+    expect(queryClient.getQueryData<DriveNode[]>(childrenKey(again.node.id))).toMatchObject([
+      { id: "f-1" },
+    ]);
+    // Discarding the later move too puts the note back where it really is.
+    const later = (await readAllPendingOps()).find((o) => o.kind === "move_file");
+    expect(later).toMatchObject({ previousParentId: "dir-x" });
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  /** A Drive that keeps its state, seeded like `seedTree`. A folder delete trashes what it holds. */
+  function serveStatefulDrive() {
+    const items = new Map<string, { name: string; parentId: string; kind: "folder" | "markdown" }>([
+      ["dir-p", { name: "Parent", parentId: "root", kind: "folder" }],
+      ["dir-y", { name: "Kept", parentId: "root", kind: "folder" }],
+      ["dir-x", { name: "Doomed", parentId: "dir-p", kind: "folder" }],
+      ["f-1", { name: "Keep.md", parentId: "dir-x", kind: "markdown" }],
+    ]);
+    const nodeOf = (id: string) => makeNode(id, items.get(id)!.name, items.get(id)!.kind);
+    const childIds = (parentId: string) =>
+      [...items].filter(([, item]) => item.parentId === parentId).map(([id]) => id);
+    const isTaken = (parentId: string, name: string, except?: string) =>
+      childIds(parentId).some((id) => id !== except && items.get(id)!.name === name);
+    const conflict = () => HttpResponse.json({ code: "exists", message: "Taken" }, { status: 409 });
+    const trash = (id: string) => {
+      childIds(id).forEach(trash);
+      items.delete(id);
+    };
+    /** Items whose next change is refused once with a 500. */
+    const failNext = new Set<string>();
+    const failed = () => HttpResponse.json({ code: "failed", message: "Failed" }, { status: 500 });
+    const patch = async ({ request, params }: { request: Request; params: { id?: unknown } }) => {
+      const id = String(params.id);
+      if (failNext.delete(id)) {
+        return failed();
+      }
+      const item = items.get(id);
+      if (item === undefined) {
+        return HttpResponse.json({ code: "not_found", message: "Missing" }, { status: 404 });
+      }
+      const next = { ...item, ...((await request.json()) as { name?: string; parentId?: string }) };
+      if (isTaken(next.parentId, next.name, id)) {
+        return conflict();
+      }
+      items.set(id, next);
+      return HttpResponse.json(nodeOf(id), { headers: { ETag: '"e2"' } });
+    };
+    server.use(
+      http.get("/api/folders/:id/children", ({ params }) =>
+        HttpResponse.json({ nodes: childIds(String(params.id)).map(nodeOf) }),
+      ),
+      http.post("/api/folders/:id/folders", async ({ request, params }) => {
+        const { name } = (await request.json()) as { name: string };
+        const parentId = String(params.id);
+        if (isTaken(parentId, name)) {
+          return conflict();
+        }
+        const id = `new-${items.size}`;
+        items.set(id, { name, parentId, kind: "folder" });
+        return HttpResponse.json(nodeOf(id), { status: 201 });
+      }),
+      http.patch("/api/files/:id", patch),
+      http.patch("/api/folders/:id", patch),
+      http.delete("/api/:type/:id", ({ params }) => {
+        const id = String(params.id);
+        if (failNext.delete(id)) {
+          return failed();
+        }
+        trash(id);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const pathOf = (id: string): string => {
+      const item = items.get(id);
+      return item === undefined ? "" : `${pathOf(item.parentId)}/${item.name}`;
+    };
+    return { items, failNext, paths: () => [...items.keys()].map(pathOf).sort() };
+  }
+
+  it("does not make two folder deletes wait for each other through a reused name", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const other = makeNode("f-2", "Other.md", "markdown");
+    queryClient.setQueryData(childrenKey("dir-y"), [other]);
+    await writeCachedFolder("dir-y", [other]);
+    const drive = serveStatefulDrive();
+    drive.items.set("f-2", { name: "Other.md", parentId: "dir-y", kind: "markdown" });
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    const again = await opsQueue.createFolder({ parentId: "dir-p", name: "Doomed" });
+    await opsQueue.moveFile("f-2", again.node.id, "dir-y");
+    await opsQueue.deleteFolder("dir-y", "root");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toEqual(["/Parent", "/Parent/Doomed", "/Parent/Doomed/Other.md"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("keeps a note moved out of a folder whose own move is discarded after its delete", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+    drive.failNext.add("f-1");
+
+    const moved = await opsQueue.moveFolder("dir-x", "dir-y", "dir-p");
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-y");
+    await opsQueue.discardOp(moved.opId!);
+    await opsQueue.deleteFolder("dir-p", "root");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(drive.paths()).toEqual(["/Kept", "/Parent", "/Parent/Doomed", "/Parent/Doomed/Keep.md"]);
+    await opsQueue.flushAll({ force: true });
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toEqual(["/Kept", "/Kept/Keep.md"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it.each([
+    ["a folder created in it", false],
+    ["a note moved into it", false],
+    ["a note moved into a folder created in it", false],
+    ["a note moved into a folder that then leaves it", true],
+  ])("when Drive refuses %s, the folder delete waits: %s", async (refused, waits) => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const other = makeNode("f-2", "Other.md", "markdown");
+    const sub = makeNode("dir-s", "Sub", "folder");
+    await writeCachedFolder("dir-y", [other]);
+    queryClient.setQueryData(childrenKey("dir-y"), [other]);
+    const drive = serveStatefulDrive();
+    drive.items.set("f-2", { name: "Other.md", parentId: "dir-y", kind: "markdown" });
+
+    if (refused === "a note moved into it") {
+      drive.items.set("f-3", { name: "Other.md", parentId: "dir-x", kind: "markdown" });
+      await opsQueue.moveFile("f-2", "dir-x", "dir-y");
+    } else if (refused === "a note moved into a folder that then leaves it") {
+      const inside = [makeNode("f-1", "Keep.md", "markdown"), sub];
+      await writeCachedFolder("dir-x", inside);
+      queryClient.setQueryData(childrenKey("dir-x"), inside);
+      await writeCachedFolder("dir-s", []);
+      drive.items.set("dir-s", { name: "Sub", parentId: "dir-x", kind: "folder" });
+      drive.items.set("f-3", { name: "Keep.md", parentId: "dir-s", kind: "markdown" });
+      await opsQueue.moveFile("f-1", "dir-s", "dir-x");
+      await opsQueue.moveFolder("dir-s", "dir-y", "dir-x");
+    } else {
+      drive.items.set("dir-s", { name: "Sub", parentId: "dir-x", kind: "folder" });
+      const created = await opsQueue.createFolder({ parentId: "dir-x", name: "Sub" });
+      if (refused === "a note moved into a folder created in it") {
+        await opsQueue.moveFile("f-2", created.node.id, "dir-y");
+      }
+    }
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(drive.items.has("dir-x")).toBe(waits);
+    expect(drive.items.has("f-1")).toBe(waits);
+    expect(drive.items.has("f-2")).toBe(true);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("does not make a delete wait for a later move whose source is unknown", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+    drive.items.set("f-2", { name: "Other.md", parentId: "dir-y", kind: "markdown" });
+
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    const again = await opsQueue.createFolder({ parentId: "dir-p", name: "Doomed" });
+    await opsQueue.moveFile("f-2", again.node.id);
+    expect((await readAllPendingOps()).at(-1)).not.toHaveProperty("previousParentId");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toContain("/Parent/Doomed/Other.md");
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it.each([
+    ["renamed", false],
+    ["renamed", true],
+    ["moved", false],
+    ["moved", true],
+  ])(
+    "keeps a note in a new folder that is %s onto a deleted one's name (adopting: %s)",
+    async (change, adoptExistingOnConflict) => {
+      setOnline(false);
+      const { queryClient, syncQueue, opsQueue } = makeHarness();
+      await seedTree(queryClient);
+      const drive = serveStatefulDrive();
+
+      const created = await opsQueue.createFolder(
+        change === "renamed"
+          ? { parentId: "dir-p", name: "Tmp", adoptExistingOnConflict }
+          : { parentId: "root", name: "Doomed", adoptExistingOnConflict },
+      );
+      const folderId = created.node.id;
+      await opsQueue.moveFile("f-1", folderId, "dir-x");
+      await opsQueue.deleteFolder("dir-x", "dir-p");
+      await (change === "renamed"
+        ? opsQueue.renameFolder(folderId, "Doomed")
+        : opsQueue.moveNode({ id: folderId, kind: "folder", toParentId: "dir-p" }));
+
+      setOnline(true);
+      await opsQueue.flushAll();
+      expect(await readAllPendingOps()).toEqual([]);
+      expect(drive.paths()).toEqual([
+        "/Kept",
+        "/Parent",
+        "/Parent/Doomed",
+        "/Parent/Doomed/Keep.md",
+      ]);
+
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  );
+
+  it("renames a folder again, onto the name of one deleted after the first rename", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const second = makeNode("dir-z", "First", "folder");
+    queryClient.setQueryData<DriveNode[]>(childrenKey("dir-p"), (prev) => [...prev!, second]);
+    const drive = serveStatefulDrive();
+    drive.items.set("dir-z", { name: "First", parentId: "dir-p", kind: "folder" });
+
+    await opsQueue.renameFolder("dir-z", "Second");
+    await opsQueue.moveFile("f-1", "dir-z", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.renameFolder("dir-z", "Doomed");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toContain("/Parent/Doomed/Keep.md");
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("sends a new folder once, under its last name, after a rename kept apart is replaced", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+
+    const created = await opsQueue.createFolder({ parentId: "dir-p", name: "Tmp" });
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.renameFolder(created.node.id, "Doomed");
+    expect((await readAllPendingOps()).map((o) => o.kind)).toEqual([
+      "create_folder",
+      "delete_folder",
+      "rename_folder",
+    ]);
+    await opsQueue.renameFolder(created.node.id, "Final");
+    expect(await readAllPendingOps()).toMatchObject([
+      { kind: "create_folder", name: "Final" },
+      { kind: "delete_folder" },
+    ]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("moves a new folder that takes over a deleted one's name without creating it under its old name", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+    drive.items.set("dir-t", { name: "Tmp", parentId: "dir-y", kind: "folder" });
+
+    const created = await opsQueue.createFolder({ parentId: "dir-p", name: "Tmp" });
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.renameFolder(created.node.id, "Doomed");
+    await opsQueue.moveNode({ id: created.node.id, kind: "folder", toParentId: "dir-y" });
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toEqual(["/Kept", "/Kept/Doomed", "/Kept/Tmp", "/Parent"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("creates a new folder where its last move puts it", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+
+    const created = await opsQueue.createFolder({ parentId: "root", name: "Doomed" });
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.moveNode({ id: created.node.id, kind: "folder", toParentId: "dir-p" });
+    await opsQueue.moveNode({ id: created.node.id, kind: "folder", toParentId: "dir-y" });
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toEqual(["/Kept", "/Kept/Doomed", "/Parent"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("moves a folder again, to a place whose name is freed after its first move", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const other = makeNode("dir-z", "Doomed", "folder");
+    queryClient.setQueryData<DriveNode[]>(childrenKey("root"), (prev) => [...prev!, other]);
+    const drive = serveStatefulDrive();
+    drive.items.set("dir-z", { name: "Doomed", parentId: "root", kind: "folder" });
+
+    await opsQueue.moveNode({ id: "dir-z", kind: "folder", toParentId: "dir-y" });
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    await opsQueue.moveNode({ id: "dir-z", kind: "folder", toParentId: "dir-p" });
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.items.get("dir-z")).toMatchObject({ parentId: "dir-p" });
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("does not make a delete-only-if-empty wait for a move out of the folder", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+    server.use(
+      http.patch("/api/files/:id", () =>
+        HttpResponse.json({ code: "failed", message: "Failed" }, { status: 500 }),
+      ),
+    );
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p", undefined, { onlyIfEmpty: true });
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect((await readAllPendingOps()).map((o) => o.kind)).toEqual(["move_file"]);
+    expect(drive.paths()).toContain("/Parent/Doomed/Keep.md");
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("does not adopt a folder whose delete is queued", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+
+    // Queued before the delete, as when the parent's listing was not known yet.
+    const created = await opsQueue.createFolder({
+      parentId: "dir-p",
+      name: "Doomed",
+      adoptExistingOnConflict: true,
+    });
+    await opsQueue.moveFile("f-1", created.node.id, "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(drive.paths()).toContain("/Parent/Doomed/Keep.md");
+    const item = opsQueue.getSnapshot().ops.find((o) => o.op.opId === created.opId);
+    expect(item?.state.status).toBe("error");
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("shows the note where its first move puts it when the second is discarded", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+    const again = await opsQueue.createFolder({ parentId: "root", name: "New" });
+    const second = await opsQueue.moveFile("f-1", again.node.id, "dir-y");
+
+    await opsQueue.discardOp(second.opId!);
+    expect(queryClient.getQueryData(childrenKey(again.node.id))).toEqual([]);
+    expect(queryClient.getQueryData(childrenKey("dir-y"))).toMatchObject([{ id: "f-1" }]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  describe("with a folder inside the deleted one", () => {
+    /** `seedTree` plus Doomed/Sub, which holds Deep.md. */
+    async function nestedTree() {
+      setOnline(false);
+      const harness = makeHarness();
+      const { queryClient, syncQueue, opsQueue } = harness;
+      await seedTree(queryClient);
+      const drive = serveStatefulDrive();
+      drive.items.set("dir-s", { name: "Sub", parentId: "dir-x", kind: "folder" });
+      drive.items.set("f-2", { name: "Deep.md", parentId: "dir-s", kind: "markdown" });
+      for (const [id, nodes] of [
+        ["dir-x", [makeNode("f-1", "Keep.md", "markdown"), makeNode("dir-s", "Sub", "folder")]],
+        ["dir-s", [makeNode("f-2", "Deep.md", "markdown")]],
+      ] as const) {
+        queryClient.setQueryData(childrenKey(id), nodes);
+        await writeCachedFolder(id, [...nodes]);
+      }
+      const dispose = () => {
+        opsQueue.dispose();
+        syncQueue.dispose();
+      };
+      return { opsQueue, drive, dispose };
+    }
+
+    it("keeps a note whose move out fails once, when its folder was moved and deleted too", async () => {
+      const { opsQueue, drive, dispose } = await nestedTree();
+      await opsQueue.moveFile("f-2", "dir-p", "dir-s");
+      await opsQueue.moveNode({ id: "dir-s", kind: "folder", toParentId: "dir-y" });
+      await opsQueue.deleteFolder("dir-y", "root");
+      await opsQueue.deleteFolder("dir-x", "dir-p");
+
+      drive.failNext.add("f-2");
+      setOnline(true);
+      await opsQueue.flushAll();
+      expect(drive.items.has("f-2")).toBe(true);
+      await opsQueue.flushAll({ force: true });
+      expect(await readAllPendingOps()).toEqual([]);
+      expect(drive.paths()).toEqual(["/Parent", "/Parent/Deep.md"]);
+      dispose();
+    });
+
+    it("sends a note moved from a folder moved out into a new one with the deleted one's name", async () => {
+      const { opsQueue, drive, dispose } = await nestedTree();
+      await opsQueue.moveNode({ id: "dir-s", kind: "folder", toParentId: "dir-y" });
+      await opsQueue.deleteFolder("dir-x", "dir-p");
+      const again = await opsQueue.createFolder({ parentId: "dir-p", name: "Doomed" });
+      await opsQueue.moveFile("f-2", again.node.id, "dir-s");
+      await opsQueue.deleteFolder("dir-s", "dir-y");
+
+      setOnline(true);
+      await opsQueue.flushAll();
+      expect(await readAllPendingOps()).toEqual([]);
+      expect(drive.paths()).toEqual([
+        "/Kept",
+        "/Parent",
+        "/Parent/Doomed",
+        "/Parent/Doomed/Deep.md",
+      ]);
+      dispose();
+    });
+  });
+
+  it("still moves a note out when a delete of its new folder is discarded first", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const drive = serveStatefulDrive();
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    const { opId } = await opsQueue.deleteFolder("dir-y", "root");
+    await opsQueue.discardOp(opId!);
+    await opsQueue.deleteFolder("dir-x", "dir-p");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(await readAllPendingOps()).toEqual([]);
+    expect(drive.paths()).toEqual(["/Kept", "/Kept/Keep.md", "/Parent"]);
+
+    opsQueue.dispose();
+    syncQueue.dispose();
+  });
+
+  it("does not hold back the delete of an unrelated folder", async () => {
+    setOnline(false);
+    const { queryClient, syncQueue, opsQueue } = makeHarness();
+    await seedTree(queryClient);
+    const other = makeNode("dir-z", "Other", "folder");
+    queryClient.setQueryData<DriveNode[]>(childrenKey("root"), (prev) => [...(prev ?? []), other]);
+    const deleted = serveMoveOut(() => 500);
+
+    await opsQueue.moveFile("f-1", "dir-y", "dir-x");
+    await opsQueue.deleteFolder("dir-z", "root");
+
+    setOnline(true);
+    await opsQueue.flushAll();
+    expect(deleted).toEqual(["dir-z"]);
 
     opsQueue.dispose();
     syncQueue.dispose();
@@ -2972,5 +3903,196 @@ describe("S3 ghost-claim release (#145)", () => {
     } finally {
       dispose(h);
     }
+  });
+});
+
+describe("automatic retries", () => {
+  const seedRenames = async (h: ReturnType<typeof makeHarness>, ids: string[]) => {
+    for (const id of ids) {
+      await putPendingOp({
+        opId: `op-${id}`,
+        kind: "rename_file",
+        targetId: id,
+        targetName: `${id}.md`,
+        name: `${id} new.md`,
+        previousName: `${id}.md`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+    }
+    await h.opsQueue.hydrate(false);
+  };
+
+  /** Answers every rename with `answer` and records when each one was sent and allowed. */
+  const recordSends = (
+    h: ReturnType<typeof makeHarness>,
+    answer: (id: string) => { status: number; retryAfter?: number },
+  ) => {
+    const sent: { id: string; at: number; notBefore: number }[] = [];
+    // An op loses its retry time once it is syncing, so remember the last one shown.
+    const notBefore = new Map<string, number>();
+    h.opsQueue.subscribe(() => {
+      for (const { op, state } of h.opsQueue.getSnapshot().ops) {
+        if (state.status === "error") {
+          notBefore.set(op.targetId, state.retry?.at ?? Infinity);
+        }
+      }
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      const id = /files\/([^/?]+)/.exec(url)?.[1] ?? url;
+      sent.push({ id, at: Date.now(), notBefore: notBefore.get(id) ?? 0 });
+      const { status, retryAfter } = answer(id);
+      return Response.json(
+        { error: { code: "unavailable", message: "Try later" } },
+        {
+          status,
+          headers: retryAfter === undefined ? {} : { "retry-after": String(retryAfter) },
+        },
+      );
+    });
+    return sent;
+  };
+
+  const advance = async (seconds: number) => {
+    for (let i = 0; i < seconds; i += 1) {
+      await vi.advanceTimersByTimeAsync(1000);
+      // Lets the IndexedDB work, which runs on real timers, finish.
+      for (let turn = 0; turn < 12; turn += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+    }
+  };
+
+  const withFakeClock = async (run: (h: ReturnType<typeof makeHarness>) => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const h = makeHarness();
+    try {
+      await run(h);
+    } finally {
+      h.opsQueue.dispose();
+      h.syncQueue.dispose();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  };
+
+  it("sends each failing operation a bounded number of times, never before its own retry time", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      const sent = recordSends(h, () => ({ status: 503 }));
+
+      await h.opsQueue.flushAll();
+      // One more manual attempt for `b` only leaves the two at different attempt counts.
+      await advance(3);
+      await h.opsQueue.retryOp("op-b");
+      const manual = sent.length;
+      await advance(600);
+
+      const automatic = sent.slice(manual);
+      expect(automatic.filter((s) => s.at < s.notBefore)).toEqual([]);
+      expect(automatic.filter((s) => s.id === "a").length).toBeLessThanOrEqual(4);
+      expect(automatic.filter((s) => s.id === "b").length).toBeLessThanOrEqual(4);
+      expect(automatic.length).toBeGreaterThan(0);
+    });
+  });
+
+  it("does not revive an operation out of retries when another one retries", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a"]);
+      const sent = recordSends(h, () => ({ status: 503 }));
+      await h.opsQueue.flushAll();
+      await advance(300);
+      expect(sent).toHaveLength(5);
+
+      await seedRenames(h, ["b"]);
+      await h.opsQueue.flushAll({ automatic: true });
+      await advance(300);
+      expect(sent.filter((s) => s.id === "a")).toHaveLength(5);
+      expect(sent.filter((s) => s.id === "b")).toHaveLength(5);
+
+      // Asking by hand still tries both again.
+      await h.opsQueue.flushAll();
+      expect(sent.filter((s) => s.id === "a")).toHaveLength(6);
+      expect(sent.filter((s) => s.id === "b")).toHaveLength(6);
+    });
+  });
+
+  it("sends nothing else until Retry-After once the server answers 429, then goes on", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      let limited = true;
+      const sent = recordSends(h, () =>
+        limited ? { status: 429, retryAfter: 20 } : { status: 403 },
+      );
+
+      await h.opsQueue.flushAll();
+      await advance(19);
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+
+      limited = false;
+      await advance(3);
+      expect(sent.map((s) => s.id)).toEqual(["a", "a", "b"]);
+    });
+  });
+
+  it("still sends the other operations when one runs out of retries on 429", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      const sent = recordSends(h, (id) => ({ status: id === "a" ? 429 : 403 }));
+      await h.opsQueue.flushAll();
+      await advance(300);
+      expect(sent.map((s) => s.id)).toEqual(["a", "a", "a", "a", "a", "b"]);
+    });
+  });
+
+  it("goes on after Retry-After when the operation that got the 429 is undone meanwhile", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      const sent = recordSends(h, (id) =>
+        id === "a" ? { status: 429, retryAfter: 20 } : { status: 403 },
+      );
+      await h.opsQueue.flushAll();
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+
+      const undone = await h.opsQueue.renameFile("a", "a.md", "a new.md");
+      expect(undone.opId).toBeUndefined();
+      await advance(18);
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+      await advance(4);
+      expect(sent.map((s) => s.id)).toEqual(["a", "b"]);
+    });
+  });
+
+  it("tries an operation out of retries once the 429 that stopped a manual flush is over", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a", "b"]);
+      let answers: Record<string, { status: number; retryAfter?: number }> = {};
+      const sent = recordSends(h, (id) => answers[id] ?? { status: 503 });
+      await h.opsQueue.flushAll();
+      await advance(300);
+      sent.length = 0;
+
+      answers = { a: { status: 429, retryAfter: 20 }, b: { status: 403 } };
+      await h.opsQueue.flushAll();
+      expect(sent.map((s) => s.id)).toEqual(["a"]);
+      answers.a = { status: 403 };
+      await advance(22);
+      expect(sent.map((s) => s.id)).toEqual(["a", "a", "b"]);
+    });
+  });
+
+  it("runs a full pass when a manual flush arrives during an automatic one", async () => {
+    await withFakeClock(async (h) => {
+      await seedRenames(h, ["a"]);
+      const sent = recordSends(h, () => ({ status: 503 }));
+      await h.opsQueue.flushAll();
+      await advance(300);
+      expect(sent).toHaveLength(5);
+
+      const automatic = h.opsQueue.flushAll({ automatic: true });
+      await Promise.all([automatic, h.opsQueue.flushAll()]);
+      expect(sent).toHaveLength(6);
+    });
   });
 });

@@ -19,6 +19,7 @@ import {
   completePendingWrite,
   deletePendingWrite,
   discardPendingWrite,
+  isPendingWriteUnstored,
   readAllPendingWrites,
   readPendingWrite,
   rebasePendingWrite,
@@ -38,7 +39,17 @@ export type FileSyncState =
       error: unknown;
       /** Set while an automatic retry is scheduled: which attempt comes next, and when. */
       retry?: { attempt: number; maxAttempts: number; at: number };
+      /** Set when the edit is only in memory: closing the page before it uploads loses it. */
+      notStored?: true;
     };
+
+/** A change made offline that this device could not store. */
+export class NotStoredError extends Error {
+  constructor() {
+    super("This device could not store the change. Keep this page open until it syncs.");
+    this.name = "NotStoredError";
+  }
+}
 
 /** Automatic retries for transient failures (network, 408, 429, 5xx) before waiting for the user. */
 export const MAX_AUTO_RETRIES = 4;
@@ -300,6 +311,16 @@ export class SyncQueue {
     this.retryAttempts.clear();
   }
 
+  /** Marks an edit as waiting for a connection, or warns when it is only in memory. */
+  private wait(fileId: string): void {
+    this.setFileState(
+      fileId,
+      !isOnline() && isPendingWriteUnstored(fileId)
+        ? { status: "error", error: new NotStoredError(), notStored: true }
+        : { status: "pending" },
+    );
+  }
+
   /** Records a failed upload; transient failures get a bounded, backed-off automatic retry. */
   private fail(fileId: string, error: unknown): void {
     this.cancelRetry(fileId);
@@ -307,9 +328,10 @@ export class SyncQueue {
     if (isRateLimited(error)) {
       this.pausedUntil = Math.max(this.pausedUntil, Date.now() + retryDelayMs(attempt, error));
     }
+    const notStored = isPendingWriteUnstored(fileId) ? { notStored: true as const } : {};
     if (!isTransientError(error) || attempt > MAX_AUTO_RETRIES) {
       this.retryAttempts.delete(fileId);
-      this.setFileState(fileId, { status: "error", error });
+      this.setFileState(fileId, { status: "error", error, ...notStored });
       return;
     }
     this.retryAttempts.set(fileId, attempt);
@@ -319,6 +341,7 @@ export class SyncQueue {
       status: "error",
       error,
       retry: { attempt, maxAttempts: MAX_AUTO_RETRIES, at: Date.now() + delay },
+      ...notStored,
     });
     this.retryTimers.set(
       fileId,
@@ -476,7 +499,7 @@ export class SyncQueue {
         return;
       }
       if (isLocalId(fileId)) {
-        this.setFileState(fileId, { status: "pending" });
+        this.wait(fileId);
         if (isOnline()) {
           this.onLocalFileFlush?.(fileId);
         }
@@ -485,7 +508,7 @@ export class SyncQueue {
       if (isOnline()) {
         void this.flushFile(fileId, { force: true });
       } else {
-        this.setFileState(fileId, { status: "pending" });
+        this.wait(fileId);
       }
     });
   }
@@ -516,14 +539,14 @@ export class SyncQueue {
       return this.getFileState(fileId);
     }
     if (isLocalId(fileId)) {
-      this.setFileState(fileId, { status: "pending" });
+      this.wait(fileId);
       if (isOnline()) {
         this.onLocalFileFlush?.(fileId);
       }
       return this.getFileState(fileId);
     }
     if (!isOnline()) {
-      this.setFileState(fileId, { status: "pending" });
+      this.wait(fileId);
       return this.getFileState(fileId);
     }
     while (this.isCurrent(fileId, epoch) && isOnline()) {
@@ -711,7 +734,7 @@ export class SyncQueue {
       return "stop";
     }
     if (!isOnline()) {
-      this.setFileState(fileId, { status: "pending" });
+      this.wait(fileId);
       return "stop";
     }
 

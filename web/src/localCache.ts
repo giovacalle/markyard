@@ -12,6 +12,7 @@ import { clearCachedImages } from "./imageCache";
 import { isLocalId, makeOpId } from "./localIds";
 import { resetSettings } from "./settings";
 import { childrenKey, VAULT_INDEX_KEY } from "./treeCache";
+import { UnstoredRows, type Rows } from "./unstoredChanges";
 
 /**
  * Timestamp in the past used when seeding React Query from IndexedDB so cached data renders
@@ -245,11 +246,27 @@ export type PendingOp =
       previousSubtree?: DeletedSubtreeSnapshot;
       /** Trash only when Drive lists nothing in the folder at replay time. */
       onlyIfEmpty?: boolean;
+      /**
+       * Queued moves whose item is still inside this folder on the backend, or the deletes that
+       * replaced them. The delete is held back while any of them is queued: it would trash the
+       * item with the folder. Read it through `opsHoldingBack`.
+       */
+      waitsForOpIds?: string[];
       /** S3 batched continuation cursor when the operation already started on the server. */
       cursor?: string;
       /** Per-operation key sent as `Idempotency-Key` on S3 plan and batch requests. */
       idempotencyKey?: string;
     });
+
+/** What the functions below need from the database: Dexie, or the changes it refused. */
+interface CacheDb {
+  meta: Rows<MetaRow, string>;
+  folders: Rows<CachedFolder, string>;
+  files: Rows<CachedFile, string>;
+  outbox: Rows<PendingWrite, string>;
+  ops: Rows<PendingOp, number>;
+  transaction<T>(mode: "rw", tables: unknown, run: () => Promise<T>): PromiseLike<T>;
+}
 
 class MarkyardDB extends Dexie {
   meta!: Table<MetaRow, string>;
@@ -309,6 +326,8 @@ class MarkyardDB extends Dexie {
 }
 
 let dbInstance: MarkyardDB | null = null;
+/** The last account signed in on this page: its changes kept in memory must not reach another. */
+let sessionEmail: string | undefined;
 
 function getDb(): MarkyardDB | null {
   if (typeof indexedDB === "undefined") {
@@ -322,18 +341,143 @@ function getDb(): MarkyardDB | null {
 
 /**
  * Swallows IndexedDB errors (for example private browsing quotas or blocked storage):
- * the local cache degrades gracefully without breaking online editing.
+ * the local cache degrades gracefully without breaking online editing. For cached copies and
+ * reads only: a lost pending edit or operation is lost user data, so those writes go through
+ * `keep`.
  */
-async function safe<T>(fn: (db: MarkyardDB) => Promise<T>, fallback: T): Promise<T> {
+async function safe<T>(fn: (db: CacheDb) => PromiseLike<T>, fallback: T): Promise<T> {
+  if (hasUnstoredChanges()) {
+    return runOnUnstored(fn, { keepNewCopies: false });
+  }
   const db = getDb();
   if (db === null) {
     return fallback;
   }
   try {
-    return await fn(db);
+    return await fn(db as CacheDb);
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Runs a change to the pending edits or operations. When IndexedDB refuses it, the change is made
+ * in memory instead, and every function here sees it until it can be stored.
+ */
+async function keep<T>(fn: (db: CacheDb) => PromiseLike<T>): Promise<T> {
+  const db = getDb();
+  if (!hasUnstoredChanges() && db !== null) {
+    try {
+      return await fn(db as CacheDb);
+    } catch {
+      // Refused: redo it in memory.
+    }
+  }
+  return runOnUnstored(fn, { keepNewCopies: true });
+}
+
+function storedRows<K extends "meta" | "folders" | "files" | "outbox" | "ops">(name: K) {
+  return () => (getDb() as CacheDb | null)?.[name];
+}
+
+const unstored = {
+  meta: new UnstoredRows<MetaRow, string>(storedRows("meta"), "key"),
+  folders: new UnstoredRows<CachedFolder, string>(storedRows("folders"), "folderId"),
+  files: new UnstoredRows<CachedFile, string>(storedRows("files"), "fileId"),
+  outbox: new UnstoredRows<PendingWrite, string>(storedRows("outbox"), "fileId"),
+  ops: new UnstoredRows<PendingOp, number>(storedRows("ops"), "seq"),
+};
+const unstoredTables = Object.values(unstored);
+const unstoredDb: CacheDb = { ...unstored, transaction: (_mode, _tables, run) => run() };
+/** Runs the functions on `unstoredDb` one at a time, as a transaction would. */
+let unstoredTurn: Promise<unknown> = Promise.resolve();
+
+function hasUnstoredChanges(): boolean {
+  return unstoredTables.some((table) => !table.isEmpty);
+}
+
+/**
+ * Without `keepNewCopies`, listings and note copies that `fn` adds are dropped when IndexedDB
+ * refuses them too: they can be read again, and a background sync would pile up the whole vault.
+ */
+function runOnUnstored<T>(
+  fn: (db: CacheDb) => PromiseLike<T>,
+  { keepNewCopies }: { keepNewCopies: boolean },
+): Promise<T> {
+  const version = () => unstoredTables.reduce((sum, table) => sum + table.version, 0);
+  const run = unstoredTurn.then(async () => {
+    const before = version();
+    const [folderIds, fileIds] = [unstored.folders.changedKeys(), unstored.files.changedKeys()];
+    const result = await fn(unstoredDb);
+    if (version() !== before) {
+      await storeUnstoredChanges();
+      if (!keepNewCopies) {
+        unstored.folders.forgetRowsExcept(folderIds);
+        unstored.files.forgetRowsExcept(fileIds);
+      }
+    }
+    return result;
+  });
+  unstoredTurn = run.catch(() => undefined);
+  return run;
+}
+
+/** Tries to move the changes kept in memory to IndexedDB, or at least the deletions. */
+async function storeUnstoredChanges(): Promise<void> {
+  const db = getDb();
+  const store = async (write: (table: (typeof unstoredTables)[number]) => Promise<void>) => {
+    if (db === null) {
+      return false;
+    }
+    try {
+      await db.transaction("rw", [db.meta, db.folders, db.files, db.outbox, db.ops], async () => {
+        for (const table of unstoredTables) {
+          await write(table);
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await store((table) => table.store())) {
+    forgetUnstoredTables();
+    return;
+  }
+  // Full storage still accepts deletions. Without them, a reload would send work already done.
+  const deletionsStored = await store((table) => table.storeDeletions());
+  if (deletionsStored) {
+    unstoredTables.forEach((table) => table.forgetDeletions());
+  }
+  if (!hasUnstoredPendingWork() && (deletionsStored || db === null)) {
+    // Only cached copies are left, which can be read again.
+    forgetUnstoredTables();
+  }
+}
+
+function forgetUnstoredTables(): void {
+  unstoredTables.forEach((table) => table.forget());
+}
+
+/** Drops the edits and operations that exist only in memory. */
+export function forgetUnstoredChanges(): void {
+  forgetUnstoredTables();
+  unstoredTurn = unstoredTurn.then(forgetUnstoredTables);
+}
+
+/** Whether any pending edit or operation exists only in memory. */
+export function hasUnstoredPendingWork(): boolean {
+  return unstored.outbox.hasRows || unstored.ops.hasRows;
+}
+
+/** Whether the latest edit of `fileId` exists only in memory, so closing the page loses it. */
+export function isPendingWriteUnstored(fileId: string): boolean {
+  return unstored.outbox.hasUnstored(fileId);
+}
+
+/** Whether `op` exists only in memory, so closing the page loses it. */
+export function isPendingOpUnstored(op: PendingOp): boolean {
+  return op.seq !== undefined && unstored.ops.hasUnstored(op.seq);
 }
 
 export function readCachedAccount(): Promise<CachedAccount | undefined> {
@@ -534,6 +678,10 @@ export function writeCachedSession(
     ...(name !== undefined && name.trim().length > 0 ? { name } : {}),
     ...(cloudSync === true ? { cloudSync } : {}),
   };
+  if (sessionEmail !== undefined && sessionEmail !== email) {
+    forgetUnstoredChanges();
+  }
+  sessionEmail = email;
   return safe(async (db) => {
     return db.transaction("rw", [db.meta, db.folders, db.files, db.outbox, db.ops], async () => {
       const existing = (await db.meta.get("account")) as CachedAccount | undefined;
@@ -701,9 +849,11 @@ export function readSyncedFile(
 }
 
 export function writeCachedFile(fileId: string, text: string, revision: string): Promise<void> {
-  return safe(async (db) => {
+  const write = async (db: CacheDb) => {
     await db.files.put({ fileId, text, revision, updatedAt: Date.now() });
-  }, undefined);
+  };
+  // A note not uploaded yet has no other copy to read again.
+  return isLocalId(fileId) ? keep(write) : safe(write, undefined);
 }
 
 /**
@@ -711,7 +861,7 @@ export function writeCachedFile(fileId: string, text: string, revision: string):
  * text still matches the queued edit's `baseText` (e.g. a metadata-only tag bump).
  */
 export function rebasePendingWrite(fileId: string, revision: string): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.files, db.outbox], async () => {
       const now = Date.now();
       const existingFile = await db.files.get(fileId);
@@ -723,7 +873,7 @@ export function rebasePendingWrite(fileId: string, revision: string): Promise<vo
         await db.outbox.put({ ...existingPending, baseRevision: revision, updatedAt: now });
       }
     });
-  }, undefined);
+  });
 }
 
 /**
@@ -764,7 +914,7 @@ export function writeCachedRemoteFile(
  * Returns the pending write if one prevented deletion.
  */
 export function deleteCachedRemoteFile(fileId: string): Promise<PendingWrite | undefined> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const pending = await db.outbox.get(fileId);
       if (pending !== undefined) {
@@ -773,20 +923,20 @@ export function deleteCachedRemoteFile(fileId: string): Promise<PendingWrite | u
       await db.files.delete(fileId);
       return undefined;
     });
-  }, undefined);
+  });
 }
 
 export function deleteCachedFile(fileId: string): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.files, db.outbox], async () => {
       await db.files.delete(fileId);
       await db.outbox.delete(fileId);
     });
-  }, undefined);
+  });
 }
 
 export function deleteCachedFolderTree(folderIds: string[], fileIds: string[]): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       if (folderIds.length > 0) {
         await db.folders.bulkDelete(folderIds);
@@ -796,7 +946,7 @@ export function deleteCachedFolderTree(folderIds: string[], fileIds: string[]): 
         await db.outbox.bulkDelete(fileIds);
       }
     });
-  }, undefined);
+  });
 }
 
 /**
@@ -809,11 +959,7 @@ export function deleteCachedSubtree(
   knownFolderIds: readonly string[] = [],
   knownFileIds: readonly string[] = [],
 ): Promise<{ folderIds: string[]; fileIds: string[] }> {
-  const fallback = {
-    folderIds: Array.from(new Set([rootFolderId, ...knownFolderIds])),
-    fileIds: Array.from(new Set(knownFileIds)),
-  };
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox], async () => {
       const cachedFolders = await db.folders.toArray();
       const byFolder = new Map<string, DriveNode[]>();
@@ -858,7 +1004,7 @@ export function deleteCachedSubtree(
       }
       return { folderIds, fileIds };
     });
-  }, fallback);
+  });
 }
 
 export function readPendingWrite(fileId: string): Promise<PendingWrite | undefined> {
@@ -892,15 +1038,7 @@ export function upsertPendingWrite(
   baseRevision: string,
   baseText?: string,
 ): Promise<PendingWrite> {
-  const fallback: PendingWrite = {
-    fileId,
-    text,
-    baseRevision,
-    baseText,
-    seq: Date.now(),
-    updatedAt: Date.now(),
-  };
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const existing = await db.outbox.get(fileId);
       const entry: PendingWrite = {
@@ -920,7 +1058,7 @@ export function upsertPendingWrite(
       });
       return entry;
     });
-  }, fallback);
+  });
 }
 
 /**
@@ -933,7 +1071,7 @@ export function completePendingWrite(
   syncedText: string,
   newRevision: string,
 ): Promise<PendingWrite | null> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.files, db.outbox], async () => {
       const current = await db.outbox.get(fileId);
       const now = Date.now();
@@ -947,13 +1085,13 @@ export function completePendingWrite(
       await db.files.put({ fileId, text: current.text, revision: newRevision, updatedAt: now });
       return next;
     });
-  }, null);
+  });
 }
 
 export function deletePendingWrite(fileId: string): Promise<void> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     await db.outbox.delete(fileId);
-  }, undefined);
+  });
 }
 
 /**
@@ -963,32 +1101,29 @@ export function deletePendingWrite(fileId: string): Promise<void> {
 export function discardPendingWrite(
   fileId: string,
 ): Promise<{ reverted: { text: string; revision: string } | null; hadPending: boolean }> {
-  return safe(
-    async (db) => {
-      return await db.transaction("rw", [db.files, db.outbox], async () => {
-        const pending = await db.outbox.get(fileId);
-        if (pending === undefined) {
-          return { reverted: null, hadPending: false };
-        }
-        await db.outbox.delete(fileId);
-        if (pending.baseText !== undefined) {
-          await db.files.put({
-            fileId,
-            text: pending.baseText,
-            revision: pending.baseRevision,
-            updatedAt: Date.now(),
-          });
-          return {
-            reverted: { text: pending.baseText, revision: pending.baseRevision },
-            hadPending: true,
-          };
-        }
-        await db.files.delete(fileId);
-        return { reverted: null, hadPending: true };
-      });
-    },
-    { reverted: null, hadPending: false },
-  );
+  return keep(async (db) => {
+    return await db.transaction("rw", [db.files, db.outbox], async () => {
+      const pending = await db.outbox.get(fileId);
+      if (pending === undefined) {
+        return { reverted: null, hadPending: false };
+      }
+      await db.outbox.delete(fileId);
+      if (pending.baseText !== undefined) {
+        await db.files.put({
+          fileId,
+          text: pending.baseText,
+          revision: pending.baseRevision,
+          updatedAt: Date.now(),
+        });
+        return {
+          reverted: { text: pending.baseText, revision: pending.baseRevision },
+          hadPending: true,
+        };
+      }
+      await db.files.delete(fileId);
+      return { reverted: null, hadPending: true };
+    });
+  });
 }
 
 /**
@@ -998,6 +1133,7 @@ export function discardPendingWrite(
  */
 export function clearVaultCache(): Promise<void> {
   localCacheGeneration += 1;
+  forgetUnstoredChanges();
   setCustomCssMarker(false);
   clearCloudStateStamp();
   return safe(async (db) => {
@@ -1018,6 +1154,7 @@ export function clearVaultCache(): Promise<void> {
 /** Empties the local note cache, and deletes the attachment images cached on this device. */
 export function clearLocalCache(): Promise<void> {
   localCacheGeneration += 1;
+  forgetUnstoredChanges();
   setCustomCssMarker(false);
   clearCloudStateStamp();
   void clearCachedImages();
@@ -1109,17 +1246,17 @@ export function readPendingOp(opId: string): Promise<PendingOp | undefined> {
 
 /** Persists an in-flight folder op checkpoint so a reload mid-operation resumes from its cursor. */
 export function putPendingOp(op: PendingOp): Promise<PendingOp[]> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       await db.ops.add(op);
       return await db.ops.orderBy("seq").toArray();
     });
-  }, []);
+  });
 }
 
 /** Deletes a single persisted structural operation by its stable `opId`. */
 export function deletePendingOp(opId: string): Promise<PendingOp | undefined> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       const all = await db.ops.orderBy("seq").toArray();
       const target = all.find((op) => op.opId === opId);
@@ -1128,12 +1265,12 @@ export function deletePendingOp(opId: string): Promise<PendingOp | undefined> {
       }
       return target;
     });
-  }, undefined);
+  });
 }
 
 /** Saves the latest S3 continuation cursor onto a queued folder op so replay resumes safely. */
 export function updatePendingOpCursor(opId: string, cursor: string): Promise<PendingOp[]> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       const all = await db.ops.orderBy("seq").toArray();
       const target = all.find((op) => op.opId === opId);
@@ -1148,7 +1285,7 @@ export function updatePendingOpCursor(opId: string, cursor: string): Promise<Pen
       }
       return await db.ops.orderBy("seq").toArray();
     });
-  }, []);
+  });
 }
 
 /** Whether `op` still heads for the destination `plan` names (same target, same body). */
@@ -1182,7 +1319,7 @@ function sameRelease(a: ReleaseIdentity, b: ReleaseIdentity): boolean {
  * that includes `db.ops` and `db.meta`.
  */
 async function recordClaimReleasesInTx(
-  db: MarkyardDB,
+  db: CacheDb,
   before: readonly PendingOp[],
   now: number,
 ): Promise<ClaimRelease[]> {
@@ -1232,7 +1369,7 @@ async function recordClaimReleasesInTx(
 
 /** Records the S3 plan a cursorless folder op is about to send, so dropping it releases the claim. */
 export function markPendingOpPlanSent(opId: string, sentPlan: SentPlan): Promise<PendingOp[]> {
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", db.ops, async () => {
       const all = await db.ops.orderBy("seq").toArray();
       const target = all.find((op) => op.opId === opId);
@@ -1245,7 +1382,7 @@ export function markPendingOpPlanSent(opId: string, sentPlan: SentPlan): Promise
       }
       return await db.ops.orderBy("seq").toArray();
     });
-  }, []);
+  });
 }
 
 /** Reads the persisted claim releases still waiting to be sent. */
@@ -1329,6 +1466,116 @@ function opHasParentId(
   );
 }
 
+/**
+ * Op ids of the queued ops that put an item in `folderId`, take one out, or delete one there, at any
+ * depth. An item can have several parents here: each place that a queued op moves it from or to.
+ * `localParents` holds the parents known locally, which may disagree when a listing is out of date.
+ */
+function opsMovingThrough(
+  folderId: string,
+  ops: readonly PendingOp[],
+  localParents: Iterable<readonly [id: string, parentId: string]>,
+): string[] {
+  const parents = new Map<string, Set<string>>();
+  const addParent = (id: string, parentId: string | undefined) => {
+    if (parentId !== undefined) {
+      parents.set(id, (parents.get(id) ?? new Set()).add(parentId));
+    }
+  };
+  const placesOf = (o: PendingOp) => [
+    "parentId" in o ? o.parentId : undefined,
+    "previousParentId" in o ? o.previousParentId : undefined,
+  ];
+  for (const [id, parentId] of localParents) {
+    addParent(id, parentId);
+  }
+  for (const o of ops) {
+    for (const place of placesOf(o)) {
+      addParent(o.targetId, place);
+    }
+    for (const folder of o.kind === "delete_folder" ? (o.previousSubtree?.folders ?? []) : []) {
+      for (const child of folder.nodes) {
+        addParent(child.id, folder.folderId);
+      }
+    }
+  }
+  const isInside = (start: string): boolean => {
+    const reached = new Set([start]);
+    for (const id of reached) {
+      if (id === folderId) {
+        return true;
+      }
+      for (const parentId of parents.get(id) ?? []) {
+        reached.add(parentId);
+      }
+    }
+    return false;
+  };
+  return ops
+    .filter(
+      (o) =>
+        !("onlyIfEmpty" in o && o.onlyIfEmpty === true) &&
+        // A move with no recorded source could come from anywhere.
+        (((o.kind === "move_file" || o.kind === "move_folder") &&
+          o.previousParentId === undefined) ||
+          placesOf(o).some((place) => place !== undefined && isInside(place))),
+    )
+    .map((o) => o.opId);
+}
+
+/**
+ * Ids of the queued ops that must be sent before `op`. Only a folder delete waits, and not one
+ * that runs only on an empty folder: that one checks the backend itself.
+ */
+export function opsHoldingBack(op: PendingOp, ops: readonly PendingOp[]): string[] {
+  if (op.kind !== "delete_folder" || op.onlyIfEmpty === true) {
+    return [];
+  }
+  if (op.waitsForOpIds !== undefined) {
+    const recorded = op.waitsForOpIds;
+    return ops.filter((o) => recorded.includes(o.opId)).map((o) => o.opId);
+  }
+  // Queued by an earlier version, which recorded nothing and could queue the move after the delete.
+  const moves = ops.filter(
+    (o) =>
+      (o.kind === "move_file" || o.kind === "move_folder") &&
+      (o.previousParentId !== undefined || (o.seq ?? 0) < (op.seq ?? 0)),
+  );
+  return opsMovingThrough(op.targetId, [...moves, op], []).filter((id) => id !== op.opId);
+}
+
+/**
+ * Whether a folder delete in `ops` still holds `name` on the backend, in `parentId` or, when the
+ * parent is unknown, in any folder.
+ */
+export function holdsFolderName(
+  ops: readonly PendingOp[],
+  parentId: string | undefined,
+  name: string,
+): boolean {
+  return ops.some(
+    (o) =>
+      o.kind === "delete_folder" &&
+      o.previousParentId !== undefined &&
+      (parentId === undefined || o.previousParentId === parentId) &&
+      (o.previousNode?.name ?? o.targetName).toLowerCase() === name.toLowerCase(),
+  );
+}
+
+/**
+ * Whether an op queued after `op`, on an item outside `deletedIds`, may need `op` to be sent first:
+ * a folder delete that waits for it, or an op that reuses the name or place it frees.
+ */
+function isNeededLater(
+  op: PendingOp,
+  ops: readonly PendingOp[],
+  deletedIds: ReadonlySet<string>,
+): boolean {
+  return ops.some(
+    (o) => (o.seq ?? 0) > (op.seq ?? 0) && o.kind !== "delete_file" && !deletedIds.has(o.targetId),
+  );
+}
+
 function parentCreatedAfter(all: readonly PendingOp[], parentId: string, seq: number): boolean {
   return all.some(
     (o) => o.kind === "create_folder" && o.targetId === parentId && (o.seq ?? 0) > seq,
@@ -1387,7 +1634,7 @@ function hasInterveningNameClash(
 }
 
 async function removeIdsFromDbFolders(
-  db: MarkyardDB,
+  db: CacheDb,
   removeIds: ReadonlySet<string>,
   now: number,
 ): Promise<void> {
@@ -1404,7 +1651,7 @@ async function removeIdsFromDbFolders(
 }
 
 async function readFileSnapshotInTx(
-  db: MarkyardDB,
+  db: CacheDb,
   fileId: string,
 ): Promise<DeletedFileSnapshot | undefined> {
   const outbox = await db.outbox.get(fileId);
@@ -1429,7 +1676,7 @@ async function restoreFileSnapshotInTx(
 }
 
 async function readSubtreeSnapshotInTx(
-  db: MarkyardDB,
+  db: CacheDb,
   folderIds: readonly string[],
   fileIds: readonly string[],
 ): Promise<DeletedSubtreeSnapshot> {
@@ -1458,19 +1705,7 @@ export function enqueueOrCoalesceOp(
   incoming: PendingOp,
   options?: EnqueueOrCoalesceOptions,
 ): Promise<EnqueueOrCoalesceResult> {
-  const fallback: EnqueueOrCoalesceResult = {
-    ops: [incoming],
-    activeOp: incoming,
-    cancelledOpIds: [],
-    cancelledLocalFileIds: [],
-    cancelledLocalFolderIds: [],
-    deletedFileIds: [],
-    deletedFolderIds: [],
-    emittedDeleteOps: [],
-    claimReleases: [],
-  };
-
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction(
       "rw",
       [db.meta, db.folders, db.files, db.outbox, db.ops],
@@ -1498,6 +1733,27 @@ export function enqueueOrCoalesceOp(
           return hit?.seq ?? -1;
         };
 
+        /**
+         * Whether changing the queued `op` in place would make it take a folder name before the
+         * delete that frees it, queued later. The change then needs an op of its own.
+         */
+        const takesNameTooEarly = (op: PendingOp, parentId: string | undefined, name: string) =>
+          op.kind.endsWith("_folder") &&
+          holdsFolderName(
+            all.filter((o) => (o.seq ?? 0) > (op.seq ?? 0)),
+            parentId,
+            name,
+          );
+
+        const cancelOps = async (ops: readonly PendingOp[]): Promise<void> => {
+          for (const op of ops) {
+            if (op.seq !== undefined) {
+              await db.ops.delete(op.seq);
+              cancelledOpIds.push(op.opId);
+            }
+          }
+        };
+
         const addOp = async (opToAdd: PendingOp): Promise<PendingOp> => {
           const { seq: _ignored, ...withoutSeq } = opToAdd;
           const seq = await db.ops.add(withoutSeq as PendingOp);
@@ -1516,7 +1772,20 @@ export function enqueueOrCoalesceOp(
               isMutable(o) &&
               (o.seq ?? 0) > barrier,
           );
-          if (mutableCreate !== undefined && mutableCreate.seq !== undefined) {
+          const mutableRenames = all.filter(
+            (o): o is Extract<PendingOp, { kind: "rename_file" | "rename_folder" }> =>
+              o.kind === incoming.kind &&
+              o.targetId === incoming.targetId &&
+              isMutable(o) &&
+              (o.seq ?? 0) > barrier,
+          );
+          const existing = mutableRenames[mutableRenames.length - 1];
+          if (
+            mutableCreate !== undefined &&
+            mutableCreate.seq !== undefined &&
+            !takesNameTooEarly(mutableCreate, undefined, incoming.name)
+          ) {
+            await cancelOps(mutableRenames);
             const updated: PendingOp =
               mutableCreate.kind === "create_file"
                 ? {
@@ -1539,6 +1808,7 @@ export function enqueueOrCoalesceOp(
                 other.seq !== undefined &&
                 other.seq > mutableCreate.seq &&
                 other.targetId === incoming.targetId &&
+                other.kind !== incoming.kind &&
                 isMutable(other)
               ) {
                 await db.ops.put({ ...other, targetName: incoming.name, updatedAt: now });
@@ -1546,19 +1816,13 @@ export function enqueueOrCoalesceOp(
             }
             activeOp = updated;
           } else {
-            const mutableRenames = all.filter(
-              (o): o is Extract<PendingOp, { kind: "rename_file" | "rename_folder" }> =>
-                o.kind === incoming.kind &&
-                o.targetId === incoming.targetId &&
-                isMutable(o) &&
-                (o.seq ?? 0) > barrier,
-            );
-            const existing = mutableRenames[mutableRenames.length - 1];
             if (existing !== undefined && existing.seq !== undefined) {
               if (incoming.name === existing.previousName) {
                 await db.ops.delete(existing.seq);
                 cancelledOpIds.push(existing.opId);
                 activeOp = null;
+              } else if (takesNameTooEarly(existing, undefined, incoming.name)) {
+                activeOp = await addOp(incoming);
               } else {
                 const updated: PendingOp = {
                   ...existing,
@@ -1595,9 +1859,31 @@ export function enqueueOrCoalesceOp(
               isMutable(o) &&
               (o.seq ?? 0) > barrier,
           );
-          if (mutableCreate !== undefined && mutableCreate.seq !== undefined) {
-            const parentAfter = parentCreatedAfter(all, incoming.parentId, mutableCreate.seq);
-            if (!parentAfter) {
+          const mutableMoves = all.filter(
+            (o): o is Extract<PendingOp, { kind: "move_file" | "move_folder" }> =>
+              o.kind === incoming.kind &&
+              o.targetId === incoming.targetId &&
+              isMutable(o) &&
+              (o.seq ?? 0) > barrier,
+          );
+          const existing = mutableMoves[mutableMoves.length - 1];
+          const parentAfterCreate =
+            mutableCreate?.seq !== undefined &&
+            parentCreatedAfter(all, incoming.parentId, mutableCreate.seq);
+          // A rename kept apart from the create, or a name still held, keeps the move apart too.
+          const createKeepsPlace =
+            mutableCreate !== undefined &&
+            (takesNameTooEarly(mutableCreate, incoming.parentId, incoming.targetName) ||
+              all.some((o) => o.kind === "rename_folder" && o.targetId === incoming.targetId));
+          if (
+            mutableCreate !== undefined &&
+            mutableCreate.seq !== undefined &&
+            (existing === undefined || (!createKeepsPlace && !parentAfterCreate))
+          ) {
+            if (createKeepsPlace) {
+              activeOp = await addOp(incoming);
+            } else if (!parentAfterCreate) {
+              await cancelOps(mutableMoves);
               const updated: PendingOp = {
                 ...mutableCreate,
                 parentId: incoming.parentId,
@@ -1621,14 +1907,6 @@ export function enqueueOrCoalesceOp(
               activeOp = await addOp(incoming);
             }
           } else {
-            const mutableMoves = all.filter(
-              (o): o is Extract<PendingOp, { kind: "move_file" | "move_folder" }> =>
-                o.kind === incoming.kind &&
-                o.targetId === incoming.targetId &&
-                isMutable(o) &&
-                (o.seq ?? 0) > barrier,
-            );
-            const existing = mutableMoves[mutableMoves.length - 1];
             if (existing !== undefined && existing.seq !== undefined) {
               const returnsHome =
                 existing.previousParentId !== undefined &&
@@ -1654,7 +1932,14 @@ export function enqueueOrCoalesceOp(
                   targetName: incoming.targetName,
                   updatedAt: now,
                 };
-                if (parentAfter) {
+                if (
+                  takesNameTooEarly(existing, incoming.parentId, incoming.targetName) ||
+                  (parentAfter && all.some((o) => opsHoldingBack(o, all).includes(existing.opId)))
+                ) {
+                  // The new folder may reuse the name of the folder whose delete waits for this
+                  // move, so the move cannot wait for the new folder: send it, then move again.
+                  activeOp = await addOp(incoming);
+                } else if (parentAfter) {
                   await db.ops.delete(existing.seq);
                   activeOp = await addOp(updated);
                 } else {
@@ -1687,7 +1972,13 @@ export function enqueueOrCoalesceOp(
             activeOp = null;
           } else {
             // Real file OR create_file is currently in-flight.
-            const mutableOps = all.filter((o) => o.targetId === targetId && isMutable(o));
+            const deletedIds = new Set([targetId]);
+            const mutableOps = all.filter(
+              (o) =>
+                o.targetId === targetId &&
+                isMutable(o) &&
+                (o.kind === "delete_file" || !isNeededLater(o, all, deletedIds)),
+            );
             let previousParentId = incoming.previousParentId;
             let previousNode = incoming.previousNode;
             let alreadyHasDelete = false;
@@ -1851,7 +2142,32 @@ export function enqueueOrCoalesceOp(
           const createRootOp = all.find(
             (o) => o.kind === "create_folder" && o.targetId === rootFolderId,
           );
-          const isUnflushedLocalRoot = createRootOp !== undefined && isMutable(createRootOp);
+          const deletedIds = new Set([...folderSet, ...fileSet]);
+          // A folder never sent is dropped with its ops, unless something queued later needs them.
+          const isUnflushedLocalRoot =
+            createRootOp !== undefined &&
+            isMutable(createRootOp) &&
+            !all.some(
+              (o) =>
+                deletedIds.has(o.targetId) &&
+                /^(move|rename)_/.test(o.kind) &&
+                isNeededLater(o, all, deletedIds),
+            );
+          const isUnsentLocalFile = (id: string) =>
+            all.some((o) => o.kind === "create_file" && o.targetId === id && isMutable(o));
+          // Otherwise the ops that build the folder stay queued before its delete, so that other
+          // deletes can rely on them, and discarding this one leaves nothing out.
+          const isDropped = (o: PendingOp): boolean => {
+            if (!isMutable(o) || !deletedIds.has(o.targetId)) {
+              return false;
+            }
+            if (isUnflushedLocalRoot || isUnsentLocalFile(o.targetId)) {
+              return true;
+            }
+            const isRename = o.kind === "rename_file" || o.kind === "rename_folder";
+            const isRootMove = o.kind === "move_folder" && o.targetId === rootFolderId;
+            return (isRename || isRootMove) && !isNeededLater(o, all, deletedIds);
+          };
 
           const folderIdsArr = Array.from(folderSet);
           const fileIdsArr = Array.from(fileSet);
@@ -1860,6 +2176,17 @@ export function enqueueOrCoalesceOp(
           const subtreeSnapshot =
             incoming.previousSubtree ??
             (await readSubtreeSnapshotInTx(db, folderIdsArr, fileIdsArr));
+          // The items whose rename is dropped still have their old name if this delete is discarded.
+          const oldNames = new Map<string, string>();
+          for (const o of all.toReversed()) {
+            if ((o.kind === "rename_file" || o.kind === "rename_folder") && isDropped(o)) {
+              oldNames.set(o.targetId, o.previousName);
+            }
+          }
+          const withOldName = (n: DriveNode) => ({ ...n, name: oldNames.get(n.id) ?? n.name });
+          for (const folder of subtreeSnapshot.folders) {
+            folder.nodes = folder.nodes.map(withOldName);
+          }
 
           // Identify real items that must receive their own `delete_file` / `delete_folder` op
           // because they live outside any real folder being deleted on Drive (either moved into a
@@ -1873,9 +2200,6 @@ export function enqueueOrCoalesceOp(
               if (realIdsNeedingDelete.has(cur)) {
                 return true;
               }
-              if (!isUnflushedLocalRoot && cur === rootFolderId) {
-                return true;
-              }
               if (!folderSet.has(cur)) {
                 return false;
               }
@@ -1885,7 +2209,7 @@ export function enqueueOrCoalesceOp(
           };
 
           // First check real folders inside `folderSet` (excluding rootFolderId), then real files.
-          for (const fid of folderIdsArr) {
+          for (const fid of isUnflushedLocalRoot ? folderIdsArr : []) {
             if (fid === rootFolderId || isLocalId(fid)) {
               continue;
             }
@@ -1900,7 +2224,7 @@ export function enqueueOrCoalesceOp(
               realIdsNeedingDelete.set(fid, "folder");
             }
           }
-          for (const fileId of fileIdsArr) {
+          for (const fileId of isUnflushedLocalRoot ? fileIdsArr : []) {
             if (isLocalId(fileId)) {
               continue;
             }
@@ -1926,6 +2250,7 @@ export function enqueueOrCoalesceOp(
           // and emit a follow-up `delete_*` for it so Drive trashes it once it remaps.
           for (const o of all) {
             if (
+              isUnflushedLocalRoot &&
               !isMutable(o) &&
               o.targetId !== rootFolderId &&
               (o.kind === "create_file" || o.kind === "create_folder") &&
@@ -1998,17 +2323,18 @@ export function enqueueOrCoalesceOp(
           // Preserve original pre-rename/move snapshot for `rootFolderId` if deleting a real folder.
           let rootPreviousParentId = incoming.previousParentId;
           let rootPreviousNode = incoming.previousNode;
-          const rootEarliestRename = earliestRenameByTarget.get(rootFolderId);
-          if (rootEarliestRename !== undefined && rootPreviousNode !== undefined) {
-            rootPreviousNode = { ...rootPreviousNode, name: rootEarliestRename.previousName };
+          if (rootPreviousNode !== undefined) {
+            rootPreviousNode = withOldName(rootPreviousNode);
           }
-          const rootEarliestMove = earliestMoveByTarget.get(rootFolderId);
-          if (rootEarliestMove?.previousParentId !== undefined) {
-            rootPreviousParentId = rootEarliestMove.previousParentId;
+          const rootMove = all.find(
+            (o) => o.kind === "move_folder" && o.targetId === rootFolderId && isDropped(o),
+          );
+          if (rootMove?.kind === "move_folder" && rootMove.previousParentId !== undefined) {
+            rootPreviousParentId = rootMove.previousParentId;
           }
 
-          // Cancel all mutable ops targeting any folder or file inside the deleted subtree.
           let alreadyHasRootDelete = false;
+          let conditionalDelete: PendingOp | undefined;
           for (const o of all) {
             if (!isMutable(o) || o.seq === undefined) {
               continue;
@@ -2018,17 +2344,18 @@ export function enqueueOrCoalesceOp(
               o.kind === "delete_folder" &&
               !isUnflushedLocalRoot
             ) {
-              alreadyHasRootDelete = true;
-              activeOp = o;
               if (o.onlyIfEmpty === true && incoming.onlyIfEmpty !== true) {
                 // An explicit delete outranks a trash-only-if-empty one queued earlier.
                 const { onlyIfEmpty: _conditional, ...unconditional } = o;
-                await db.ops.put(unconditional);
-                activeOp = unconditional;
+                conditionalDelete = unconditional;
+                await db.ops.delete(o.seq);
+              } else {
+                alreadyHasRootDelete = true;
+                activeOp = o;
               }
               continue;
             }
-            if (folderSet.has(o.targetId) || fileSet.has(o.targetId)) {
+            if (isDropped(o)) {
               await db.ops.delete(o.seq);
               cancelledOpIds.push(o.opId);
             }
@@ -2057,21 +2384,40 @@ export function enqueueOrCoalesceOp(
           }
           await removeIdsFromDbFolders(db, new Set([rootFolderId]), now);
 
+          const remainingOps = await db.ops.orderBy("seq").toArray();
+          const localParents = [
+            ...cachedParentById,
+            ...(options?.knownDescendantFolderIds ?? []).map((id) => [id, rootFolderId] as const),
+          ];
+          const withWaits = (op: PendingOp): PendingOp => {
+            if (op.kind !== "delete_folder") {
+              return op;
+            }
+            return {
+              ...op,
+              waitsForOpIds: opsMovingThrough(op.targetId, remainingOps, localParents),
+            };
+          };
+
           // Insert emitted delete ops for real items moved into the deleted subtree.
           const addedEmitted: PendingOp[] = [];
           for (const emitted of emittedDeleteOps) {
-            addedEmitted.push(await addOp(emitted));
+            addedEmitted.push(await addOp(withWaits(emitted)));
           }
           emittedDeleteOps.length = 0;
           emittedDeleteOps.push(...addedEmitted);
 
           if (!isUnflushedLocalRoot && !alreadyHasRootDelete) {
-            activeOp = await addOp({
-              ...incoming,
-              previousParentId: rootPreviousParentId,
-              previousNode: rootPreviousNode,
-              previousSubtree: subtreeSnapshot,
-            });
+            activeOp = await addOp(
+              withWaits(
+                conditionalDelete ?? {
+                  ...incoming,
+                  previousParentId: rootPreviousParentId,
+                  previousNode: rootPreviousNode,
+                  previousSubtree: subtreeSnapshot,
+                },
+              ),
+            );
           }
         }
 
@@ -2092,7 +2438,7 @@ export function enqueueOrCoalesceOp(
         };
       },
     );
-  }, fallback);
+  });
 }
 
 export interface RemapLocalIdOptions {
@@ -2166,14 +2512,7 @@ function rewriteOpIdReferences(op: PendingOp, localId: string, realId: string): 
  * `outbox`, and `ops` inside a single Dexie `rw` transaction.
  */
 export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLocalIdResult> {
-  const fallback: RemapLocalIdResult = {
-    hasChainedOutbox: false,
-    hasFollowUpRename: false,
-    displayNode: options.realNode,
-    rewrittenOps: [],
-  };
-
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
       const {
         completedOpId,
@@ -2318,7 +2657,7 @@ export function remapLocalIdInDb(options: RemapLocalIdOptions): Promise<RemapLoc
         rewrittenOps,
       };
     });
-  }, fallback);
+  });
 }
 
 export interface RemapItemIdResult {
@@ -2338,14 +2677,7 @@ export function remapItemIdInDb(
   node: DriveNode,
   options?: { completedOpId?: string },
 ): Promise<RemapItemIdResult> {
-  const fallback: RemapItemIdResult = {
-    hasOutbox: false,
-    hasFollowUpRename: false,
-    displayNode: node,
-    rewrittenOps: [],
-  };
-
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction("rw", [db.folders, db.files, db.outbox, db.ops], async () => {
       const now = Date.now();
       const completedOpId = options?.completedOpId;
@@ -2450,7 +2782,7 @@ export function remapItemIdInDb(
         rewrittenOps,
       };
     });
-  }, fallback);
+  });
 }
 
 /** Restores a locally deleted file back into IndexedDB, with its unsent edit, on Discard. */
@@ -2523,7 +2855,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
   remainingOps: PendingOp[];
   claimReleases: ClaimRelease[];
 }> {
-  const fallback = {
+  const nothingDiscarded = {
     discarded: null,
     cancelledOpIds: [],
     removedLocalFileIds: [],
@@ -2533,7 +2865,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
     claimReleases: [],
   };
 
-  return safe(async (db) => {
+  return keep(async (db) => {
     return await db.transaction(
       "rw",
       [db.meta, db.folders, db.files, db.outbox, db.ops],
@@ -2541,7 +2873,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
         const all = await db.ops.orderBy("seq").toArray();
         const target = all.find((o) => o.opId === opId);
         if (target === undefined || target.seq === undefined) {
-          return { ...fallback, remainingOps: all };
+          return { ...nothingDiscarded, remainingOps: all };
         }
 
         const now = Date.now();
@@ -2681,8 +3013,31 @@ export function discardPendingOpInDb(opId: string): Promise<{
                 o.targetId === target.targetId &&
                 o.kind === target.kind,
             );
+            const laterDelete = all.find(
+              (o) => o.targetId === target.targetId && o.kind.startsWith("delete_"),
+            );
             if (laterRename !== undefined) {
               await db.ops.put({ ...laterRename, previousName: target.previousName } as PendingOp);
+            } else if (laterDelete !== undefined && "previousNode" in laterDelete) {
+              const node = laterDelete.previousNode && {
+                ...laterDelete.previousNode,
+                name: target.previousName,
+              };
+              await db.ops.put({ ...laterDelete, previousNode: node });
+            }
+          } else if (target.kind === "move_file" || target.kind === "move_folder") {
+            const laterMove = all.find(
+              (o) =>
+                o.seq !== undefined &&
+                o.seq > target.seq! &&
+                o.targetId === target.targetId &&
+                (o.kind === target.kind || o.kind.startsWith("delete_")),
+            );
+            if (laterMove !== undefined) {
+              await db.ops.put({
+                ...laterMove,
+                previousParentId: target.previousParentId,
+              } as PendingOp);
             }
           }
         }
@@ -2700,7 +3055,7 @@ export function discardPendingOpInDb(opId: string): Promise<{
         };
       },
     );
-  }, fallback);
+  });
 }
 
 /**

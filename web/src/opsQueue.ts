@@ -9,6 +9,7 @@ import {
   fetchChildren,
   isNameExists,
   isNotFound,
+  isRateLimited,
   isTransientError,
   isUnauthenticated,
   moveFolder as apiMoveFolder,
@@ -30,9 +31,12 @@ import {
   discardPendingOpInDb,
   enqueueOrCoalesceOp,
   hasClaimRelease,
+  isPendingOpUnstored,
   markPendingOpPlanSent,
   moveCachedChild,
   opHeadsFor,
+  holdsFolderName,
+  opsHoldingBack,
   putPendingOp,
   readAllPendingOps,
   readCachedFile,
@@ -60,6 +64,7 @@ import { remapOpenFileId } from "./openDocument";
 import { withOpLock } from "./opLock";
 import {
   MAX_AUTO_RETRIES,
+  NotStoredError,
   retryDelayMs,
   useSyncQueue,
   type FileSyncState,
@@ -104,6 +109,8 @@ export type OpRuntimeStatus =
       error: unknown;
       /** Set while an automatic retry is scheduled: which attempt comes next, and when. */
       retry?: { attempt: number; maxAttempts: number; at: number };
+      /** Set when the change is only in memory: closing the page before it is sent loses it. */
+      notStored?: true;
     };
 
 export interface PendingOpView {
@@ -220,8 +227,37 @@ async function assertFolderEmpty(folderId: string): Promise<void> {
   }
 }
 
+/**
+ * Whether `op` needs a folder name that is still taken on the backend by a folder in `deleted`,
+ * whose delete is queued. Sent first, it would fail, or adopt the folder about to be trashed.
+ */
+function reusesDeletedName(
+  op: PendingOp,
+  parentId: string | undefined,
+  deleted: readonly PendingOp[],
+): boolean {
+  if (op.kind !== "create_folder" && op.kind !== "rename_folder" && op.kind !== "move_folder") {
+    return false;
+  }
+  const name = op.kind === "move_folder" ? op.targetName : op.name;
+  return holdsFolderName(deleted, parentId, name);
+}
+
+/**
+ * Whether `op` leaves its item inside the folder that `deletion` trashes. A folder missing from the
+ * delete's snapshot may have been moved out, so it does not count as inside.
+ */
+function endsInDeletedFolder(op: PendingOp, deletion: PendingOp): boolean {
+  return (
+    deletion.kind === "delete_folder" &&
+    "parentId" in op &&
+    (op.parentId === deletion.targetId ||
+      deletion.previousSubtree?.folders.some((f) => f.folderId === op.parentId) === true)
+  );
+}
+
 export function isPermanentOpError(error: unknown): boolean {
-  return !isTransientError(error);
+  return !isTransientError(error) && !(error instanceof NotStoredError);
 }
 
 /** Human-readable label for a queued structural op (used in SyncInspector). */
@@ -274,6 +310,16 @@ function nowIso(ts = Date.now()): string {
   return new Date(ts).toISOString();
 }
 
+/** Whether a later op, such as a second move or a delete, decides where `op`'s item ends. */
+function isSuperseded(op: PendingOp, ops: readonly PendingOp[]): boolean {
+  return ops.some(
+    (o) =>
+      (o.kind === op.kind || o.kind === "delete_file" || o.kind === "delete_folder") &&
+      o.targetId === op.targetId &&
+      (o.seq ?? 0) > (op.seq ?? 0),
+  );
+}
+
 function opTouchesAnyId(op: PendingOp, ids: ReadonlySet<string>): boolean {
   if (ids.has(op.targetId)) {
     return true;
@@ -308,6 +354,11 @@ export class OpsQueue {
   private backend: VaultBackend | undefined;
   private readonly states = new Map<string, OpRuntimeStatus>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Set while the server asks to slow down (429); sends the queue when it ends. It is not tied to
+   * the op that got the 429, which the user can undo in the meantime.
+   */
+  private rateLimitPause: { until: number; timer: ReturnType<typeof setTimeout> } | null = null;
   private readonly retryAttempts = new Map<string, number>();
   private readonly discardedOpIds = new Set<string>();
   private readonly activeOnlineOpIds = new Set<string>();
@@ -317,6 +368,8 @@ export class OpsQueue {
   /** Serializes claim-release passes within this tab. */
   private releaseChain: Promise<void> = Promise.resolve();
   private flushAgain = false;
+  /** Whether only retry timers asked for that extra pass. */
+  private flushAgainAutomatic = true;
   private hydrated = false;
   private globalEpoch = 0;
   private disposed = false;
@@ -419,6 +472,21 @@ export class OpsQueue {
     }
     this.retryTimers.clear();
     this.retryAttempts.clear();
+    clearTimeout(this.rateLimitPause?.timer);
+    this.rateLimitPause = null;
+  }
+
+  private pauseForRateLimit(delay: number): void {
+    const until = Date.now() + delay;
+    if (this.rateLimitPause !== null && this.rateLimitPause.until >= until) {
+      return;
+    }
+    clearTimeout(this.rateLimitPause?.timer);
+    const timer = setTimeout(() => {
+      this.rateLimitPause = null;
+      void this.flushAll({ automatic: true });
+    }, delay);
+    this.rateLimitPause = { until, timer };
   }
 
   private setOpState(opId: string, state: OpRuntimeStatus): void {
@@ -427,6 +495,42 @@ export class OpsQueue {
     }
     this.states.set(opId, state);
     this.emit();
+  }
+
+  private isWaitingForRetry(opId: string): boolean {
+    return this.states.get(opId)?.status === "error" && this.retryTimers.has(opId);
+  }
+
+  /** Whether an automatic flush must leave this operation alone: not due yet, or out of retries. */
+  private skipsAutomaticFlush(opId: string): boolean {
+    const state = this.states.get(opId);
+    return this.isWaitingForRetry(opId) || (state?.status === "error" && state.retry === undefined);
+  }
+
+  /** So that a 429 only postpones these ops: the automatic pass after it skips failed ones. */
+  private clearTransientErrors(): void {
+    for (const { opId } of this.ops) {
+      if (this.states.get(opId)?.status === "error" && !this.hasPermanentError(opId)) {
+        this.states.set(opId, this.waitingStatus(opId));
+      }
+    }
+  }
+
+  private hasPermanentError(opId: string): boolean {
+    const state = this.states.get(opId);
+    return state?.status === "error" && isPermanentOpError(state.error);
+  }
+
+  private isNotStored(opId: string): boolean {
+    const op = this.ops.find((o) => o.opId === opId);
+    return op !== undefined && isPendingOpUnstored(op);
+  }
+
+  /** Waiting for a connection, with a warning when the operation is only in memory. */
+  private waitingStatus(opId: string): OpRuntimeStatus {
+    return !isOnline() && this.isNotStored(opId)
+      ? { status: "error", error: new NotStoredError(), notStored: true }
+      : PENDING_STATUS;
   }
 
   private recordFailure(opId: string, error: unknown): void {
@@ -439,22 +543,27 @@ export class OpsQueue {
     }
     if (!isOnline() && error instanceof TypeError) {
       this.retryAttempts.delete(opId);
-      this.setOpState(opId, PENDING_STATUS);
+      this.setOpState(opId, this.waitingStatus(opId));
       return;
     }
+    const notStored = this.isNotStored(opId) ? { notStored: true as const } : {};
     const attempt = (this.retryAttempts.get(opId) ?? 0) + 1;
     if (!isTransientError(error) || attempt > MAX_AUTO_RETRIES) {
       this.retryAttempts.delete(opId);
-      this.setOpState(opId, { status: "error", error });
+      this.setOpState(opId, { status: "error", error, ...notStored });
       return;
     }
     this.retryAttempts.set(opId, attempt);
     const delay = retryDelayMs(attempt, error);
+    if (isRateLimited(error)) {
+      this.pauseForRateLimit(delay);
+    }
     const epoch = this.globalEpoch;
     this.setOpState(opId, {
       status: "error",
       error,
       retry: { attempt, maxAttempts: MAX_AUTO_RETRIES, at: Date.now() + delay },
+      ...notStored,
     });
     this.retryTimers.set(
       opId,
@@ -478,8 +587,13 @@ export class OpsQueue {
       }
     }
     for (const op of ops) {
-      if (!this.states.has(op.opId)) {
-        this.states.set(op.opId, PENDING_STATUS);
+      const state = this.states.get(op.opId);
+      const isWaiting =
+        state === undefined ||
+        state.status === "pending" ||
+        (state.status === "error" && state.error instanceof NotStoredError);
+      if (isWaiting) {
+        this.states.set(op.opId, this.waitingStatus(op.opId));
       }
     }
   }
@@ -886,7 +1000,7 @@ export class OpsQueue {
       };
     };
 
-    if (this.shouldQueueImmediately([parentId])) {
+    if (this.shouldQueueImmediately([parentId]) || holdsFolderName(this.ops, parentId, name)) {
       return queueLocally();
     }
 
@@ -983,7 +1097,7 @@ export class OpsQueue {
           // Clear any prior error (e.g. 409 on create_file resolved by renaming) and retry online.
           this.cancelRetry(result.activeOp.opId);
           this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, PENDING_STATUS);
+          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
           this.emit();
           if (isOnline()) {
             void this.flushAll();
@@ -1093,7 +1207,7 @@ export class OpsQueue {
         } else {
           this.cancelRetry(result.activeOp.opId);
           this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, PENDING_STATUS);
+          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
           this.emit();
           if (isOnline()) {
             void this.flushAll();
@@ -1287,7 +1401,7 @@ export class OpsQueue {
         } else {
           this.cancelRetry(result.activeOp.opId);
           this.retryAttempts.delete(result.activeOp.opId);
-          this.states.set(result.activeOp.opId, PENDING_STATUS);
+          this.states.set(result.activeOp.opId, this.waitingStatus(result.activeOp.opId));
           this.emit();
           if (isOnline()) {
             void this.flushAll();
@@ -1632,7 +1746,13 @@ export class OpsQueue {
       ...descendants.folderIds,
       ...descendants.fileIds,
     ];
-    if (this.shouldQueueImmediately(blockingIds)) {
+    // The tree no longer shows where a queued move came from, so any queued move sends the delete
+    // through the queue, which holds it back only for moves out of this folder.
+    // Read from storage, because another tab may have queued it.
+    const hasQueuedMove = (await readAllPendingOps()).some(
+      (o) => o.kind === "move_file" || o.kind === "move_folder",
+    );
+    if (hasQueuedMove || this.shouldQueueImmediately(blockingIds)) {
       return queueLocally();
     }
 
@@ -1753,14 +1873,21 @@ export class OpsQueue {
     }
     if (this.flushing !== null) {
       this.flushAgain = true;
+      this.flushAgainAutomatic &&= automatic;
       return this.flushing;
     }
 
     const epoch = this.globalEpoch;
     const run = (async () => {
+      let isAutomatic = automatic;
       do {
         this.flushAgain = false;
-        await this.drainOnce(epoch, force);
+        this.flushAgainAutomatic = true;
+        if (!isAutomatic) {
+          this.clearTransientErrors();
+        }
+        await this.drainOnce(epoch, { force, automatic: isAutomatic });
+        isAutomatic = this.flushAgainAutomatic;
       } while (this.flushAgain && this.isEpochCurrent(epoch) && isOnline());
     })().finally(() => {
       if (this.flushing === run) {
@@ -1772,7 +1899,10 @@ export class OpsQueue {
     return run;
   }
 
-  private async drainOnce(epoch: number, force: boolean): Promise<void> {
+  private async drainOnce(
+    epoch: number,
+    { force, automatic }: { force: boolean; automatic: boolean },
+  ): Promise<void> {
     await this.ensureHydrated(epoch);
     const blockedIds = new Set<string>();
     const attemptedInPass = new Set<string>();
@@ -1785,22 +1915,56 @@ export class OpsQueue {
         return;
       }
       this.syncOpsFromDb(ops);
+      if (this.rateLimitPause !== null) {
+        this.emit();
+        return;
+      }
 
+      // Rebuilt on every step: the moves a folder delete waits for can land later in this pass.
+      const heldIds = new Set<string>();
+      // Items whose op the backend refused, or that need such an item: only the user can go on.
+      const refusedIds = new Set<string>();
+      const refusedOpIds = new Set<string>();
+      const skipped: PendingOp[] = [];
+      // A refused op that would only put its item in the deleted folder is not worth waiting for.
+      const waitsForOthers = (op: PendingOp) => {
+        const holding = new Set(opsHoldingBack(op, ops));
+        return ops.some(
+          (o) => holding.has(o.opId) && !(refusedOpIds.has(o.opId) && endsInDeletedFolder(o, op)),
+        );
+      };
       let nextOp: PendingOp | undefined;
       for (const op of ops) {
-        if (this.activeOnlineOpIds.has(op.opId) || attemptedInPass.has(op.opId)) {
-          blockedIds.add(op.targetId);
-          continue;
+        if (
+          this.hasPermanentError(op.opId) ||
+          refusedIds.has(op.targetId) ||
+          ("parentId" in op && refusedIds.has(op.parentId))
+        ) {
+          refusedIds.add(op.targetId);
+          refusedOpIds.add(op.opId);
         }
         const isBlocked =
-          blockedIds.has(op.targetId) || ("parentId" in op && blockedIds.has(op.parentId));
+          this.activeOnlineOpIds.has(op.opId) ||
+          attemptedInPass.has(op.opId) ||
+          blockedIds.has(op.targetId) ||
+          ("parentId" in op && blockedIds.has(op.parentId)) ||
+          (!force && this.hasPermanentError(op.opId)) ||
+          (automatic && this.skipsAutomaticFlush(op.opId));
         if (isBlocked) {
           blockedIds.add(op.targetId);
+          skipped.push(op);
           continue;
         }
-        const st = this.states.get(op.opId);
-        if (!force && st?.status === "error" && isPermanentOpError(st.error)) {
-          blockedIds.add(op.targetId);
+        const parentId =
+          "parentId" in op ? op.parentId : knownParentId(this.queryClient, op.targetId);
+        const isHeld =
+          heldIds.has(op.targetId) ||
+          ("parentId" in op && heldIds.has(op.parentId)) ||
+          waitsForOthers(op) ||
+          reusesDeletedName(op, parentId, skipped);
+        if (isHeld) {
+          heldIds.add(op.targetId);
+          skipped.push(op);
           continue;
         }
         nextOp = op;
@@ -1820,6 +1984,13 @@ export class OpsQueue {
         return;
       }
     }
+  }
+
+  /** The folder to adopt under `name`, unless its delete is queued: new notes would go with it. */
+  private matchKeptFolder(children: DriveNode[], name: string): DriveNode | undefined {
+    const match = matchFolderChild(children, name);
+    const isDeleted = this.ops.some((o) => o.kind === "delete_folder" && o.targetId === match?.id);
+    return isDeleted ? undefined : match;
   }
 
   private async executeOp(op: PendingOp, epoch: number): Promise<"ok" | "blocked" | "offline"> {
@@ -1915,7 +2086,7 @@ export class OpsQueue {
             // When the parent's remote listing was not loaded before queueing, check it
             // case-insensitively first because the BFF conflict check is case-sensitive.
             fetchedParentChildren = await fetchChildren(op.parentId);
-            realNode = matchFolderChild(fetchedParentChildren, op.name);
+            realNode = this.matchKeptFolder(fetchedParentChildren, op.name);
             adoptedExisting = realNode !== undefined;
           }
           if (realNode === undefined) {
@@ -1924,7 +2095,7 @@ export class OpsQueue {
             } catch (err) {
               if (isNameExists(err) && op.adoptExistingOnConflict) {
                 fetchedParentChildren = await fetchChildren(op.parentId);
-                const existing = matchFolderChild(fetchedParentChildren, op.name);
+                const existing = this.matchKeptFolder(fetchedParentChildren, op.name);
                 if (existing === undefined) {
                   throw err;
                 }
@@ -2652,21 +2823,51 @@ export class OpsQueue {
     this.cancelRetry(opId);
     this.retryAttempts.delete(opId);
     if (this.ops.some((o) => o.opId === opId)) {
-      this.setOpState(opId, PENDING_STATUS);
+      this.setOpState(opId, this.waitingStatus(opId));
     }
     return this.flushAll();
   }
 
   /**
+   * Queued folder deletes, latest first, that wait for an op which discarding `opId` cancels:
+   * that op itself, or a move into the folder it creates.
+   */
+  private deletesWaitingForDiscarded(opId: string): PendingOp[] {
+    const cancelled = new Set([opId]);
+    const removedFolders = new Set<string>();
+    for (const op of this.ops) {
+      const insideRemoved = "parentId" in op && removedFolders.has(op.parentId);
+      if (insideRemoved) {
+        cancelled.add(op.opId);
+      }
+      if (
+        (op.kind === "create_folder" && (insideRemoved || op.opId === opId)) ||
+        (op.kind === "move_folder" && insideRemoved)
+      ) {
+        removedFolders.add(op.targetId);
+      }
+    }
+    return this.ops
+      .filter(
+        (op) => op.opId !== opId && opsHoldingBack(op, this.ops).some((id) => cancelled.has(id)),
+      )
+      .toReversed();
+  }
+
+  /**
    * Discards a queued structural op and cleanly rolls back its optimistic local changes in
    * Dexie and React Query (removing unsynced local creates, reverting renames/moves, or restoring
-   * locally deleted files/subtrees).
+   * locally deleted files/subtrees). Folder deletes waiting for it are discarded too: they would
+   * trash the item it puts back.
    */
   async discardOp(opId: string, reason?: "folder_not_empty"): Promise<void> {
     const epoch = this.globalEpoch;
     this.discardedOpIds.add(opId);
     this.cancelRetry(opId);
     this.retryAttempts.delete(opId);
+    for (const waiting of this.deletesWaitingForDiscarded(opId)) {
+      await this.discardOp(waiting.opId);
+    }
 
     const outcome = await this.runSerialized(async () => {
       const res = await discardPendingOpInDb(opId);
@@ -2676,10 +2877,7 @@ export class OpsQueue {
       }
 
       if (discarded.kind === "rename_file" || discarded.kind === "rename_folder") {
-        const hasOtherRename = res.remainingOps.some(
-          (o) => o.kind === discarded.kind && o.targetId === discarded.targetId,
-        );
-        if (!hasOtherRename) {
+        if (!isSuperseded(discarded, res.remainingOps)) {
           const current = findNode(this.queryClient, discarded.targetId);
           const reverted: DriveNode = {
             id: discarded.targetId,
@@ -2690,7 +2888,10 @@ export class OpsQueue {
           await renameCachedChild(discarded.targetId, reverted);
         }
       } else if (discarded.kind === "move_file" || discarded.kind === "move_folder") {
-        if (discarded.previousParentId !== undefined) {
+        if (
+          discarded.previousParentId !== undefined &&
+          !isSuperseded(discarded, res.remainingOps)
+        ) {
           const current = findNode(this.queryClient, discarded.targetId);
           const reverted: DriveNode = current ?? {
             id: discarded.targetId,
@@ -2753,10 +2954,7 @@ export class OpsQueue {
         setNoteLocked(fileId, false);
       }
     } else if (discarded.kind === "rename_file" || discarded.kind === "rename_folder") {
-      const hasOtherRename = outcome.remainingOps.some(
-        (o) => o.kind === discarded.kind && o.targetId === discarded.targetId,
-      );
-      if (!hasOtherRename) {
+      if (!isSuperseded(discarded, outcome.remainingOps)) {
         const current = findNode(this.queryClient, discarded.targetId);
         const reverted: DriveNode = {
           id: discarded.targetId,
@@ -2768,7 +2966,9 @@ export class OpsQueue {
         renameInVaultIndex(this.queryClient, discarded.targetId, reverted.name);
       }
     } else if (discarded.kind === "move_file" || discarded.kind === "move_folder") {
-      if (discarded.previousParentId !== undefined) {
+      if (isSuperseded(discarded, outcome.remainingOps)) {
+        // The item stays where its later move puts it.
+      } else if (discarded.previousParentId !== undefined) {
         const current = findNode(this.queryClient, discarded.targetId);
         const reverted: DriveNode = current ?? {
           id: discarded.targetId,

@@ -11,7 +11,12 @@ import {
   type OpRuntimeStatus,
 } from "../opsQueue";
 import { useBackend, usesDriveWording } from "../capabilities";
-import { isPermanentSyncError, useSyncStates, type FileSyncState } from "../syncQueue";
+import {
+  isPermanentSyncError,
+  NotStoredError,
+  useSyncStates,
+  type FileSyncState,
+} from "../syncQueue";
 import { findNode, VAULT_INDEX_KEY } from "../treeCache";
 import { useVaultSyncState } from "../vaultSync";
 import { CloudIcon, CloudOffIcon } from "./icons";
@@ -32,6 +37,9 @@ function statusLabel(state: QueuedState, drive: boolean): string {
   if (state.status === "pending") {
     return "Waiting to sync";
   }
+  if (state.error instanceof NotStoredError) {
+    return "Waiting to sync, not stored on this device";
+  }
   if (isConflict(state.error)) {
     return `Changed ${drive ? "on Drive" : "in storage"} — open the note to resolve`;
   }
@@ -47,6 +55,9 @@ function opStatusLabel(state: OpRuntimeStatus, drive: boolean): string {
   }
   if (state.status === "pending") {
     return "Waiting to sync";
+  }
+  if (state.error instanceof NotStoredError) {
+    return "Waiting to sync, not stored on this device";
   }
   if (isNameExists(state.error)) {
     return `Name already exists ${drive ? "on Drive" : "in storage"}`;
