@@ -589,19 +589,30 @@ export class SyncQueue {
 
   /**
    * Renames a file while serialized against any in-flight content upload for the same file.
+   * `place` stores the answer, and calls `transferFileId` when the id changed: no edit is sent
+   * before it is done. Without `place` only this queue takes up the new id.
    */
-  renameFile(fileId: string, name: string): Promise<{ node: DriveNode; revision: string }> {
-    return this.patchMetadata(fileId, () => apiRenameFile(fileId, name));
+  renameFile(
+    fileId: string,
+    name: string,
+    place?: (node: DriveNode) => Promise<void>,
+  ): Promise<{ node: DriveNode; revision: string }> {
+    return this.patchMetadata(fileId, () => apiRenameFile(fileId, name), place);
   }
 
   /** Moves a file to another folder, serialized like a rename. */
-  moveFile(fileId: string, parentId: string): Promise<{ node: DriveNode; revision: string }> {
-    return this.patchMetadata(fileId, () => apiMoveFile(fileId, parentId));
+  moveFile(
+    fileId: string,
+    parentId: string,
+    place?: (node: DriveNode) => Promise<void>,
+  ): Promise<{ node: DriveNode; revision: string }> {
+    return this.patchMetadata(fileId, () => apiMoveFile(fileId, parentId), place);
   }
 
   private async patchMetadata(
     fileId: string,
     call: () => Promise<{ node: DriveNode; revision: string }>,
+    place?: (node: DriveNode) => Promise<void>,
   ): Promise<{ node: DriveNode; revision: string }> {
     // Wait for any previous rename or move on the same file to settle.
     let prevRename = this.renaming.get(fileId);
@@ -626,7 +637,9 @@ export class SyncQueue {
 
       // The answer carries a new revision but not Drive's text, which may have changed since this
       // device read it. The known text keeps its own revision, so the next save checks it first.
-      if (nextId !== fileId) {
+      if (place !== undefined) {
+        await place(result.node);
+      } else if (nextId !== fileId) {
         this.transferFileId(fileId, nextId);
         const contentKey = (id: string) => ["files", id, "content"];
         const content = this.queryClient.getQueryData(contentKey(fileId));

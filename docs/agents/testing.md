@@ -1,5 +1,19 @@
 # Testing
 
+## Fuzzing the sync queues
+
+`web/src/syncFuzz.test.ts` runs random sequences of edits, renames, lost answers, offline periods and closed tabs on the real `SyncQueue` and `OpsQueue`, with a server in memory. Its rules: every word typed and not discarded ends up in the vault, and no conflict appears unless the note was edited in two places, an edit was discarded, or a save lost its answer. `pnpm test:web` runs a few sequences from a fixed seed.
+
+After a change to `syncQueue.ts`, `opsQueue.ts`, `localCache.ts`, `noteContent.ts` or the save logic of `DocumentView.tsx`, search further with other seeds:
+
+```sh
+SYNC_FUZZ_SEED=$RANDOM SYNC_FUZZ_RUNS=10000 pnpm --dir web test src/syncFuzz.test.ts
+```
+
+A failure prints the shortest sequence it found; the same seed and number of runs find it again. Before fixing the app, reproduce the loss in a test of its own, next to those of the module at fault: a sequence stops meeting the bug as soon as the steps change.
+
+The `Tab` class there repeats the save logic of `DocumentView` without rendering, so keep the two alike. Not covered: folders, moves, notes not yet created, and on S3 a second tab or a lost answer to a rename (the edit then stays on the device under the old path).
+
 ## Reproducing a load flake
 
 A web test that passes alone but fails on a busy machine (CI, a shared host) depends on timing. Make it red on demand before fixing it:

@@ -17,6 +17,7 @@ import {
   putPendingOp,
   readAllCachedFolders,
   readAllPendingOps,
+  readAllPendingWrites,
   readCachedFile,
   readCachedVaultIndex,
   readClaimReleases,
@@ -51,9 +52,9 @@ import {
 } from "./treeExpanded";
 import { readTemplates } from "./vaultDocuments";
 import { VaultSync } from "./vaultSync";
-import { deferred, startServer } from "./test-app";
+import { contentResponse, deferred, startServer } from "./test-app";
 import { setOnline } from "./test-online";
-import { settled } from "./test-settled";
+import { nextTurn, settled } from "./test-settled";
 
 const server = startServer();
 
@@ -2449,7 +2450,17 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     await opsQueue.renameFile("s3-a", "Renamed.md");
 
     const patches: Array<{ id: string; body: Record<string, unknown> }> = [];
+    const stored: Array<{ id: string; text: string }> = [];
     server.use(
+      http.put("/api/files/:id/content", async ({ params, request }) => {
+        const id = String(params.id);
+        // Only the last path takes the edit, so it has to follow the note through both.
+        if (id !== "s3-c") {
+          return HttpResponse.json({ code: "unavailable", message: "Busy" }, { status: 503 });
+        }
+        stored.push({ id, text: await request.text() });
+        return new HttpResponse(null, { status: 204, headers: { ETag: '"etag-2"' } });
+      }),
       http.patch("/api/files/:id", async ({ params, request }) => {
         const id = String(params.id);
         const body = (await request.json()) as Record<string, unknown>;
@@ -2486,10 +2497,9 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     expect(isNoteLocked("s3-a")).toBe(false);
     expect(isNoteLocked("s3-b")).toBe(false);
     expect(isNoteLocked("s3-c")).toBe(true);
-    expect(await readPendingWrite("s3-a")).toBeUndefined();
-    expect(await readPendingWrite("s3-b")).toBeUndefined();
-    expect((await readPendingWrite("s3-c"))?.text).toBe("# Unsaved body");
-    expect(syncQueue.getFileState("s3-c").status).toBe("pending");
+    await vi.waitFor(() => expect(syncQueue.getFileState("s3-c").status).toBe("synced"));
+    expect(stored).toEqual([{ id: "s3-c", text: "# Unsaved body" }]);
+    expect(await readAllPendingWrites()).toEqual([]);
 
     unsubOpen();
     opsQueue.dispose();
@@ -2537,6 +2547,86 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     opsQueue.dispose();
     syncQueue.dispose();
   });
+
+  it.each(["rename", "queued rename", "move", "queued move"])(
+    "stores an edit made at any moment while the answer to a %s gives the note a new path",
+    async (kind) => {
+      const { queryClient, syncQueue, opsQueue } = makeHarness();
+      const isRename = kind.endsWith("rename");
+      const isQueued = kind.startsWith("queued");
+      queryClient.setQueryData(childrenKey("root"), [
+        makeNode("s3:dir", "dir", "folder"),
+        makeNode("s3:a.md", "a.md", "markdown"),
+      ]);
+      const vault = { id: "s3:a.md", text: "0", version: 1 };
+      const etag = () => `"v${vault.version}"`;
+      const refused: string[] = [];
+      let answered = deferred<void>();
+      server.use(
+        http.put("/api/files/:id/content", async ({ params, request }) => {
+          if (params.id !== vault.id) {
+            refused.push(String(params.id));
+            return HttpResponse.json({ code: "not_found", message: "Not found" }, { status: 404 });
+          }
+          if (request.headers.get("If-Match") !== etag()) {
+            return HttpResponse.json({ code: "conflict", message: "Conflict" }, { status: 412 });
+          }
+          vault.text = await request.text();
+          vault.version += 1;
+          return new HttpResponse(null, { status: 204, headers: { ETag: etag() } });
+        }),
+        http.get("/api/files/:id/content", () => contentResponse(vault.text, etag())),
+        http.patch("/api/files/:id", async ({ request }) => {
+          const { name, parentId } = (await request.json()) as { name?: string; parentId?: string };
+          vault.id = name === undefined ? `s3:${parentId}/a.md` : `s3:${name}`;
+          vault.version += 1;
+          answered.resolve();
+          return HttpResponse.json(makeNode(vault.id, name ?? "a.md", "markdown"), {
+            headers: { ETag: etag() },
+          });
+        }),
+      );
+      let shownId = vault.id;
+      opsQueue.onIdRemapped(({ realId }) => {
+        shownId = realId;
+      });
+      const place = (round: number) =>
+        isRename
+          ? opsQueue.renameFile(shownId, `n${round}.md`)
+          : opsQueue.moveNode({
+              id: shownId,
+              name: "a.md",
+              kind: "markdown",
+              toParentId: `dir${round}`,
+            });
+
+      for (let turns = 0; turns < 40; turns += 1) {
+        answered = deferred();
+        const { text, version } = vault;
+        if (isQueued) {
+          setOnline(false);
+          await place(turns);
+          setOnline(true);
+        }
+        const placed = isQueued ? opsQueue.flushAll() : place(turns);
+        await answered.promise;
+        for (let turn = 0; turn < turns; turn += 1) {
+          await nextTurn();
+        }
+        syncQueue.enqueueSave(shownId, `${text}+`, `"v${version}"`, text, { knownText: text });
+        await placed;
+        await settled();
+        expect({ turns, refused, text: vault.text }).toEqual({
+          turns,
+          refused: [],
+          text: `${text}+`,
+        });
+        expect(await readAllPendingWrites()).toEqual([]);
+      }
+      opsQueue.dispose();
+      syncQueue.dispose();
+    },
+  );
 
   it.each(["create", "queued create", "rename"])(
     "saves edits to a note that takes a deleted note's path by a %s",
