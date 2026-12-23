@@ -1315,10 +1315,11 @@ describe("folder picker", () => {
     const status = await within(dialog).findByTestId("link-maintenance-status");
     await vi.waitFor(() => {
       expect(status).toHaveTextContent(/No legacy links needed conversion/i);
+      // An effect moves the focus just after the summary shows.
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole("button", { name: "Convert legacy links" }),
+      );
     });
-    expect(document.activeElement).toBe(
-      within(dialog).getByRole("button", { name: "Convert legacy links" }),
-    );
 
     // Repair: opening confirm moves focus to Cancel, cancel and completion restore Repair links.
     const repairTrigger = within(dialog).getByRole("button", { name: "Repair links" });
@@ -1345,10 +1346,11 @@ describe("folder picker", () => {
     );
     await vi.waitFor(() => {
       expect(status).toHaveTextContent(/No fallback image links needed repair/i);
+      // An effect moves the focus just after the summary shows.
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole("button", { name: "Repair links" }),
+      );
     });
-    expect(document.activeElement).toBe(
-      within(dialog).getByRole("button", { name: "Repair links" }),
-    );
   });
 });
 
