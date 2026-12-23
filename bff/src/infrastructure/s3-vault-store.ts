@@ -63,6 +63,7 @@ import {
   HIDDEN_DIR_NAME,
   isHiddenPath,
   isHiddenSegment,
+  isValidPathSegment,
   isValidTrashFolderName,
   joinRelPath,
   parentIdOfRelPath,
@@ -82,6 +83,10 @@ const NON_NATIVE_FILE_MIME = "application/octet-stream";
 const MARKDOWN_MIME = "text/markdown; charset=utf-8";
 const JSON_MIME = "application/json; charset=utf-8";
 const MAX_SIDECAR_ATTEMPTS = 3;
+/** Pages of 1,000 keys read by one folder walk: stays under the Workers Free 50-subrequest limit. */
+const MAX_WALK_PAGES = 45;
+/** Sorts after every key of a folder when appended to its prefix. */
+const LAST_KEY = "\u{10ffff}";
 const FOLDER_BATCH_KEYS = 10;
 const MAX_SUBREQUESTS_PER_BATCH = 44;
 const MAX_SUBREQUESTS_PER_REQUEST = 50;
@@ -114,6 +119,31 @@ export const S3_CAPABILITIES: VaultCapabilities = {
 const byName = (a: VaultItem, b: VaultItem): number =>
   a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
+const folderItem = (relPath: string, name: string, parentId: string): VaultItem => ({
+  id: encodeVaultPath(relPath),
+  name,
+  kind: "folder",
+  modifiedTime: S3.EPOCH_ISO,
+  parents: [parentId],
+  live: true,
+  blob: false,
+});
+
+const fileItem = (
+  relPath: string,
+  name: string,
+  parentId: string,
+  modifiedTime: string,
+): VaultItem => ({
+  id: encodeVaultPath(relPath),
+  name,
+  kind: kindOf({ name, mimeType: NON_NATIVE_FILE_MIME }),
+  modifiedTime,
+  parents: [parentId],
+  live: true,
+  blob: true,
+});
+
 const rootItem: VaultItem = {
   id: ACCOUNT_ROOT_ID,
   name: ACCOUNT_ROOT_NAME,
@@ -145,6 +175,14 @@ const randomTrashFileName = (name: string): string => {
     .join("")
     .replace(/[.\s]+$/, "");
   return `${base === "" ? token : `${base}${suffix}`}${extension}`;
+};
+
+/** The prefix of the hidden folder `key` lies in, looking below `listPrefix` only. */
+const hiddenPrefixOf = (key: string | undefined, listPrefix: string): string | undefined => {
+  if (key === undefined) return undefined;
+  const folders = key.slice(listPrefix.length).split("/").slice(0, -1);
+  const at = folders.findIndex(isHiddenSegment);
+  return at === -1 ? undefined : `${listPrefix}${folders.slice(0, at + 1).join("/")}/`;
 };
 
 /** Binds an op key to the account-relative source path as `<key>.<16-byte SHA-256 hex>`. */
@@ -242,15 +280,7 @@ export const s3VaultStore = (
               if (name === "" || isHiddenSegment(name) || name.includes("/")) continue;
               if (byItemName.has(name)) continue;
               const childRel = relPath === "" ? name : `${relPath}/${name}`;
-              byItemName.set(name, {
-                id: encodeVaultPath(childRel),
-                name,
-                kind: "folder",
-                modifiedTime: S3.EPOCH_ISO,
-                parents: [folderId],
-                live: true,
-                blob: false,
-              });
+              byItemName.set(name, folderItem(childRel, name, folderId));
             }
 
             for (const obj of page.contents) {
@@ -259,15 +289,7 @@ export const s3VaultStore = (
               if (name === "" || isHiddenSegment(name) || name.includes("/")) continue;
               const childRel = relPath === "" ? name : `${relPath}/${name}`;
               // Object wins if a key is both an object and a prefix.
-              byItemName.set(name, {
-                id: encodeVaultPath(childRel),
-                name,
-                kind: kindOf({ name, mimeType: NON_NATIVE_FILE_MIME }),
-                modifiedTime: obj.lastModified,
-                parents: [folderId],
-                live: true,
-                blob: true,
-              });
+              byItemName.set(name, fileItem(childRel, name, folderId, obj.lastModified));
             }
 
             if (!page.isTruncated || page.nextContinuationToken === undefined) break;
@@ -275,6 +297,83 @@ export const s3VaultStore = (
           }
 
           return [...byItemName.values()].sort(byName);
+        }),
+      );
+
+    /**
+     * Reads every key under `rootFolderId` with flat list pages and derives the folders from the
+     * keys: `children` maps a folder id to its live items, as `listChildrenImpl` answers them.
+     */
+    const readTree = (
+      rootFolderId: string,
+    ): Effect.Effect<
+      {
+        readonly children: ReadonlyMap<string, ReadonlyArray<VaultItem>>;
+        readonly partial: boolean;
+      },
+      StoreFailure
+    > =>
+      run(
+        Effect.gen(function* () {
+          const { prefix: acctPrefix, relPath: rootRel } = yield* resolveAny(rootFolderId);
+          const listPrefix = rootRel === "" ? acctPrefix : `${acctPrefix}${rootRel}/`;
+          interface Folder {
+            readonly id: string;
+            readonly items: Map<string, VaultItem>;
+          }
+          const root: Folder = { id: rootFolderId, items: new Map() };
+          /** By path under the account prefix; `undefined` marks a path that is never listed. */
+          const folders = new Map<string, Folder | undefined>([[rootRel, root]]);
+          const folderAt = (relPath: string): Folder | undefined => {
+            if (folders.has(relPath)) return folders.get(relPath);
+            const name = baseNameOfRelPath(relPath);
+            const parent = folderAt(parentRelPath(relPath));
+            let folder: Folder | undefined;
+            if (parent !== undefined && isValidPathSegment(name) && !isHiddenSegment(name)) {
+              const item = folderItem(relPath, name, parent.id);
+              folder = { id: item.id, items: new Map() };
+              if (!parent.items.has(name)) parent.items.set(name, item);
+            }
+            folders.set(relPath, folder);
+            return folder;
+          };
+
+          let next: { readonly continuationToken?: string; readonly startAfter?: string } = {};
+          let canSkip = true;
+          let partial = true;
+          for (let pages = 0; pages < MAX_WALK_PAGES; pages++) {
+            const page = yield* S3.listObjectsV2(config, listPrefix, next);
+            // A store that ignores `start-after` starts over: read it to the end without skipping.
+            const first = page.contents[0]?.key;
+            if (next.startAfter !== undefined && first !== undefined && first <= next.startAfter)
+              canSkip = false;
+            for (const { key, lastModified } of page.contents) {
+              if (!key.startsWith(listPrefix)) continue;
+              const relPath = key.slice(acctPrefix.length);
+              const folder = folderAt(parentRelPath(relPath));
+              const name = baseNameOfRelPath(relPath);
+              if (folder === undefined || name === "" || isHiddenSegment(name)) continue;
+              // Object wins if a key is both an object and a prefix.
+              folder.items.set(name, fileItem(relPath, name, folder.id, lastModified));
+            }
+            if (!page.isTruncated || page.nextContinuationToken === undefined) {
+              partial = false;
+              break;
+            }
+            const hidden = canSkip
+              ? hiddenPrefixOf(page.contents.at(-1)?.key, listPrefix)
+              : undefined;
+            next =
+              hidden === undefined
+                ? { continuationToken: page.nextContinuationToken }
+                : { startAfter: `${hidden}${LAST_KEY}` };
+          }
+
+          const children = new Map<string, ReadonlyArray<VaultItem>>();
+          for (const folder of folders.values())
+            if (folder !== undefined)
+              children.set(folder.id, [...folder.items.values()].sort(byName));
+          return { children, partial };
         }),
       );
 
@@ -698,6 +797,16 @@ export const s3VaultStore = (
       getItem: getItemImpl,
 
       listChildren: listChildrenImpl,
+
+      folderWalk: (rootFolderId) => {
+        let tree: Effect.Success<ReturnType<typeof readTree>> | undefined;
+        return (folderIds) =>
+          Effect.gen(function* () {
+            tree ??= yield* readTree(rootFolderId);
+            const { children, partial } = tree;
+            return { listings: folderIds.map((id) => children.get(id) ?? []), partial };
+          });
+      },
 
       listSubfolders: (folderId) =>
         listChildrenImpl(folderId).pipe(

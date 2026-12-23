@@ -331,11 +331,9 @@ export const findChildFolders = (
   accessToken: string,
   parentId: string,
 ): DriveEffect<ReadonlyArray<DriveFile>> =>
-  listAll(
-    accessToken,
-    `'${parentId}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`,
-    "createdTime",
-  );
+  listAll(accessToken, `'${parentId}' in parents and mimeType='${FOLDER_MIME}' and trashed=false`, {
+    orderBy: "createdTime",
+  });
 
 /** v3 `files.create` of a subfolder inside `parentId`; returns the new node. */
 export const createFolder = (
@@ -456,7 +454,7 @@ export const searchFiles = (
 const listAll = (
   accessToken: string,
   q: string,
-  orderBy?: string,
+  options: { readonly orderBy?: string; readonly parents?: boolean } = {},
 ): DriveEffect<ReadonlyArray<DriveFile>> =>
   Effect.gen(function* () {
     const base = yield* driveBase;
@@ -467,8 +465,12 @@ const listAll = (
         ["q", q],
         ["pageSize", "1000"],
       ];
-      if (orderBy !== undefined) fields.push(["orderBy", orderBy]);
-      fields.push(["fields", "nextPageToken,files(id,name,mimeType,modifiedTime,createdTime)"]);
+      if (options.orderBy !== undefined) fields.push(["orderBy", options.orderBy]);
+      const parents = options.parents === true ? ",parents" : "";
+      fields.push([
+        "fields",
+        `nextPageToken,files(id,name,mimeType,modifiedTime,createdTime${parents})`,
+      ]);
       if (pageToken !== undefined) fields.push(["pageToken", pageToken]);
       const query = new URLSearchParams(fields).toString();
       const page = yield* call(
@@ -490,6 +492,50 @@ export const listChildren = (
   folderId: string,
 ): DriveEffect<ReadonlyArray<DriveFile>> =>
   listAll(accessToken, `'${folderId}' in parents and trashed=false`);
+
+/** Folders asked for in one `files.list` query, so its URL stays under 2 kB of ids. */
+const FOLDERS_PER_QUERY = 25;
+/** `files.list` queries of one folder walk that run at once. */
+const LIST_CONCURRENCY = 4;
+
+/**
+ * The live children of each folder in `folderIds`, in the same order, with one `files.list` query
+ * for every `FOLDERS_PER_QUERY` folders. The ids are spliced into `q`, so callers must have checked
+ * them with `isValidId`.
+ */
+export const listChildrenOfEach = (
+  accessToken: string,
+  folderIds: ReadonlyArray<string>,
+): DriveEffect<ReadonlyArray<ReadonlyArray<DriveFile>>> => {
+  const groups: Array<ReadonlyArray<string>> = [];
+  for (let i = 0; i < folderIds.length; i += FOLDERS_PER_QUERY)
+    groups.push(folderIds.slice(i, i + FOLDERS_PER_QUERY));
+  return Effect.forEach(groups, (group) => listGroup(accessToken, group), {
+    concurrency: LIST_CONCURRENCY,
+  }).pipe(Effect.map((listings) => listings.flat()));
+};
+
+const listGroup = (
+  accessToken: string,
+  group: ReadonlyArray<string>,
+): DriveEffect<ReadonlyArray<ReadonlyArray<DriveFile>>> =>
+  Effect.gen(function* () {
+    if (group.length > 1) {
+      const anyParent = group.map((id) => `'${id}' in parents`).join(" or ");
+      const files = yield* listAll(accessToken, `(${anyParent}) and trashed=false`, {
+        parents: true,
+      });
+      const byParent = new Map(group.map((id) => [id, [] as Array<DriveFile>]));
+      let placed = true;
+      for (const file of files) {
+        placed &&= file.parents.some((id) => byParent.has(id));
+        for (const id of file.parents) byParent.get(id)?.push(file);
+      }
+      // Drive leaves `parents` out when the user cannot see it: then ask folder by folder.
+      if (placed) return group.map((id) => byParent.get(id)!);
+    }
+    return yield* Effect.forEach(group, (id) => listChildren(accessToken, id));
+  });
 
 /**
  * v3 `files.list` for the live subfolders of a folder (`root` is My Drive), following

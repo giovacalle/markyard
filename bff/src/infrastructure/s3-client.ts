@@ -666,6 +666,8 @@ export const listObjectsV2 = (
     readonly delimiter?: string;
     readonly maxKeys?: number;
     readonly continuationToken?: string;
+    /** Lists only keys after this one; some stores ignore it. */
+    readonly startAfter?: string;
   } = {},
 ): Effect.Effect<ListObjectsPage, StoreFailure, S3R> =>
   Effect.gen(function* () {
@@ -678,6 +680,7 @@ export const listObjectsV2 = (
     if (options.continuationToken !== undefined) {
       query.push(["continuation-token", options.continuationToken]);
     }
+    if (options.startAfter !== undefined) query.push(["start-after", options.startAfter]);
     const signed = yield* signS3Request(config, { method: "GET", key: "", query });
     const res = yield* sendRequest(
       new Request(signed.url, { method: "GET", headers: signed.headers }),

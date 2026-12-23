@@ -206,6 +206,18 @@ export type FolderStep<A> =
   | { readonly done: false; readonly cursor: string; readonly processed: number };
 
 /**
+ * Answers the live children of each asked folder, in the same order. `partial` is set when the
+ * store reached its own limit, so children may be missing.
+ */
+export type FolderWalk = (folderIds: ReadonlyArray<string>) => Effect.Effect<
+  {
+    readonly listings: ReadonlyArray<ReadonlyArray<VaultItem>>;
+    readonly partial: boolean;
+  },
+  StoreFailure
+>;
+
+/**
  * Storage port for notes, folders, attachments, and optional backend capabilities (ADR 0007).
  *
  * Capability invariant: each boolean flag in `capabilities` except `trash` is `true` iff its
@@ -235,6 +247,11 @@ export interface VaultStoreService {
   readonly listChildren: (
     folderId: string,
   ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;
+  /**
+   * Opens one walk of the folders under `rootFolderId`. A store may answer the walk with fewer
+   * calls than one per folder: Drive lists several folders per query, S3 reads the tree flat.
+   */
+  readonly folderWalk: (rootFolderId: string) => FolderWalk;
   readonly listSubfolders: (
     folderId: string,
   ) => Effect.Effect<ReadonlyArray<VaultItem>, StoreFailure>;

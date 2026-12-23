@@ -124,6 +124,15 @@ export const driveVaultStore = (
           run(
             Drive.listChildren(accessToken, folderId).pipe(Effect.map((fs) => fs.map(toVaultItem))),
           ),
+        folderWalk: () => (folderIds) =>
+          run(
+            Drive.listChildrenOfEach(accessToken, folderIds).pipe(
+              Effect.map((listings) => ({
+                listings: listings.map((files) => files.map(toVaultItem)),
+                partial: false,
+              })),
+            ),
+          ),
         listSubfolders: (folderId) =>
           run(
             Drive.listChildFolders(accessToken, folderId).pipe(
