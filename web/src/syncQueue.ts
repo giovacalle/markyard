@@ -28,6 +28,7 @@ import {
   type PendingWrite,
 } from "./localCache";
 import { isLocalId } from "./localIds";
+import { RetryScheduler } from "./retryScheduler";
 
 export type FileSyncState =
   | { status: "idle" }
@@ -128,8 +129,7 @@ export class SyncQueue {
   /** Global and per-file cancellation epochs: bumped by `resetAll`, `discardFile`, `cancelDeletedFile`. */
   private globalEpoch = 0;
   private readonly fileEpochs = new Map<string, number>();
-  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly retryAttempts = new Map<string, number>();
+  private readonly retries = new RetryScheduler();
   /** Files waiting for an upload slot with their flush options, and the workers uploading them. */
   private readonly drainQueue = new Map<string, FlushOptions>();
   private readonly drainWorkers = new Set<Promise<void>>();
@@ -295,22 +295,6 @@ export class SyncQueue {
     }
   }
 
-  private cancelRetry(fileId: string): void {
-    const timer = this.retryTimers.get(fileId);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      this.retryTimers.delete(fileId);
-    }
-  }
-
-  private cancelAllRetries(): void {
-    for (const timer of this.retryTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.retryTimers.clear();
-    this.retryAttempts.clear();
-  }
-
   /** Marks an edit as waiting for a connection, or warns when it is only in memory. */
   private wait(fileId: string): void {
     this.setFileState(
@@ -323,18 +307,17 @@ export class SyncQueue {
 
   /** Records a failed upload; transient failures get a bounded, backed-off automatic retry. */
   private fail(fileId: string, error: unknown): void {
-    this.cancelRetry(fileId);
-    const attempt = (this.retryAttempts.get(fileId) ?? 0) + 1;
+    this.retries.cancel(fileId);
+    const attempt = this.retries.nextAttempt(fileId);
     if (isRateLimited(error)) {
       this.pausedUntil = Math.max(this.pausedUntil, Date.now() + retryDelayMs(attempt, error));
     }
     const notStored = isPendingWriteUnstored(fileId) ? { notStored: true as const } : {};
     if (!isTransientError(error) || attempt > MAX_AUTO_RETRIES) {
-      this.retryAttempts.delete(fileId);
+      this.retries.reset(fileId);
       this.setFileState(fileId, { status: "error", error, ...notStored });
       return;
     }
-    this.retryAttempts.set(fileId, attempt);
     const delay = retryDelayMs(attempt, error);
     const epoch = this.captureEpoch(fileId);
     this.setFileState(fileId, {
@@ -343,16 +326,12 @@ export class SyncQueue {
       retry: { attempt, maxAttempts: MAX_AUTO_RETRIES, at: Date.now() + delay },
       ...notStored,
     });
-    this.retryTimers.set(
-      fileId,
-      setTimeout(() => {
-        this.retryTimers.delete(fileId);
-        if (this.isCurrent(fileId, epoch)) {
-          this.drainQueue.set(fileId, { force: true, automatic: true });
-          void this.startDrain();
-        }
-      }, delay),
-    );
+    this.retries.schedule(fileId, attempt, delay, () => {
+      if (this.isCurrent(fileId, epoch)) {
+        this.drainQueue.set(fileId, { force: true, automatic: true });
+        void this.startDrain();
+      }
+    });
   }
 
   /**
@@ -459,8 +438,7 @@ export class SyncQueue {
     const baseText = canInheritSynced ? (syncedText ?? fallbackBaseText) : fallbackBaseText;
     const epoch = this.captureEpoch(fileId);
     this.bumpGeneration(fileId);
-    this.cancelRetry(fileId);
-    this.retryAttempts.delete(fileId);
+    this.retries.reset(fileId);
     this.queryClient.setQueryData(["files", fileId, "content"], { text, revision });
     this.setFileState(
       fileId,
@@ -660,8 +638,7 @@ export class SyncQueue {
     }
     if (!automatic) {
       // A user- or app-driven flush starts a fresh round of automatic retries.
-      this.cancelRetry(fileId);
-      this.retryAttempts.delete(fileId);
+      this.retries.reset(fileId);
     }
     const existing = this.inFlight.get(fileId);
     if (existing !== undefined) {
@@ -783,7 +760,7 @@ export class SyncQueue {
         return "stop";
       }
       this.onNetworkSuccess?.();
-      this.retryAttempts.delete(fileId);
+      this.retries.reset(fileId);
       this.bumpGeneration(fileId);
       this.setSynced(fileId, newRevision, syncedText, true);
       const next = await this.chainWrite(fileId, async () => {
@@ -889,8 +866,7 @@ export class SyncQueue {
   discardFile(fileId: string, confirmedRevision?: string, confirmedText?: string): Promise<void> {
     this.bumpFileEpoch(fileId);
     this.abortInFlight(fileId);
-    this.cancelRetry(fileId);
-    this.retryAttempts.delete(fileId);
+    this.retries.reset(fileId);
     this.bumpGeneration(fileId);
     const epoch = this.captureEpoch(fileId);
     const generation = this.writeGeneration(fileId);
@@ -954,8 +930,7 @@ export class SyncQueue {
     this.deletedFiles.add(fileId);
     this.bumpFileEpoch(fileId);
     this.abortInFlight(fileId);
-    this.cancelRetry(fileId);
-    this.retryAttempts.delete(fileId);
+    this.retries.reset(fileId);
     this.bumpGeneration(fileId);
     this.syncedRevisions.delete(fileId);
     this.syncedTexts.delete(fileId);
@@ -995,8 +970,7 @@ export class SyncQueue {
       return;
     }
     this.bumpFileEpoch(localId);
-    this.cancelRetry(localId);
-    this.retryAttempts.delete(localId);
+    this.retries.reset(localId);
     this.fileEpochs.delete(localId);
 
     const nextGen = Math.max(this.writeGeneration(localId), this.writeGeneration(realId)) + 1;
@@ -1040,7 +1014,7 @@ export class SyncQueue {
     }
     // The epoch stays: starting over from zero would let a save still waiting go on under `oldId`.
     this.bumpFileEpoch(oldId);
-    this.cancelRetry(oldId);
+    this.retries.moveAttempts(oldId, newId);
     const queued = this.drainQueue.get(oldId);
     if (queued !== undefined) {
       this.drainQueue.delete(oldId);
@@ -1057,12 +1031,6 @@ export class SyncQueue {
     if (discardVer !== undefined) {
       this.discardVersions.delete(oldId);
       this.discardVersions.set(newId, discardVer);
-    }
-
-    const attempts = this.retryAttempts.get(oldId);
-    if (attempts !== undefined) {
-      this.retryAttempts.delete(oldId);
-      this.retryAttempts.set(newId, attempts);
     }
 
     if (this.deletedFiles.delete(oldId)) {
@@ -1103,7 +1071,7 @@ export class SyncQueue {
     this.drainWorkers.clear();
     this.pausedUntil = 0;
     this.abortAllInFlight();
-    this.cancelAllRetries();
+    this.retries.resetAll();
     this.states.clear();
     this.syncedRevisions.clear();
     this.syncedTexts.clear();
@@ -1118,7 +1086,7 @@ export class SyncQueue {
     this.globalEpoch += 1;
     this.drainQueue.clear();
     this.abortAllInFlight();
-    this.cancelAllRetries();
+    this.retries.resetAll();
     this.listeners.clear();
   }
 }
@@ -1149,10 +1117,4 @@ export function useFileDiscardVersion(fileId: string): number {
 export function useSyncStates(): ReadonlyMap<string, FileSyncState> {
   const queue = useSyncQueue();
   return useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot).byFile;
-}
-
-export function usePendingSyncCount(): number {
-  const queue = useSyncQueue();
-  const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot);
-  return snapshot.pendingCount;
 }

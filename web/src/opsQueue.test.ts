@@ -2127,7 +2127,7 @@ describe("overlayListing, overlayVaultIndex, VaultSync, cloudState, vaultDocumen
     setOnline(true);
     const flushP = h2.opsQueue.flushAll();
     await vi.waitFor(() => {
-      expect(h2.opsQueue.getSnapshot().syncing).toBe(true);
+      expect(h2.opsQueue.getSnapshot().ops[0]?.state.status).toBe("syncing");
     });
     h2.opsQueue.resetAll();
     gate.resolve();
