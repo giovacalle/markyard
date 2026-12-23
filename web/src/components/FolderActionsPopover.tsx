@@ -32,6 +32,7 @@ const ICON_CLASS = "size-3.5 text-neutral-500 dark:text-neutral-400";
 export function FolderActionsPopover({
   folder,
   controller,
+  onOpen,
   finalFocus,
   onCreateNote,
   onCreateSubfolder,
@@ -44,6 +45,8 @@ export function FolderActionsPopover({
   folder: DriveNode;
   /** Lets the tree open this menu from a right-click with focus on its first item. */
   controller?: MenuController<HTMLElement>;
+  /** Runs whenever the menu opens, by its button or by `controller`. */
+  onOpen?: () => void;
   /** Where focus goes on close; the ⋯ button by default. */
   finalFocus?: MenuFinalFocus;
   onCreateNote?: (folder: DriveNode) => void;
@@ -59,7 +62,16 @@ export function FolderActionsPopover({
   const [open, setOpen] = useState(false);
 
   return (
-    <Menu controller={controller} open={open} onOpenChange={(next) => setOpen(next)}>
+    <Menu
+      controller={controller}
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          onOpen?.();
+        }
+        setOpen(next);
+      }}
+    >
       <MenuTrigger
         aria-label={`Actions for ${folder.name}`}
         {...triggerHint}
