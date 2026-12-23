@@ -21,6 +21,7 @@ beforeEach(() => writeCachedSession("owner@example.com"));
 afterEach(() => {
   server.resetHandlers();
   localStorage.removeItem(VAULT_PIN_STORAGE_KEY);
+  vi.restoreAllMocks();
 });
 afterAll(() => server.close());
 
@@ -78,6 +79,49 @@ it("renders with the pending count only when the number changes", async () => {
   syncQueue.dispose();
 });
 
+it("counts a queued operation, and does not render when it only changes", async () => {
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(childrenKey("root"), []);
+  const syncQueue = new SyncQueue(queryClient);
+  const opsQueue = new OpsQueue(queryClient, syncQueue);
+  const emits = vi.fn();
+  opsQueue.subscribe(emits);
+  const totals: number[] = [];
+  const operations: number[] = [];
+  // Apart, so that neither hook renders the other's component.
+  function Total() {
+    totals.push(useTotalPendingSyncCount());
+    return null;
+  }
+  function Operations() {
+    operations.push(usePendingOpsCount());
+    return null;
+  }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <SyncQueueContext.Provider value={syncQueue}>
+        <OpsQueueContext.Provider value={opsQueue}>
+          <Total />
+          <Operations />
+        </OpsQueueContext.Provider>
+      </SyncQueueContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  const { node } = await act(() => opsQueue.createFile({ parentId: "root", name: "One.md" }));
+  expect(totals).toEqual([0, 1]);
+  expect(operations).toEqual([0, 1]);
+
+  emits.mockClear();
+  await act(() => opsQueue.renameFile(node.id, "Two.md"));
+  expect(emits).toHaveBeenCalled();
+  expect(totals).toEqual([0, 1]);
+  expect(operations).toEqual([0, 1]);
+  opsQueue.dispose();
+  syncQueue.dispose();
+});
+
 it("renders once for a pinned vault, however many notes it downloads", async () => {
   server.use(
     http.get("/api/vault/index", () =>
@@ -113,10 +157,9 @@ it("renders once for a pinned vault, however many notes it downloads", async () 
   );
   await act(async () => {
     sync.setPinned(true);
-    await vi.waitFor(() =>
-      expect(sync.getSnapshot()).toMatchObject({ running: false, cached: 20 }),
-    );
+    await sync.run(); // The pass that pinning started.
   });
+  expect(sync.getSnapshot()).toMatchObject({ running: false, cached: 20 });
   expect(screen.getByText("pinned")).toBeInTheDocument();
   expect(updates.mock.calls.length).toBeGreaterThan(20);
   expect(renders).toHaveBeenCalledTimes(2);

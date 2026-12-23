@@ -1,11 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createRef } from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { type ComponentProps, createRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import type { DriveNode } from "./api";
+import { CloseIcon } from "./components/icons";
 import { InfoDrawer } from "./components/InfoDrawer";
+import type { ImageResolver } from "./attachmentResolver";
+import { parseFrontmatter } from "./frontmatter";
 import { findBacklinks } from "./linkIndex";
 import { type PkmApi, PkmContext } from "./pkm";
 import { childrenKey } from "./treeCache";
@@ -16,23 +19,64 @@ vi.mock("./linkIndex", async (importOriginal) => {
   return { ...actual, findBacklinks: vi.fn(actual.findBacklinks) };
 });
 
+// Not memoized: one call per render of the drawer's content.
+vi.mock("./components/icons", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./components/icons")>()),
+  CloseIcon: vi.fn(() => null),
+}));
+
 const drawerRef = createRef<HTMLElement>();
 const noop = () => {};
 
-function drawer(text: string, onEditText?: (text: string) => void) {
+const resolveImage: ImageResolver = (ref) => ({ status: "resolved", id: ref, src: `/${ref}` });
+
+/** The drawer as the app renders it: with handlers that are new each time. */
+function drawer(text: string, handlers: Partial<ComponentProps<typeof InfoDrawer>> = {}) {
   return (
     <InfoDrawer
       id="info"
       fileId="target"
       text={text}
-      resolveImage={(ref) => ({ status: "resolved", id: ref, src: `/${ref}` })}
-      frontmatter={null}
+      resolveImage={resolveImage}
+      frontmatter={parseFrontmatter(text)}
       drawerRef={drawerRef}
-      onEditText={onEditText}
-      onJump={noop}
-      onClose={noop}
+      onJump={() => {}}
+      onClose={() => {}}
+      {...handlers}
     />
   );
+}
+
+/**
+ * Runs `use` without `act`, which would also finish the drawer's deferred render: after `type`
+ * only the urgent one is done, as right after a keystroke.
+ */
+async function betweenRenders(
+  handlers: Partial<ComponentProps<typeof InfoDrawer>>,
+  use: (type: (text: string) => void, host: HTMLElement) => Promise<void>,
+) {
+  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const before = environment.IS_REACT_ACT_ENVIRONMENT;
+  environment.IS_REACT_ACT_ENVIRONMENT = false;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = new QueryClient();
+  try {
+    await use(
+      (text) =>
+        flushSync(() =>
+          root.render(
+            <QueryClientProvider client={client}>{drawer(text, handlers)}</QueryClientProvider>,
+          ),
+        ),
+      host,
+    );
+  } finally {
+    flushSync(() => root.unmount());
+    host.remove();
+    environment.IS_REACT_ACT_ENVIRONMENT = before;
+  }
 }
 
 function vault(): QueryClient {
@@ -83,51 +127,59 @@ it("scans for backlinks again when the notes change, not each time the app rende
   expect(findBacklinks).toHaveBeenCalledTimes(1);
 });
 
-it("lets a keystroke through before it reads the note again, then settles on the final text", async () => {
-  const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
-  const before = environment.IS_REACT_ACT_ENVIRONMENT;
-  environment.IS_REACT_ACT_ENVIRONMENT = false;
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
+it("does not render again when only the app's handlers change", () => {
   const client = new QueryClient();
-  const type = (text: string) =>
-    flushSync(() =>
-      root.render(<QueryClientProvider client={client}>{drawer(text)}</QueryClientProvider>),
-    );
-  const outline = () =>
-    within(host)
-      .getAllByRole("listitem")
-      .map((item) => item.textContent);
-  try {
-    type("# One");
-    expect(outline()).toEqual(["One"]);
-    type("# One t");
-    type("# One two");
-    expect(outline()).toEqual(["One"]);
-    await waitFor(() => expect(outline()).toEqual(["One two"]));
-    expect(within(host).getByRole("region", { name: "Stats" })).toHaveTextContent("Words2");
-  } finally {
-    flushSync(() => root.unmount());
-    host.remove();
-    environment.IS_REACT_ACT_ENVIRONMENT = before;
-  }
+  const text = "# Plan";
+  const frontmatter = null;
+  const app = () => (
+    <QueryClientProvider client={client}>{drawer(text, { frontmatter })}</QueryClientProvider>
+  );
+  const { rerender } = render(app());
+  expect(CloseIcon).toHaveBeenCalled();
+  vi.mocked(CloseIcon).mockClear();
+  rerender(app());
+  expect(CloseIcon).not.toHaveBeenCalled();
 });
 
-it("removes an attachment from the text as it is at that moment", async () => {
+it("lets a keystroke through before it reads the note again, then settles on the final text", () =>
+  betweenRenders({}, async (type, host) => {
+    const outline = () =>
+      within(within(host).getByRole("navigation", { name: "Outline" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+    type("---\nstatus: draft\n---\n# One");
+    expect(outline()).toEqual(["One"]);
+    vi.mocked(CloseIcon).mockClear();
+    type("---\nstatus: do\n---\n# One t");
+    type("---\nstatus: done\n---\n# One two");
+    expect(CloseIcon).not.toHaveBeenCalled();
+    expect(outline()).toEqual(["One"]);
+    await waitFor(() => expect(outline()).toEqual(["One two"]));
+    expect(within(host).getByRole("group", { name: "Properties" })).toHaveTextContent("statusdone");
+  }));
+
+it("removes an attachment from the text as it is at that moment", () => {
   const onEditText = vi.fn();
-  const client = new QueryClient();
-  const app = (text: string) => (
-    <QueryClientProvider client={client}>{drawer(text, onEditText)}</QueryClientProvider>
-  );
-  const { rerender } = render(app("![Map](img-1)\n"));
-  fireEvent.click(screen.getByRole("button", { name: "Remove Map" }));
-  const dialog = await screen.findByRole("dialog", { name: "Remove image" });
-  rerender(app("![Map](img-1)\nTyped meanwhile\n"));
-  await act(async () => {
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove from note only" }));
+  return betweenRenders({ onEditText }, async (type, host) => {
+    type("![Map](img-1)\n");
+    fireEvent.click(within(host).getByRole("button", { name: "Remove Map" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove image" });
+    const confirm = within(dialog).getByRole("button", { name: "Remove from note only" });
+    type("![Map](img-1)\nTyped meanwhile\n");
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onEditText).toHaveBeenCalledTimes(1));
+    expect(onEditText.mock.calls[0][0]).toContain("Typed meanwhile");
+    expect(onEditText.mock.calls[0][0]).not.toContain("img-1");
   });
-  expect(onEditText).toHaveBeenCalledTimes(1);
-  expect(onEditText.mock.calls[0][0]).toContain("Typed meanwhile");
-  expect(onEditText.mock.calls[0][0]).not.toContain("img-1");
+});
+
+it("jumps to where a heading is at that moment", () => {
+  const onJump = vi.fn();
+  return betweenRenders({ onJump }, async (type, host) => {
+    type("# One\n\n## Same\n\n## Same\n");
+    const [, second] = within(host).getAllByRole("button", { name: "Same" });
+    type("Typed\nabove\n# One\n\n## Same\n\n## Same\n");
+    fireEvent.click(second);
+    expect(onJump).toHaveBeenCalledWith({ level: 2, text: "Same", line: 7, index: 2 });
+  });
 });

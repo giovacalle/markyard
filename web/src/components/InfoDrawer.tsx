@@ -226,6 +226,25 @@ function NoteAttachments({
   );
 }
 
+/**
+ * Where `heading`, read from an earlier text, is in `text` now: the one with the same words and
+ * level, closest in order when several match. The heading itself when it is gone.
+ */
+function currentHeading(text: string, heading: HeadingItem): HeadingItem {
+  let found: HeadingItem | undefined;
+  for (const item of extractHeadings(text)) {
+    if (
+      item.text === heading.text &&
+      item.level === heading.level &&
+      (found === undefined ||
+        Math.abs(item.index - heading.index) < Math.abs(found.index - heading.index))
+    ) {
+      found = item;
+    }
+  }
+  return found ?? heading;
+}
+
 interface InfoDrawerProps {
   id: string;
   /** The open note, for its backlinks. */
@@ -256,12 +275,13 @@ interface InfoDrawerProps {
 export function InfoDrawer(props: InfoDrawerProps) {
   const latest = useRef(props);
   latest.current = props;
-  // Handlers that never change, so that a keystroke does not render the drawer.
+  // Handlers that never change, so that a keystroke does not render the drawer. They use the note as
+  // it is now: the text the drawer shows can be a moment behind.
   const [actions] = useState(() => ({
-    onJump: (heading: HeadingItem) => latest.current.onJump(heading),
+    onJump: (heading: HeadingItem) =>
+      latest.current.onJump(currentHeading(latest.current.text, heading)),
     onClose: () => latest.current.onClose(),
     onOpenVersionHistory: () => latest.current.onOpenVersionHistory?.(),
-    // Edits the note as it is now: the text the drawer shows can be a moment behind.
     onRemoveAttachment: (attachmentId: string) => {
       const { text, resolveImage, onEditText } = latest.current;
       onEditText?.(removeAttachmentRefs(text, attachmentId, resolveImage));
