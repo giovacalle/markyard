@@ -883,6 +883,35 @@ function encodePathForRef(path: string): string {
   return URL_SCHEME.test(escaped) ? escaped.replace(":", "%3A") : escaped;
 }
 
+/**
+ * Markdown that embeds `image` from any note, by its path from the vault root. Falls back to its
+ * `/api/files/<id>/blob` URL when `index` does not know the image, or when that Markdown would not
+ * show it: another image has the same name, or the name has characters that break the syntax.
+ */
+export function portableImageMarkdown(
+  image: { readonly id: string; readonly name: string; readonly url: string },
+  index: VaultIndex | undefined,
+): string {
+  const target = index === undefined ? undefined : prepareIndex(index).byId.get(image.id);
+  if (target !== undefined) {
+    const path = encodePathForRef(relativeReference(null, target.segments));
+    const markdown = formatImageReference(image.name, path);
+    const [written] = findImageReferences(markdown);
+    if (written !== undefined) {
+      const check = resolveAttachmentRef({
+        ref: written.ref,
+        noteDir: null,
+        index,
+        attachmentsFolder: "",
+      });
+      if (check.status === "resolved" && check.id === image.id) {
+        return markdown;
+      }
+    }
+  }
+  return formatImageReference(image.name, image.url);
+}
+
 export interface TextReplacement {
   readonly from: number;
   readonly to: number;

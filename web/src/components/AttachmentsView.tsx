@@ -11,7 +11,7 @@ import { canCopyImages, copyImage } from "../copyImage";
 import { useOptionalOpsQueue } from "../opsQueue";
 import { usePkm } from "../pkm";
 import { useSettings } from "../settings";
-import { vaultIndexQueryOptions } from "../useAttachmentRefs";
+import { useCopyImageMarkdown, vaultIndexQueryOptions } from "../useAttachmentRefs";
 import { useVaultDocuments } from "../useVaultDocuments";
 import type { VaultDocument } from "../vaultDocuments";
 import { noteStem } from "../wikilinks";
@@ -99,12 +99,6 @@ export function uploadedRangeOf(fromDay: string, toDay: string): UploadedRange {
   };
 }
 
-/** Markdown that embeds `attachment`, alt text escaped like editor uploads. */
-export function attachmentMarkdown(attachment: Pick<AttachmentItem, "name" | "url">): string {
-  const alt = attachment.name.replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g, " ");
-  return `![${alt}](${attachment.url})`;
-}
-
 const OVERLAY_ACTION_CLASS =
   "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-neutral-200/80 bg-white/90 text-neutral-600 shadow-sm backdrop-blur-sm transition-colors focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-neutral-700/80 dark:bg-neutral-900/85 dark:text-neutral-300";
 
@@ -117,8 +111,15 @@ function CopyMenu({
   onFeedback: (message: string) => void;
 }) {
   const imageCopyable = canCopyImages();
+  const { loadPath, copyMarkdown } = useCopyImageMarkdown();
   return (
-    <Menu>
+    <Menu
+      onOpenChange={(open) => {
+        if (open) {
+          void loadPath();
+        }
+      }}
+    >
       <IconTooltip
         label={`Copy ${attachment.name}`}
         side="top"
@@ -133,7 +134,7 @@ function CopyMenu({
       <MenuContent side="top" align="end" sideOffset={6} className={COPY_MENU_CONTENT_CLASS}>
         <MenuItem
           onSelect={() => {
-            void navigator.clipboard?.writeText(attachmentMarkdown(attachment)).then(
+            void copyMarkdown(attachment).then(
               () => onFeedback("Copied Markdown."),
               () => onFeedback("Unable to copy Markdown."),
             );

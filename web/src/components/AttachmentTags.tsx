@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
   DialogBackdrop,
@@ -21,6 +21,7 @@ import { attachmentPreviewUrl } from "../attachmentRefs";
 import { addAttachmentTags, isValidAttachmentTag, removeAttachmentTag } from "../attachmentTags";
 import { useBackend, useCapabilities, usesDriveWording } from "../capabilities";
 import { canCopyImages, copyImage } from "../copyImage";
+import { useCopyImageMarkdown } from "../useAttachmentRefs";
 import { ATTACHMENTS_QUERY_KEY, AttachmentThumb } from "./AttachmentDialogs";
 import { CloseIcon, CopyIcon, ImageIcon } from "./icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
@@ -94,7 +95,7 @@ function patchListWithTags(
 }
 
 function readCachedTags(
-  queryClient: ReturnType<typeof useQueryClient>,
+  queryClient: QueryClient,
   id: string,
   fallback: readonly string[],
 ): string[] {
@@ -114,7 +115,7 @@ function readCachedTags(
 }
 
 function applyTagsToCache(
-  queryClient: ReturnType<typeof useQueryClient>,
+  queryClient: QueryClient,
   id: string,
   next: { tags: string[]; item?: AttachmentItem },
 ): void {
@@ -129,6 +130,21 @@ function applyTagsToCache(
   });
 }
 
+/** Tags the server last confirmed, per image with saves in flight. A failed save restores them. */
+const confirmedTags = new WeakMap<QueryClient, Map<string, string[]>>();
+
+function confirmedTagsOf(queryClient: QueryClient): Map<string, string[]> {
+  let byId = confirmedTags.get(queryClient);
+  if (byId === undefined) {
+    byId = new Map();
+    confirmedTags.set(queryClient, byId);
+  }
+  return byId;
+}
+
+/** Clients whose image list must be fetched again once no tag save is in flight. */
+const staleLists = new WeakSet<QueryClient>();
+
 /**
  * Persists an attachment's `appProperties` tags to Drive serially per image (`scope`), with
  * synchronous item-level optimistic updates and rollback that never clobber concurrent edits.
@@ -141,17 +157,29 @@ export function useUpdateAttachmentTags(attachmentId: string) {
     scope: { id: `attachment-tags:${attachmentId}` },
     mutationFn: ({ id, tags }: { id: string; tags: readonly string[]; previousTags: string[] }) =>
       updateAttachmentTags(id, tags),
-    onMutate: ({ id }) => {
+    onMutate: ({ id, previousTags }) => {
+      const confirmed = confirmedTagsOf(queryClient);
+      if (!confirmed.has(id)) {
+        confirmed.set(id, previousTags);
+      }
       void queryClient.cancelQueries({ queryKey: attachmentDetailQueryKey(id) });
+      // A list read before this save would hide its tags, and the next edit would drop them.
+      if (queryClient.isFetching({ queryKey: ATTACHMENTS_QUERY_KEY }) > 0) {
+        staleLists.add(queryClient);
+        void queryClient.cancelQueries({ queryKey: ATTACHMENTS_QUERY_KEY });
+      }
     },
     onError: (_error, { id, previousTags }) => {
+      staleLists.add(queryClient);
       // Only roll back if no newer tag save for this image is queued behind us.
       if (queryClient.isMutating({ mutationKey: attachmentTagsMutationKey(id) }) > 1) {
         return;
       }
-      applyTagsToCache(queryClient, id, { tags: previousTags });
+      const tags = confirmedTagsOf(queryClient).get(id) ?? previousTags;
+      applyTagsToCache(queryClient, id, { tags });
     },
     onSuccess: (updated) => {
+      confirmedTagsOf(queryClient).set(updated.id, updated.tags ?? []);
       // Skip writing an older server response over a newer optimistic edit still in flight.
       if (queryClient.isMutating({ mutationKey: attachmentTagsMutationKey(updated.id) }) > 1) {
         return;
@@ -159,11 +187,17 @@ export function useUpdateAttachmentTags(attachmentId: string) {
       applyTagsToCache(queryClient, updated.id, { tags: updated.tags ?? [], item: updated });
     },
     onSettled: (_data, error, { id }) => {
-      if (queryClient.isMutating({ mutationKey: attachmentTagsMutationKey(id) }) > 1) {
-        return;
+      if (queryClient.isMutating({ mutationKey: attachmentTagsMutationKey(id) }) <= 1) {
+        confirmedTagsOf(queryClient).delete(id);
+        if (error !== null) {
+          void queryClient.invalidateQueries({ queryKey: attachmentDetailQueryKey(id) });
+        }
       }
-      if (error !== null) {
-        void queryClient.invalidateQueries({ queryKey: attachmentDetailQueryKey(id) });
+      if (
+        queryClient.isMutating({ mutationKey: ATTACHMENT_TAGS_MUTATION_KEY }) <= 1 &&
+        staleLists.delete(queryClient)
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ATTACHMENTS_QUERY_KEY });
       }
     },
   });
@@ -500,11 +534,6 @@ function imageKind(mimeType: string): string {
   return subtype.toUpperCase();
 }
 
-function markdownFor(name: string, url: string): string {
-  const alt = name.replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]+/g, " ");
-  return `![${alt}](${url})`;
-}
-
 /**
  * Modal opened when clicking an image in the Document info drawer: previews the image, shows its
  * Drive metadata, offers copy actions, and lets the user edit its `appProperties` tags (with
@@ -545,6 +574,11 @@ export function AttachmentInfoDialog({
     const timer = window.setTimeout(() => setFeedback(null), FEEDBACK_MS);
     return () => window.clearTimeout(timer);
   }, [feedback]);
+
+  const { loadPath, copyMarkdown } = useCopyImageMarkdown();
+  useEffect(() => {
+    void loadPath();
+  }, [loadPath]);
 
   const capabilities = useCapabilities();
   const item = query.data ?? cachedItem;
@@ -624,7 +658,7 @@ export function AttachmentInfoDialog({
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(markdownFor(title, blobUrl)).then(
+                void copyMarkdown({ id: attachmentId, name: title, url: blobUrl }).then(
                   () => setFeedback("Copied Markdown."),
                   () => setFeedback("Unable to copy Markdown."),
                 );

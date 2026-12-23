@@ -1,5 +1,5 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { onlineManager, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
 import { fetchVaultIndex, type UploadedAttachment, type VaultIndex } from "./api";
 import {
   findFolderIdInIndex,
@@ -7,6 +7,7 @@ import {
   hasResolvableImageRef,
   type ImageResolver,
   indexFolderSegmentsOfNote,
+  portableImageMarkdown,
   relativeReference,
   resolveAttachmentRef,
 } from "./attachmentResolver";
@@ -34,6 +35,41 @@ export function vaultIndexQueryOptions(opsQueue: OpsQueue | null) {
     staleTime: 60_000,
     retry: false,
   });
+}
+
+/** Browsers refuse a clipboard write that comes too long after the click. */
+const COPY_PATH_WAIT_MS = 1000;
+
+/**
+ * Copies an image's Markdown with its vault path. Call `loadPath` when the copy button appears, so
+ * that a recent vault index is there on click: an older one may hold a path the image no longer
+ * has. When the index takes too long, the copy uses the image's URL instead.
+ */
+export function useCopyImageMarkdown() {
+  const queryClient = useQueryClient();
+  const opsQueue = useOptionalOpsQueue();
+
+  const loadPath = useCallback(async (): Promise<VaultIndex | undefined> => {
+    if (onlineManager.isOnline()) {
+      await queryClient.prefetchQuery(vaultIndexQueryOptions(opsQueue));
+    }
+    return queryClient.getQueryData<VaultIndex>(VAULT_INDEX_KEY);
+  }, [queryClient, opsQueue]);
+
+  const copyMarkdown = useCallback(
+    async (image: { id: string; name: string; url: string }): Promise<void> => {
+      let timer: number | undefined;
+      const timeout = new Promise<undefined>((resolve) => {
+        timer = window.setTimeout(() => resolve(undefined), COPY_PATH_WAIT_MS);
+      });
+      const index = await Promise.race([loadPath(), timeout]);
+      window.clearTimeout(timer);
+      await navigator.clipboard.writeText(portableImageMarkdown(image, index));
+    },
+    [loadPath],
+  );
+
+  return { loadPath, copyMarkdown };
 }
 
 /**

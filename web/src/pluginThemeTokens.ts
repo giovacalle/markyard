@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { subscribeCustomCssStatus } from "./customCss";
+import { subscribeCustomCss } from "./customCss";
 import {
   MAX_THEME_TOKEN_VALUE_LENGTH,
   THEME_TOKEN_NAME_PATTERN,
@@ -180,7 +180,7 @@ export function usePluginTheme(): PluginTheme {
       attributes: true,
       attributeFilter: ["class", "style"],
     });
-    const unsubscribeCss = subscribeCustomCssStatus(sync);
+    const unsubscribeCss = subscribeCustomCss(sync);
 
     return () => {
       observer.disconnect();

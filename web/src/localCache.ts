@@ -360,6 +360,14 @@ export function writeCachedCustomCss(
       if (token !== localCacheGeneration) {
         return;
       }
+      const cached = (await db.meta.get("customCss")) as CachedCustomCss | undefined;
+      if (
+        cached?.css === row.css &&
+        cached.notes.length === row.notes.length &&
+        cached.notes.every((name, index) => name === row.notes[index])
+      ) {
+        return;
+      }
       await db.meta.put({
         key: "customCss",
         css: row.css,

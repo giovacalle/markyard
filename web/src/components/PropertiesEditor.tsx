@@ -249,6 +249,16 @@ function ListValueEditor({
   );
 }
 
+/**
+ * Names a row by its property, counting repeats of the same name. Text offsets would change when a
+ * value above is saved, recreating the row the user has just clicked into.
+ */
+function propertyRowKey(properties: EditableFrontmatter["properties"], index: number): string {
+  const { key } = properties[index];
+  const repeats = properties.slice(0, index).filter((prop) => prop.key === key).length;
+  return `${repeats}-${key}`;
+}
+
 function TextValueEditor({
   propKey,
   value,
@@ -593,7 +603,7 @@ export function PropertiesEditor({
           <div className="space-y-1.5">
             {frontmatter.properties.map((prop, index) => (
               <div
-                key={`${prop.key}-${prop.blockStart}`}
+                key={propertyRowKey(frontmatter.properties, index)}
                 className="grid grid-cols-[minmax(5rem,max-content)_1fr_auto] items-start gap-x-3 gap-y-1"
               >
                 <span className="truncate py-0.5 font-medium text-neutral-500 dark:text-neutral-400">
