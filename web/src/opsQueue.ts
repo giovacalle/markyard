@@ -56,6 +56,7 @@ import {
   writeCachedFolder,
   type DeletedFileSnapshot,
   type PendingOp,
+  type PendingWrite,
   type SentPlan,
 } from "./localCache";
 import { isLocalId, makeLocalId, makeOpId } from "./localIds";
@@ -1858,7 +1859,6 @@ export class OpsQueue {
           const outbox = await readPendingWrite(op.targetId);
           const cached = await readCachedFile(op.targetId);
           const textToSend = outbox?.text ?? cached?.text ?? op.initialContent;
-          const sentSeq = outbox?.seq;
 
           let realNode: DriveNode;
           let revision = "";
@@ -1898,7 +1898,9 @@ export class OpsQueue {
               realNode = createdRes.node;
               revision = createdRes.revision;
             } else if (isNameExists(err) && op.openExistingOnConflict) {
-              const untouched = textToSend === "" || textToSend === op.initialContent;
+              const untouched =
+                (textToSend === "" || textToSend === op.initialContent) &&
+                outbox?.rivals === undefined;
               if (!untouched) {
                 throw err;
               }
@@ -1920,7 +1922,7 @@ export class OpsQueue {
             return "ok";
           }
           this.onNetworkSuccess?.();
-          await this.commitFileRemap(op, realNode, revision, textToSend, sentSeq, adoptedExisting);
+          await this.commitFileRemap(op, realNode, revision, textToSend, outbox, adoptedExisting);
           return "ok";
         }
 
@@ -2408,7 +2410,7 @@ export class OpsQueue {
     realNode: DriveNode,
     revision: string,
     sentText: string,
-    sentSeq: number | undefined,
+    sent: PendingWrite | undefined,
     adoptedExisting: boolean,
   ): Promise<void> {
     const remap = await this.runSerialized(() =>
@@ -2418,7 +2420,9 @@ export class OpsQueue {
         realNode,
         revision,
         sentText,
-        sentSeq,
+        sent,
+        ownText: this.queryClient.getQueryData<{ text: string }>(["files", op.targetId, "content"])
+          ?.text,
         adoptedExisting,
       }),
     );

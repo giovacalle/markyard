@@ -1,0 +1,245 @@
+import { QueryClient } from "@tanstack/react-query";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { ApiError } from "./api";
+import { App } from "./App";
+import { preloadEditor } from "./components/DocumentView";
+import {
+  pendingVersions,
+  readCachedFile,
+  readPendingWrite,
+  upsertPendingWrite,
+  writeCachedFile,
+  writeCachedFolder,
+  writeCachedRoot,
+  writeCachedSession,
+} from "./localCache";
+import { SyncQueue } from "./syncQueue";
+import { contentResponse, node, pressSave, startServer } from "./test-app";
+import { enterEditor, waitForNoteView } from "./test-editor";
+import { changeConnection, setOnline } from "./test-online";
+import { settled } from "./test-settled";
+
+const server = startServer();
+const NOTE = "doc-1";
+const BASE = { text: "base", revision: '"r1"' };
+
+/** The server's copy of the note, which refuses a save made from another revision. */
+let remote = BASE;
+
+beforeAll(async () => {
+  await preloadEditor();
+});
+
+beforeEach(() => {
+  remote = BASE;
+  let saves = 1;
+  server.use(
+    http.get("/api/files/doc-1/content", () => contentResponse(remote.text, remote.revision)),
+    http.put("/api/files/doc-1/content", async ({ request }) => {
+      if (request.headers.get("If-Match") !== remote.revision) {
+        return HttpResponse.json({ code: "conflict", message: "Changed" }, { status: 412 });
+      }
+      saves += 1;
+      remote = { text: await request.text(), revision: `"r${saves}"` };
+      return new HttpResponse(null, { status: 204, headers: { ETag: remote.revision } });
+    }),
+  );
+});
+
+/** A tab that shows the note as `shown`. Tabs share the stored edits, and nothing else. */
+function openTab(shown = BASE) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queue = new SyncQueue(queryClient);
+  const key = ["files", NOTE, "content"];
+  queryClient.setQueryData(key, shown);
+  let base = shown;
+  return {
+    queue,
+    type: (text: string) => queue.enqueueSave(NOTE, text, base.revision, base.text),
+    /** Reads the server's copy again, as an open note does on focus. */
+    refetch: () => {
+      base = remote;
+      queryClient.setQueryData(key, remote);
+      queue.observeRemoteRevision(NOTE, remote.revision, remote.text);
+    },
+    status: () => queue.getFileState(NOTE).status,
+    hasConflict: () => {
+      const state = queue.getFileState(NOTE);
+      return (
+        state.status === "error" && state.error instanceof ApiError && state.error.status === 412
+      );
+    },
+  };
+}
+
+async function unsentTexts(): Promise<string[]> {
+  const row = await readPendingWrite(NOTE);
+  return row === undefined ? [] : pendingVersions(row).map((version) => version.text);
+}
+
+describe("a note edited in two tabs", () => {
+  it.each([
+    { firstOnline: "first", other: "second" },
+    { firstOnline: "second", other: "first" },
+  ])(
+    "keeps both offline edits, and reports a conflict to the $other tab when the $firstOnline one syncs before it",
+    async ({ firstOnline }) => {
+      setOnline(false);
+      const first = openTab();
+      const second = openTab();
+      first.type("first tab");
+      await settled();
+      second.type("second tab");
+      await settled();
+      expect(await unsentTexts()).toEqual(["first tab", "second tab"]);
+
+      setOnline(true);
+      const [early, late] = firstOnline === "first" ? [first, second] : [second, first];
+      const [earlyText, lateText] =
+        firstOnline === "first" ? ["first tab", "second tab"] : ["second tab", "first tab"];
+      await early.queue.flushAll();
+      await settled();
+      expect(remote.text).toBe(earlyText);
+      expect(early.status()).toBe("synced");
+      expect(await unsentTexts()).toEqual([lateText]);
+
+      await late.queue.flushAll();
+      await settled();
+      expect(late.hasConflict()).toBe(true);
+      expect(remote.text).toBe(earlyText);
+      expect(await unsentTexts()).toEqual([lateText]);
+      first.queue.dispose();
+      second.queue.dispose();
+    },
+  );
+
+  it("keeps the edit of a closed tab for the next time the note is opened", async () => {
+    setOnline(false);
+    const closed = openTab();
+    const open = openTab();
+    closed.type("closed tab");
+    await settled();
+    closed.queue.dispose();
+    open.type("open tab");
+    await settled();
+
+    setOnline(true);
+    await open.queue.flushAll();
+    await settled();
+    expect(remote.text).toBe("open tab");
+    open.queue.dispose();
+
+    const reopened = openTab({ text: "closed tab", revision: BASE.revision });
+    await reopened.queue.hydrate(true);
+    await settled();
+    expect(reopened.hasConflict()).toBe(true);
+    expect(await unsentTexts()).toEqual(["closed tab"]);
+    expect(remote.text).toBe("open tab");
+    reopened.queue.dispose();
+  });
+
+  it("goes on editing its own version in each tab", async () => {
+    setOnline(false);
+    const first = openTab();
+    const second = openTab();
+    for (const text of ["1", "2", "3"]) {
+      first.type(`first ${text}`);
+      await settled();
+      second.type(`second ${text}`);
+      await settled();
+    }
+    expect(await unsentTexts()).toEqual(["first 3", "second 3"]);
+    first.queue.dispose();
+    second.queue.dispose();
+  });
+
+  it("drops only the version of the tab that discards its edit", async () => {
+    setOnline(false);
+    const first = openTab();
+    const second = openTab();
+    first.type("first tab");
+    await settled();
+    second.type("second tab");
+    await settled();
+
+    await first.queue.discardFile(NOTE, BASE.revision, BASE.text);
+    expect(await unsentTexts()).toEqual(["second tab"]);
+    first.queue.dispose();
+    second.queue.dispose();
+  });
+
+  it("raises no conflict when the tabs edit one after the other while online", async () => {
+    const first = openTab();
+    const second = openTab();
+    for (const text of ["one", "two", "three"]) {
+      for (const [tab, other] of [
+        [first, second],
+        [second, first],
+      ]) {
+        const next = `${remote.text} ${text}`;
+        tab.type(next);
+        await settled();
+        expect(tab.status()).toBe("synced");
+        expect(remote.text).toBe(next);
+        other.refetch();
+      }
+    }
+    expect(await unsentTexts()).toEqual([]);
+    first.queue.dispose();
+    second.queue.dispose();
+  });
+
+  it("sends an edit that was stored before tabs kept their own versions", async () => {
+    await upsertPendingWrite(NOTE, "stored edit", BASE.revision, BASE.text);
+    const tab = openTab();
+    await tab.queue.hydrate(true);
+    await settled();
+    expect(remote.text).toBe("stored edit");
+    expect(await unsentTexts()).toEqual([]);
+    tab.queue.dispose();
+  });
+});
+
+it("merges the edit of another tab into this one while offline, and sends the result", async () => {
+  await writeCachedSession("owner@example.com");
+  await writeCachedRoot(node("root-id", "Notes", "folder"));
+  await writeCachedFolder("root-id", [node(NOTE, "a.md")]);
+  await writeCachedFile(NOTE, BASE.text, BASE.revision);
+  history.replaceState(null, "", "/?file=doc-1");
+  server.use(
+    http.get("/api/changes/start-token", () => HttpResponse.json({ startPageToken: "1" })),
+    http.get("/api/session", () => HttpResponse.json({ email: "owner@example.com" })),
+    http.get("/api/root", () => HttpResponse.json(node("root-id", "Notes", "folder"))),
+    http.get("/api/folders/root-id/children", () =>
+      HttpResponse.json({ nodes: [node(NOTE, "a.md")] }),
+    ),
+  );
+  render(<App />);
+  const editor = await enterEditor();
+  // The first read of the server's copy is over, so it cannot bring in the other tab's edit.
+  await settled();
+  const view = await waitForNoteView(editor);
+  expect(view.state.doc.toString()).toBe("base");
+  changeConnection(false);
+  const other = openTab();
+  other.type("other tab");
+  await settled();
+  act(() => view.dispatch({ changes: { from: 0, to: 4, insert: "this tab" } }));
+  pressSave();
+
+  expect(await screen.findByText("This note was also edited in another tab")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Compare & merge" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save merged" }));
+  await settled();
+
+  expect(screen.queryByText("This note was also edited in another tab")).toBeNull();
+  expect(await unsentTexts()).toEqual(["this tab"]);
+  expect((await readCachedFile(NOTE))?.text).toBe("this tab");
+  changeConnection(true);
+  await vi.waitFor(() => expect(remote.text).toBe("this tab"));
+  await settled();
+  expect(await unsentTexts()).toEqual([]);
+  other.queue.dispose();
+});

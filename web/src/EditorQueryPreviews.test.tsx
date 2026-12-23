@@ -145,6 +145,7 @@ describe("Editor inline query previews integration", () => {
       otherText.replace("- [ ] Other task", "- [x] Other task"),
       "rev-n-other",
       undefined,
+      { knownText: expect.any(String) },
     );
   });
 
@@ -298,6 +299,7 @@ describe("Editor inline query previews integration", () => {
       "- [x] X\n- [x] Y\n",
       "rev-n-other",
       undefined,
+      { knownText: expect.any(String) },
     );
   });
 
@@ -493,6 +495,7 @@ describe("Editor inline query previews integration", () => {
       "---\nstatus: done\n---\n\n# Other\n",
       "rev-n-other",
       undefined,
+      { knownText: expect.any(String) },
     );
 
     // The open note is written from the live draft (with its unsaved paragraph), as an undoable edit.
@@ -599,6 +602,7 @@ describe("Editor inline query previews integration", () => {
         "---\nstatus: done\n---\n\n# Other\n",
         "rev-n-other",
         undefined,
+        { knownText: expect.any(String) },
       );
     } finally {
       if (original.show === undefined) delete proto.showPopover;

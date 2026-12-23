@@ -294,6 +294,7 @@ describe("QueryBlock in the note", () => {
       ),
       "rev-n-alpha",
       undefined,
+      { knownText: expect.any(String) },
     );
     expect(onRewriteNote).not.toHaveBeenCalled();
 
@@ -412,6 +413,7 @@ describe("QueryBlock in the note", () => {
       expectedSecondText,
       "rev-n-alpha",
       undefined,
+      { knownText: expect.any(String) },
     );
   });
 
@@ -896,6 +898,7 @@ describe("Query board in the note", () => {
         "\uFEFF---\r\ntitle: Rich\r\nstatus:   review\r\n# keep me\r\ntags: [a, b]\r\n---\r\nBody [[Link]]  \r\n",
         "rev-Rich",
         undefined,
+        { knownText: expect.any(String) },
       );
       expect(onRewriteNote).not.toHaveBeenCalled();
       // Optimistic: the card shows in its new column at once.
@@ -939,6 +942,7 @@ describe("Query board in the note", () => {
         "---\nstatus: review # c\n---\n\n# Commented\n",
         "rev-Commented",
         undefined,
+        { knownText: expect.any(String) },
       );
       expect(columnsOf(board)).toEqual([
         { title: "todo", cards: [] },
@@ -973,6 +977,7 @@ describe("Query board in the note", () => {
         "---\nstatus: review\npriority: high\n---\n\n# High\n",
         "rev-High",
         undefined,
+        { knownText: expect.any(String) },
       );
 
       await moveVia(board, "Low", "doing");
@@ -981,6 +986,7 @@ describe("Query board in the note", () => {
         "---\nstatus: doing\npriority: low\n---\n\n# Low\n",
         "rev-Low",
         undefined,
+        { knownText: expect.any(String) },
       );
       expect(enqueueSave).toHaveBeenCalledTimes(2);
       expect(columnsOf(board)).toEqual([
@@ -1001,6 +1007,7 @@ describe("Query board in the note", () => {
         "---\nstatus: todo\n---\n\n# Ship\n",
         "rev-Ship",
         undefined,
+        { knownText: expect.any(String) },
       );
       expect(columnsOf(board)).toEqual([
         { title: "No status", cards: ["Loose"] },
@@ -1071,6 +1078,7 @@ describe("Query board in the note", () => {
         "---\nstatus: doing\n---\n\n# Loose\n",
         "rev-Loose",
         undefined,
+        { knownText: expect.any(String) },
       );
       // The emptied No status column goes away.
       expect(within(board).queryByRole("region", { name: "No status" })).toBeNull();
@@ -1139,6 +1147,7 @@ describe("Query board in the note", () => {
         "---\nstatus: todo\n---\n\n# Ship\n",
         "rev-Ship-2",
         undefined,
+        { knownText: expect.any(String) },
       );
       expect(within(board).getByRole("status")).toBeEmptyDOMElement();
     });
@@ -1162,6 +1171,7 @@ describe("Query board in the note", () => {
         "---\nstatus:\n- doing\n---\n\n# Py\n",
         "rev-Py",
         undefined,
+        { knownText: expect.any(String) },
       );
     });
 

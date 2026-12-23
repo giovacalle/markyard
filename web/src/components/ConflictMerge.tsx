@@ -1,4 +1,4 @@
-// Loaded through import() only after a refused (412) save, so @codemirror/merge costs nothing
+// Loaded through import() only to merge two versions of a note, so @codemirror/merge costs nothing
 // otherwise. Like the Editor, CodeMirror mounts in a shadow root to keep styles CSP-safe.
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { unifiedMergeView } from "@codemirror/merge";
@@ -25,17 +25,20 @@ const BUTTON_CLASS =
   "rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-900 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:hover:bg-neutral-800";
 
 /**
- * Unified diff of the user's text (editable) against the Drive version: each hunk can be
- * accepted (keep mine) or rejected (take Drive's), or the text edited freely before saving.
+ * Unified diff of the user's text (editable) against the Drive version, or the one of another tab:
+ * each hunk can be accepted (keep mine) or rejected, or the text edited freely before saving.
  */
 export function ConflictMerge({
   mine,
   remote,
+  fromOtherTab = false,
   onSave,
   onCancel,
 }: {
   mine: string;
   remote: string;
+  /** `remote` is an edit made in another tab, not the server's version. */
+  fromOtherTab?: boolean;
   onSave: (merged: string) => void;
   onCancel: () => void;
 }) {
@@ -78,8 +81,8 @@ export function ConflictMerge({
       className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-sm dark:border-amber-900/60 dark:bg-amber-950/30"
     >
       <p className="text-neutral-700 dark:text-neutral-300">
-        Removed lines are the {drive ? "Drive" : "stored"} version, added lines are yours. Accept or
-        reject each change, or edit the text, then save.
+        Removed lines are the {fromOtherTab ? "other tab's" : drive ? "Drive" : "stored"} version,
+        added lines are yours. Accept or reject each change, or edit the text, then save.
       </p>
       <div
         ref={hostRef}

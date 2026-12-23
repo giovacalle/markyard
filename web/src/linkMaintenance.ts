@@ -354,6 +354,7 @@ async function saveNotesThroughQueue(
       item.nextText,
       item.revision,
       item.baseText,
+      { knownText: item.baseText },
     );
 
     if (state.status === "synced") {

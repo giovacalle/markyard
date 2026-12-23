@@ -20,12 +20,14 @@ import {
   deletePendingWrite,
   discardPendingWrite,
   isPendingWriteUnstored,
+  ownPendingVersion,
   readAllPendingWrites,
   readPendingWrite,
   rebasePendingWrite,
+  replacePendingWrite,
   upsertPendingWrite,
-  writeCachedFile,
   type PendingWrite,
+  type UpsertPendingOptions,
 } from "./localCache";
 import { isLocalId } from "./localIds";
 import { RetryScheduler } from "./retryScheduler";
@@ -369,7 +371,7 @@ export class SyncQueue {
         if (!this.isCurrent(entry.fileId, epoch)) {
           return;
         }
-        await rebasePendingWrite(entry.fileId, remote.revision);
+        await rebasePendingWrite(entry.fileId, remote.revision, remote.text);
       });
       return { kind: "rebased" };
     }
@@ -421,23 +423,29 @@ export class SyncQueue {
     }
   }
 
+  /** The text this tab shows, or last saved: which unsent version of the note is this tab's. */
+  private ownText(fileId: string): string | undefined {
+    return this.queryClient.getQueryData<RemoteSnapshot>(["files", fileId, "content"])?.text;
+  }
+
   private queueOutboxWrite(
     fileId: string,
     text: string,
     fallbackRevision: string,
     fallbackBaseText?: string,
+    { knownText = this.ownText(fileId) ?? fallbackBaseText, mergedText }: UpsertPendingOptions = {},
   ): { epoch: EpochToken; writePromise: Promise<PendingWrite | undefined> } {
     const synced = this.syncedRevisions.get(fileId);
     const syncedText = this.syncedTexts.get(fileId);
     // Only inherit `syncedRevisions` when the caller knows neither a tag nor its base text, already
     // names that tag, is chaining on our own confirmed upload, or proves its base text matches the
-    // observed remote revision. Otherwise keep the caller's tag so an unrelated background GET never
-    // masks a 412.
+    // observed remote revision. Otherwise keep the caller's tag so an unrelated background GET, or
+    // this tab's upload of an edit made in another one, never masks a 412.
     const canInheritSynced =
       synced !== undefined &&
       ((fallbackRevision.length === 0 && fallbackBaseText === undefined) ||
         synced === fallbackRevision ||
-        this.syncedBySelf.has(fileId) ||
+        (this.syncedBySelf.has(fileId) && (knownText === undefined || knownText === syncedText)) ||
         (fallbackBaseText !== undefined && syncedText === fallbackBaseText));
     const revision = canInheritSynced ? synced : fallbackRevision;
     const baseText = canInheritSynced ? (syncedText ?? fallbackBaseText) : fallbackBaseText;
@@ -454,19 +462,21 @@ export class SyncQueue {
       if (!this.isCurrent(fileId, epoch)) {
         return undefined;
       }
-      return upsertPendingWrite(fileId, text, revision, baseText);
+      return upsertPendingWrite(fileId, text, revision, baseText, { knownText, mergedText });
     });
     return { epoch, writePromise };
   }
 
   /**
    * Saves a note locally in IndexedDB immediately and pushes it to Google Drive in the background.
+   * `knownText` defaults to the text this tab last loaded or saved.
    */
   enqueueSave(
     fileId: string,
     text: string,
     fallbackRevision: string,
     fallbackBaseText?: string,
+    options?: UpsertPendingOptions,
   ): void {
     if (this.disposed || this.deletedFiles.has(fileId)) {
       return;
@@ -476,6 +486,7 @@ export class SyncQueue {
       text,
       fallbackRevision,
       fallbackBaseText,
+      options,
     );
     void writePromise.then((written) => {
       if (written === undefined || !this.isCurrent(fileId, epoch)) {
@@ -507,6 +518,7 @@ export class SyncQueue {
     text: string,
     fallbackRevision: string,
     fallbackBaseText?: string,
+    options?: UpsertPendingOptions,
   ): Promise<FileSyncState> {
     if (this.disposed || this.deletedFiles.has(fileId)) {
       return this.getFileState(fileId);
@@ -516,6 +528,7 @@ export class SyncQueue {
       text,
       fallbackRevision,
       fallbackBaseText,
+      options,
     );
     const written = await writePromise;
     if (written === undefined || !this.isCurrent(fileId, epoch)) {
@@ -538,7 +551,7 @@ export class SyncQueue {
       if (state.status === "error" || state.status === "pending") {
         return state;
       }
-      const remaining = await readPendingWrite(fileId);
+      const remaining = ownPendingVersion(await readPendingWrite(fileId), this.ownText(fileId));
       if (remaining === undefined) {
         return this.getFileState(fileId);
       }
@@ -707,11 +720,24 @@ export class SyncQueue {
     force: boolean,
     reconciled: { seq: number | null },
   ): Promise<"again" | "stop"> {
-    const entry = await readPendingWrite(fileId);
-    if (entry === undefined || !this.isCurrent(fileId, epoch)) {
+    const ownText = this.ownText(fileId);
+    const row = await readPendingWrite(fileId);
+    if (row === undefined || !this.isCurrent(fileId, epoch)) {
       return "stop";
     }
+    const entry = ownPendingVersion(row, ownText);
     const currentState = this.states.get(fileId);
+    if (entry === undefined) {
+      if (this.ownText(fileId) !== ownText || this.writeChains.has(fileId)) {
+        return "again";
+      }
+      // Only versions of other tabs are left. They conflict with this one: each is uploaded by the
+      // tab that shows it, or once the note is opened with it.
+      if (currentState?.status === "pending" || currentState?.status === "syncing") {
+        this.setFileState(fileId, IDLE_STATE);
+      }
+      return "stop";
+    }
     if (!force && currentState?.status === "error" && isPermanentSyncError(currentState.error)) {
       return "stop";
     }
@@ -768,20 +794,26 @@ export class SyncQueue {
       this.retries.reset(fileId);
       this.bumpGeneration(fileId);
       this.setSynced(fileId, newRevision, syncedText, true);
-      const next = await this.chainWrite(fileId, async () => {
+      const generation = this.writeGeneration(fileId);
+      const left = await this.chainWrite(fileId, async () => {
         if (!this.isCurrent(fileId, epoch)) {
           return undefined;
         }
-        return completePendingWrite(fileId, entry.seq, entry.text, newRevision);
+        return completePendingWrite(entry, newRevision);
       });
-      if (next === undefined || !this.isCurrent(fileId, epoch)) {
+      if (left === undefined || !this.isCurrent(fileId, epoch)) {
         return "stop";
       }
+      if (this.writeGeneration(fileId) !== generation) {
+        // An edit made during the write above already is what this tab shows.
+        return "again";
+      }
+      const next = ownPendingVersion(left ?? undefined, this.ownText(fileId));
       this.queryClient.setQueryData(["files", fileId, "content"], {
-        text: next !== null ? next.text : entry.text,
-        revision: newRevision,
+        text: next?.text ?? entry.text,
+        revision: next?.baseRevision ?? newRevision,
       });
-      if (next === null) {
+      if (next === undefined) {
         this.setFileState(fileId, { status: "synced" });
         return "stop";
       }
@@ -866,13 +898,15 @@ export class SyncQueue {
    * Discards any queued local write for `fileId`, cancelling any in-flight PUT.
    * When `confirmedRevision` is omitted (SyncInspector "Discard"), reverts `db.files` and React
    * Query to the outbox entry's `baseText`/`baseRevision` (or removes the cached file if unknown)
-   * and signals any open session to adopt the reverted content.
+   * and signals any open session to adopt the reverted content. An edit that another tab made
+   * without knowing of this one stays queued.
    */
   discardFile(fileId: string, confirmedRevision?: string, confirmedText?: string): Promise<void> {
     this.bumpFileEpoch(fileId);
     this.abortInFlight(fileId);
     this.retries.reset(fileId);
     this.bumpGeneration(fileId);
+    const ownText = this.ownText(fileId);
     const epoch = this.captureEpoch(fileId);
     const generation = this.writeGeneration(fileId);
     if (confirmedRevision !== undefined) {
@@ -882,10 +916,13 @@ export class SyncQueue {
         if (!this.isCurrent(fileId, epoch)) {
           return;
         }
-        await deletePendingWrite(fileId);
-        if (confirmedText !== undefined) {
-          await writeCachedFile(fileId, confirmedText, confirmedRevision);
-        }
+        await replacePendingWrite(
+          fileId,
+          ownText,
+          confirmedText === undefined
+            ? undefined
+            : { text: confirmedText, revision: confirmedRevision },
+        );
       });
     }
     this.syncedBySelf.delete(fileId);
@@ -894,12 +931,12 @@ export class SyncQueue {
       if (!this.isCurrent(fileId, epoch)) {
         return;
       }
-      const { reverted, hadPending } = await discardPendingWrite(fileId);
+      const { reverted, hadPending, stillPending } = await discardPendingWrite(fileId, ownText);
       if (!this.isCurrent(fileId, epoch) || this.writeGeneration(fileId) !== generation) {
         return;
       }
       if (reverted !== null) {
-        if (reverted.revision.length > 0) {
+        if (reverted.revision.length > 0 && !stillPending) {
           this.setSynced(fileId, reverted.revision, reverted.text, false);
         } else {
           this.syncedRevisions.delete(fileId);
@@ -908,7 +945,9 @@ export class SyncQueue {
         this.queryClient.setQueryData(["files", fileId, "content"], reverted);
         this.discardVersions.set(fileId, (this.discardVersions.get(fileId) ?? 0) + 1);
         this.emit();
-        if (isOnline()) {
+        if (stillPending) {
+          this.resumeSave(fileId);
+        } else if (isOnline()) {
           void this.queryClient.invalidateQueries({
             queryKey: ["files", fileId, "content"],
             exact: true,

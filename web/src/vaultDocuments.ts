@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { type DriveNode, fetchContent } from "./api";
 import {
   readCachedFilesByIds,
+  ownPendingVersion,
   readPendingWritesByIds,
   readStoredNotes,
   type StoredNotes,
@@ -145,7 +146,7 @@ export function buildVaultDocuments(
   };
   for (const note of vaultNotes(queryClient)) {
     const live = liveNote(queryClient, note.id);
-    const write = stored.pending.get(note.id);
+    const write = ownPendingVersion(stored.pending.get(note.id), live?.text);
     const cached = stored.files.get(note.id);
     const text = live?.text ?? write?.text ?? cached?.text;
     if (text === undefined) {
@@ -167,7 +168,7 @@ export function buildVaultDocuments(
 
 /** Saves a changed note locally right away and syncs it to Drive through the queue. */
 export function saveVaultDocument(syncQueue: SyncQueue, doc: VaultDocument, text: string): void {
-  syncQueue.enqueueSave(doc.id, text, doc.revision, doc.baseText);
+  syncQueue.enqueueSave(doc.id, text, doc.revision, doc.baseText, { knownText: doc.text });
 }
 
 export interface FolderNotesResult {

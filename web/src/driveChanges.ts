@@ -18,6 +18,7 @@ import type { VaultCapabilities } from "./capabilities";
 import {
   readCachedVaultIndex,
   readChangesState,
+  ownPendingVersion,
   readPendingWrite,
   readSyncedFile,
   updateChangesState,
@@ -715,10 +716,16 @@ export class DriveChanges {
     } catch {
       return;
     }
-    const pending = await readPendingWrite(fileId);
+    const row = await readPendingWrite(fileId);
     if (epoch !== this.epoch || this.openFileId !== fileId) {
       return;
     }
+    const current = this.queryClient.getQueryData<{ text: string; revision: string }>([
+      "files",
+      fileId,
+      "content",
+    ]);
+    const pending = ownPendingVersion(row, current?.text);
     let external: boolean;
     if (pending !== undefined) {
       external =
@@ -726,11 +733,6 @@ export class DriveChanges {
         fresh.text !== pending.text &&
         fresh.text !== pending.baseText;
     } else {
-      const current = this.queryClient.getQueryData<{ text: string; revision: string }>([
-        "files",
-        fileId,
-        "content",
-      ]);
       external = current !== undefined && fresh.text !== current.text;
     }
     if (external) {

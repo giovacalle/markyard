@@ -4,7 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { DriveNode, VaultIndex } from "./api";
 import { remapFolderSubtreeIds } from "./folderRemap";
 import {
+  completePendingWrite,
   enqueueOrCoalesceOp,
+  moveLatePendingWrites,
   readAllCachedFolders,
   readAllPendingOps,
   readCachedFile,
@@ -329,6 +331,23 @@ it("keeps an edit made while the answer to an earlier upload comes in during the
   expect((await readCachedFile("s3:new/0/0.md"))?.text).toBe("typed last");
   expect(await readPendingWrite(oldId)).toBeUndefined();
   syncQueue.dispose();
+});
+
+it("keeps a late edit queued when another tab finishes sending the one it replaced", async () => {
+  const oldId = "s3:old/0/0.md";
+  const newId = "s3:new/0/0.md";
+  const sending = await upsertPendingWrite(newId, "first", '"r1"', "base");
+  await upsertPendingWrite(oldId, "typed last", '"r1"', "base");
+
+  await moveLatePendingWrites(new Map([[oldId, makeNode(newId, "0.md", "markdown")]]));
+  expect((await readPendingWrite(newId))?.seq).toBe(sending.seq + 1);
+
+  await completePendingWrite(sending, '"r2"');
+  expect(await readPendingWrite(newId)).toMatchObject({
+    text: "typed last",
+    baseRevision: '"r2"',
+    baseText: "first",
+  });
 });
 
 it("shows a queued rename in a subfolder already listed under its new path", async () => {
